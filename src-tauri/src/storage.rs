@@ -1,0 +1,1675 @@
+// Copyright 2026 Nubi Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::models::*;
+use crate::workspace::WorkspaceManager;
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+use std::sync::Mutex;
+use uuid::Uuid;
+
+pub struct Database {
+    conn: Mutex<Connection>,
+}
+
+impl Database {
+    pub fn open(db_path: &Path, workspaces: &WorkspaceManager) -> NubiResult<Self> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(db_path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;",
+        )?;
+
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema()?;
+        db.seed_defaults(workspaces)?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS agents (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL,
+                personality TEXT NOT NULL,
+                avatar_variant TEXT NOT NULL,
+                accent_color TEXT NOT NULL,
+                mood TEXT NOT NULL DEFAULT 'happy',
+                provider_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                autonomy_level TEXT NOT NULL DEFAULT 'balanced',
+                allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'idle',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS providers (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                auth_mode TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                binary_command TEXT NOT NULL,
+                default_model TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                official_docs_url TEXT NOT NULL,
+                last_status TEXT NOT NULL DEFAULT 'unverified',
+                last_checked_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS rooms (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                goal TEXT NOT NULL DEFAULT '',
+                agent_ids_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                room_id TEXT NOT NULL,
+                sender_kind TEXT NOT NULL,
+                sender_id TEXT,
+                sender_name TEXT NOT NULL,
+                content TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS memories (
+                id TEXT PRIMARY KEY,
+                agent_id TEXT,
+                category TEXT NOT NULL,
+                content TEXT NOT NULL,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                importance INTEGER NOT NULL DEFAULT 3,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                memory_id UNINDEXED,
+                content,
+                tags
+            );
+
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                parent_task_id TEXT,
+                room_id TEXT,
+                assigned_agent_id TEXT NOT NULL,
+                assigned_agent_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                instructions TEXT NOT NULL,
+                status TEXT NOT NULL,
+                output TEXT,
+                parallel_group TEXT,
+                created_at TEXT NOT NULL,
+                finished_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS mcp_servers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                transport TEXT NOT NULL,
+                command_or_url TEXT NOT NULL,
+                args_json TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                discovered_tools_json TEXT NOT NULL DEFAULT '[]',
+                last_status TEXT NOT NULL DEFAULT 'configured'
+            );
+
+            CREATE TABLE IF NOT EXISTS skills (
+                id TEXT PRIMARY KEY,
+                slug TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                instructions TEXT NOT NULL,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                installed INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                source TEXT NOT NULL DEFAULT 'catalog'
+            );
+
+            CREATE TABLE IF NOT EXISTS plugins (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL,
+                description TEXT NOT NULL,
+                author TEXT NOT NULL,
+                hook_event TEXT NOT NULL,
+                entrypoint_command TEXT NOT NULL,
+                permissions_json TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS schedules (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                cron_expr TEXT NOT NULL,
+                interval_seconds INTEGER NOT NULL DEFAULT 3600,
+                agent_id TEXT NOT NULL,
+                room_id TEXT,
+                prompt TEXT NOT NULL,
+                proactive INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_run_at TEXT,
+                last_result TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS permission_requests (
+                id TEXT PRIMARY KEY,
+                agent_id TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                target TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS token_usage (
+                id TEXT PRIMARY KEY,
+                provider_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                room_id TEXT,
+                prompt_tokens INTEGER NOT NULL,
+                completion_tokens INTEGER NOT NULL,
+                cost_usd REAL NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id TEXT PRIMARY KEY,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL,
+                details TEXT NOT NULL,
+                severity TEXT NOT NULL DEFAULT 'info',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS notifications (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                category TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            ",
+        )?;
+        Ok(())
+    }
+
+    fn seed_defaults(&self, workspaces: &WorkspaceManager) -> NubiResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+
+        // 1. Seed all 12 official provider adapters if absent
+        let default_providers = vec![
+            (
+                "openai-codex",
+                "OpenAI Codex",
+                "cli_agent",
+                "cli_account",
+                "https://api.openai.com/v1",
+                "codex",
+                "codex-mini-latest",
+                "https://github.com/openai/codex",
+            ),
+            (
+                "claude-code",
+                "Claude Code",
+                "cli_agent",
+                "cli_account",
+                "https://api.anthropic.com/v1",
+                "claude",
+                "claude-sonnet-4-20250514",
+                "https://docs.anthropic.com/en/docs/claude-code",
+            ),
+            (
+                "gemini",
+                "Google Gemini",
+                "cli_agent",
+                "api_key",
+                "https://generativelanguage.googleapis.com/v1beta",
+                "gemini",
+                "gemini-2.5-flash",
+                "https://github.com/google-gemini/gemini-cli",
+            ),
+            (
+                "grok",
+                "xAI Grok",
+                "cloud_api",
+                "api_key",
+                "https://api.x.ai/v1",
+                "",
+                "grok-3-mini",
+                "https://docs.x.ai",
+            ),
+            (
+                "hermes-agent",
+                "Hermes Agent",
+                "cli_agent",
+                "cli_account",
+                "http://127.0.0.1:11434/v1",
+                "hermes",
+                "hermes-3-llama-3.1-8b",
+                "https://github.com/NousResearch/hermes-agent",
+            ),
+            (
+                "opencode",
+                "OpenCode",
+                "cli_agent",
+                "cli_account",
+                "http://127.0.0.1:4096",
+                "opencode",
+                "opencode-default",
+                "https://opencode.ai/docs",
+            ),
+            (
+                "zcode",
+                "ZCode (Z.ai)",
+                "cli_agent",
+                "api_key",
+                "https://open.bigmodel.cn/api/paas/v4",
+                "zcode",
+                "glm-4.5",
+                "https://z.ai",
+            ),
+            (
+                "github-copilot",
+                "GitHub Copilot",
+                "cli_agent",
+                "github_account",
+                "https://models.inference.ai.azure.com",
+                "gh",
+                "gpt-4o",
+                "https://docs.github.com/en/copilot",
+            ),
+            (
+                "cursor",
+                "Cursor Agent",
+                "cli_agent",
+                "cli_account",
+                "https://api.cursor.com",
+                "cursor-agent",
+                "cursor-default",
+                "https://docs.cursor.com/cli",
+            ),
+            (
+                "ollama",
+                "Ollama (Local)",
+                "local_runtime",
+                "local_no_auth",
+                "http://127.0.0.1:11434",
+                "ollama",
+                "llama3.2",
+                "https://github.com/ollama/ollama/blob/main/docs/api.md",
+            ),
+            (
+                "lm-studio",
+                "LM Studio (Local)",
+                "local_runtime",
+                "local_no_auth",
+                "http://127.0.0.1:1234/v1",
+                "lms",
+                "local-model",
+                "https://lmstudio.ai/docs/api",
+            ),
+            (
+                "openai-compatible",
+                "OpenAI-Compatible API",
+                "cloud_api",
+                "api_key",
+                "https://api.openai.com/v1",
+                "",
+                "gpt-4o-mini",
+                "https://platform.openai.com/docs/api-reference/chat",
+            ),
+        ];
+
+        for (id, name, cat, auth, url, bin, model, docs) in default_providers {
+            conn.execute(
+                "INSERT OR IGNORE INTO providers
+                 (id, display_name, category, auth_mode, base_url, binary_command, default_model, enabled, official_docs_url, last_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, 'unverified')",
+                params![id, name, cat, auth, url, bin, model, docs],
+            )?;
+        }
+
+        // 2. Seed starter Nubi agent team with distinct names, avatars, personalities, and isolated workspaces
+        let agent_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0))?;
+        if agent_count == 0 {
+            let starter_agents = vec![
+                (
+                    "agent-nubi-lead",
+                    "Nubi",
+                    "Team Coordinator & Architect",
+                    "Warm, organized, crystal-clear technical lead. Breaks complex goals into clean subtasks, delegates to specialist teammates, synthesizes trade-offs, and keeps the workspace tidy.",
+                    "nubi-core",
+                    "#8B76F6",
+                    "ollama",
+                    "llama3.2",
+                    "balanced",
+                    vec!["delegate_task", "remember_fact", "read_file", "write_file", "mcp_call"],
+                ),
+                (
+                    "agent-aurora",
+                    "Aurora",
+                    "Senior Full-Stack Engineer",
+                    "Pragmatic, test-driven software craftsperson. Writes clean Rust, TypeScript, and SQL, validates edge cases, and explains code changes concisely.",
+                    "aurora-coder",
+                    "#66B2FF",
+                    "claude-code",
+                    "claude-sonnet-4-20250514",
+                    "balanced",
+                    vec!["read_file", "write_file", "terminal_exec", "github_action", "remember_fact"],
+                ),
+                (
+                    "agent-lyra",
+                    "Lyra",
+                    "Research & Documentation Analyst",
+                    "Curious, rigorous investigator. Synthesizes technical specs, audits dependencies, curates team memory, and writes clear bilingual documentation.",
+                    "lyra-researcher",
+                    "#4BC29F",
+                    "gemini",
+                    "gemini-2.5-flash",
+                    "supervised",
+                    vec!["read_file", "browser_inspect", "remember_fact", "mcp_call"],
+                ),
+                (
+                    "agent-sentinel",
+                    "Sentinel",
+                    "Security & QA Auditor",
+                    "Calm, vigilant security engineer. Reviews permissions, checks workspace boundaries, runs test suites, and verifies zero regressions.",
+                    "sentinel-auditor",
+                    "#EC6D98",
+                    "openai-codex",
+                    "codex-mini-latest",
+                    "supervised",
+                    vec!["read_file", "terminal_exec", "remember_fact"],
+                ),
+            ];
+
+            for (id, name, role, personality, avatar, color, provider, model, autonomy, tools) in
+                starter_agents
+            {
+                let ws_path = workspaces
+                    .provision_agent_workspace(id, name)?
+                    .to_string_lossy()
+                    .to_string();
+                let tools_json = serde_json::to_string(&tools)?;
+                conn.execute(
+                    "INSERT INTO agents
+                     (id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model, workspace_path, autonomy_level, allowed_tools_json, status, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'happy', ?7, ?8, ?9, ?10, ?11, 'idle', ?12, ?12)",
+                    params![id, name, role, personality, avatar, color, provider, model, ws_path, autonomy, tools_json, now],
+                )?;
+            }
+
+            // Seed starter Direct & Group Team Rooms
+            let team_agents = serde_json::to_string(&vec![
+                "agent-nubi-lead",
+                "agent-aurora",
+                "agent-lyra",
+                "agent-sentinel",
+            ])?;
+            conn.execute(
+                "INSERT INTO rooms (id, title, kind, goal, agent_ids_json, created_at, updated_at)
+                 VALUES ('room-hq', 'Cloud HQ — Full Team', 'team', 'Collaborate, plan architecture, delegate tasks in parallel, and build software together.', ?1, ?2, ?2)",
+                params![team_agents, now],
+            )?;
+
+            let direct_agents = serde_json::to_string(&vec!["agent-nubi-lead"])?;
+            conn.execute(
+                "INSERT INTO rooms (id, title, kind, goal, agent_ids_json, created_at, updated_at)
+                 VALUES ('room-direct-nubi', 'Nubi (1:1 Coordinator)', 'direct', 'Direct conversation and quick task planning with Nubi.', ?1, ?2, ?2)",
+                params![direct_agents, now],
+            )?;
+
+            conn.execute(
+                "INSERT INTO messages (id, room_id, sender_kind, sender_id, sender_name, content, metadata_json, prompt_tokens, completion_tokens, created_at)
+                 VALUES (?1, 'room-hq', 'agent', 'agent-nubi-lead', 'Nubi', ?2, '{}', 0, 0, ?3)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    "Welcome to Nubi — your little team of AI agents! Connect any of the 12 official providers (Ollama, LM Studio, Claude Code, OpenAI Codex, Gemini, Grok, GitHub Copilot, Cursor, OpenCode, Hermes, ZCode, or any OpenAI-compatible endpoint) in AI Providers, or mention @Nubi @Aurora @Lyra @Sentinel to collaborate and delegate tasks in parallel.",
+                    now
+                ],
+            )?;
+        }
+
+        // 3. Seed official discoverable Skills catalog
+        let skill_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM skills", [], |r| r.get(0))?;
+        if skill_count == 0 {
+            let catalog_skills = vec![
+                (
+                    "skill-clean-architecture",
+                    "clean-architecture",
+                    "Clean Modular Architecture",
+                    "Guides agents to structure Rust, TypeScript, and Python codebases with strict domain boundaries, explicit error types, and zero dead code.",
+                    "Always separate domain models, storage adapters, protocol transports, and UI presentation. Reject mock/placeholder implementations in production code.",
+                    vec!["architecture", "rust", "typescript"],
+                    1,
+                ),
+                (
+                    "skill-security-audit",
+                    "security-hardening",
+                    "Security & OWASP Audit",
+                    "Audits workspace changes for secret leaks, path traversal, command injection, SQL injection, and unsafe permissions.",
+                    "Verify path canonicalization, parameterized SQL queries, OS keychain secret storage, and least-privilege tool execution on every change.",
+                    vec!["security", "audit", "permissions"],
+                    1,
+                ),
+                (
+                    "skill-tdd-runner",
+                    "test-driven-verification",
+                    "Automated TDD & Verification",
+                    "Instructs engineering agents to write unit, integration, and E2E tests alongside feature implementations.",
+                    "Before marking any engineering task done, write deterministic unit/integration tests covering happy paths and failure boundaries.",
+                    vec!["testing", "qa", "ci"],
+                    0,
+                ),
+                (
+                    "skill-bilingual-ux",
+                    "bilingual-product-copy",
+                    "PT-BR & EN Product Copywriting",
+                    "Produces natural, accessible user interface microcopy and technical documentation in Brazilian Portuguese and English.",
+                    "Maintain consistent terminology, WCAG AA clarity, and warm minimalist tone across pt-BR and en locales.",
+                    vec!["i18n", "ux", "docs"],
+                    0,
+                ),
+            ];
+            for (id, slug, name, desc, instr, tags, installed) in catalog_skills {
+                conn.execute(
+                    "INSERT INTO skills (id, slug, name, description, instructions, tags_json, installed, enabled, source)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 'official-catalog')",
+                    params![id, slug, name, desc, instr, serde_json::to_string(&tags)?, installed],
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+
+    // --- Agents CRUD ---
+    pub fn list_agents(&self) -> NubiResult<Vec<AgentProfile>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model,
+                    workspace_path, autonomy_level, allowed_tools_json, status, created_at, updated_at
+             FROM agents ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let tools_raw: String = row.get(11)?;
+            let allowed_tools: Vec<String> = serde_json::from_str(&tools_raw).unwrap_or_default();
+            Ok(AgentProfile {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                role: row.get(2)?,
+                personality: row.get(3)?,
+                avatar_variant: row.get(4)?,
+                accent_color: row.get(5)?,
+                mood: row.get(6)?,
+                provider_id: row.get(7)?,
+                model: row.get(8)?,
+                workspace_path: row.get(9)?,
+                autonomy_level: row.get(10)?,
+                allowed_tools,
+                status: row.get(12)?,
+                created_at: row.get(13)?,
+                updated_at: row.get(14)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn get_agent(&self, agent_id: &str) -> NubiResult<AgentProfile> {
+        self.list_agents()?
+            .into_iter()
+            .find(|a| a.id == agent_id)
+            .ok_or_else(|| NubiError::NotFound(format!("Agent not found: {agent_id}")))
+    }
+
+    pub fn create_agent(
+        &self,
+        input: CreateAgentInput,
+        workspaces: &WorkspaceManager,
+    ) -> NubiResult<AgentProfile> {
+        if input.name.trim().is_empty() {
+            return Err(NubiError::Validation("Agent name is required".into()));
+        }
+        let id = format!("agent-{}", &Uuid::new_v4().to_string()[..8]);
+        let ws = workspaces.provision_agent_workspace(&id, input.name.trim())?;
+        let now = Utc::now().to_rfc3339();
+        let tools_json = serde_json::to_string(&input.allowed_tools)?;
+
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO agents
+                 (id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model, workspace_path, autonomy_level, allowed_tools_json, status, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'happy', ?7, ?8, ?9, ?10, ?11, 'idle', ?12, ?12)",
+                params![
+                    id,
+                    input.name.trim(),
+                    input.role.trim(),
+                    input.personality.trim(),
+                    input.avatar_variant,
+                    input.accent_color,
+                    input.provider_id,
+                    input.model.trim(),
+                    ws.to_string_lossy().to_string(),
+                    input.autonomy_level,
+                    tools_json,
+                    now
+                ],
+            )?;
+        }
+        self.record_audit(
+            "user",
+            "agent.create",
+            &id,
+            &format!("Created custom agent '{}'", input.name),
+            "info",
+        )?;
+        self.get_agent(&id)
+    }
+
+    pub fn update_agent(&self, id: &str, input: CreateAgentInput) -> NubiResult<AgentProfile> {
+        let now = Utc::now().to_rfc3339();
+        let tools_json = serde_json::to_string(&input.allowed_tools)?;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE agents SET name=?2, role=?3, personality=?4, avatar_variant=?5, accent_color=?6,
+                 provider_id=?7, model=?8, autonomy_level=?9, allowed_tools_json=?10, updated_at=?11
+                 WHERE id=?1",
+                params![
+                    id,
+                    input.name.trim(),
+                    input.role.trim(),
+                    input.personality.trim(),
+                    input.avatar_variant,
+                    input.accent_color,
+                    input.provider_id,
+                    input.model.trim(),
+                    input.autonomy_level,
+                    tools_json,
+                    now
+                ],
+            )?;
+        }
+        self.get_agent(id)
+    }
+
+    pub fn set_agent_status(&self, id: &str, status: &str, mood: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE agents SET status=?2, mood=?3, updated_at=?4 WHERE id=?1",
+            params![id, status, mood, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_agent(&self, id: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM agents WHERE id=?1", params![id])?;
+        Ok(())
+    }
+
+    // --- Providers ---
+    pub fn list_providers<F>(&self, has_secret_fn: F) -> NubiResult<Vec<ProviderConfig>>
+    where
+        F: Fn(&str) -> bool,
+    {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, display_name, category, auth_mode, base_url, binary_command, default_model,
+                    enabled, official_docs_url, last_status, last_checked_at
+             FROM providers ORDER BY category ASC, display_name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let id: String = row.get(0)?;
+            Ok(ProviderConfig {
+                has_secret: has_secret_fn(&format!("provider:{id}")),
+                id,
+                display_name: row.get(1)?,
+                category: row.get(2)?,
+                auth_mode: row.get(3)?,
+                base_url: row.get(4)?,
+                binary_command: row.get(5)?,
+                default_model: row.get(6)?,
+                enabled: row.get::<_, i64>(7)? != 0,
+                official_docs_url: row.get(8)?,
+                last_status: row.get(9)?,
+                last_checked_at: row.get(10)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn get_provider<F>(&self, id: &str, has_secret_fn: F) -> NubiResult<ProviderConfig>
+    where
+        F: Fn(&str) -> bool,
+    {
+        self.list_providers(has_secret_fn)?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| NubiError::NotFound(format!("Provider not found: {id}")))
+    }
+
+    pub fn update_provider(&self, input: &UpdateProviderInput) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE providers SET auth_mode=?2, base_url=?3, binary_command=?4, default_model=?5, enabled=?6
+             WHERE id=?1",
+            params![
+                input.id,
+                input.auth_mode,
+                input.base_url.trim(),
+                input.binary_command.trim(),
+                input.default_model.trim(),
+                if input.enabled { 1 } else { 0 }
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_provider_health(&self, id: &str, status: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE providers SET last_status=?2, last_checked_at=?3 WHERE id=?1",
+            params![id, status, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    // --- Rooms & Messages ---
+    pub fn list_rooms(&self) -> NubiResult<Vec<ChatRoom>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, kind, goal, agent_ids_json, created_at, updated_at
+             FROM rooms ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let ids_raw: String = row.get(4)?;
+            Ok(ChatRoom {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                kind: row.get(2)?,
+                goal: row.get(3)?,
+                agent_ids: serde_json::from_str(&ids_raw).unwrap_or_default(),
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn get_room(&self, room_id: &str) -> NubiResult<ChatRoom> {
+        self.list_rooms()?
+            .into_iter()
+            .find(|r| r.id == room_id)
+            .ok_or_else(|| NubiError::NotFound(format!("Room not found: {room_id}")))
+    }
+
+    pub fn create_room(&self, input: CreateRoomInput) -> NubiResult<ChatRoom> {
+        if input.title.trim().is_empty() {
+            return Err(NubiError::Validation("Room title is required".into()));
+        }
+        let id = format!("room-{}", &Uuid::new_v4().to_string()[..8]);
+        let now = Utc::now().to_rfc3339();
+        let ids_json = serde_json::to_string(&input.agent_ids)?;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO rooms (id, title, kind, goal, agent_ids_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                params![id, input.title.trim(), input.kind, input.goal.trim(), ids_json, now],
+            )?;
+        }
+        self.get_room(&id)
+    }
+
+    pub fn delete_room(&self, room_id: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM rooms WHERE id=?1", params![room_id])?;
+        Ok(())
+    }
+
+    pub fn list_messages(&self, room_id: &str) -> NubiResult<Vec<RoomMessage>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, room_id, sender_kind, sender_id, sender_name, content, metadata_json,
+                    prompt_tokens, completion_tokens, created_at
+             FROM messages WHERE room_id=?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![room_id], |row| {
+            Ok(RoomMessage {
+                id: row.get(0)?,
+                room_id: row.get(1)?,
+                sender_kind: row.get(2)?,
+                sender_id: row.get(3)?,
+                sender_name: row.get(4)?,
+                content: row.get(5)?,
+                metadata_json: row.get(6)?,
+                prompt_tokens: row.get(7)?,
+                completion_tokens: row.get(8)?,
+                created_at: row.get(9)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn append_message(
+        &self,
+        room_id: &str,
+        sender_kind: &str,
+        sender_id: Option<&str>,
+        sender_name: &str,
+        content: &str,
+        metadata_json: &str,
+        prompt_tokens: i64,
+        completion_tokens: i64,
+    ) -> NubiResult<RoomMessage> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO messages (id, room_id, sender_kind, sender_id, sender_name, content, metadata_json, prompt_tokens, completion_tokens, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    id,
+                    room_id,
+                    sender_kind,
+                    sender_id,
+                    sender_name,
+                    content,
+                    metadata_json,
+                    prompt_tokens,
+                    completion_tokens,
+                    now
+                ],
+            )?;
+            conn.execute(
+                "UPDATE rooms SET updated_at=?2 WHERE id=?1",
+                params![room_id, now],
+            )?;
+        }
+        Ok(RoomMessage {
+            id,
+            room_id: room_id.to_string(),
+            sender_kind: sender_kind.to_string(),
+            sender_id: sender_id.map(ToString::to_string),
+            sender_name: sender_name.to_string(),
+            content: content.to_string(),
+            metadata_json: metadata_json.to_string(),
+            prompt_tokens,
+            completion_tokens,
+            created_at: now,
+        })
+    }
+
+    // --- Persistent & Contextual Memory (FTS5) ---
+    pub fn store_memory(
+        &self,
+        agent_id: Option<&str>,
+        category: &str,
+        content: &str,
+        tags: Vec<String>,
+        importance: i32,
+    ) -> NubiResult<MemoryEntry> {
+        if content.trim().is_empty() {
+            return Err(NubiError::Validation("Memory content cannot be empty".into()));
+        }
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let tags_json = serde_json::to_string(&tags)?;
+        let tags_flat = tags.join(" ");
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO memories (id, agent_id, category, content, tags_json, importance, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, agent_id, category, content.trim(), tags_json, importance, now],
+            )?;
+            conn.execute(
+                "INSERT INTO memories_fts (memory_id, content, tags) VALUES (?1, ?2, ?3)",
+                params![id, content.trim(), tags_flat],
+            )?;
+        }
+        Ok(MemoryEntry {
+            id,
+            agent_id: agent_id.map(ToString::to_string),
+            category: category.to_string(),
+            content: content.trim().to_string(),
+            tags,
+            importance,
+            created_at: now,
+        })
+    }
+
+    pub fn query_memories(
+        &self,
+        agent_id: Option<&str>,
+        search_query: Option<&str>,
+        limit: usize,
+    ) -> NubiResult<Vec<MemoryEntry>> {
+        let conn = self.conn.lock().unwrap();
+        if let Some(q) = search_query.map(str::trim).filter(|s| !s.is_empty()) {
+            // Sanitize query into safe FTS5 prefix tokens
+            let tokens: Vec<String> = q
+                .split_whitespace()
+                .map(|w| {
+                    w.chars()
+                        .filter(|c| c.is_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                })
+                .filter(|w| !w.is_empty())
+                .map(|w| format!("\"{w}\"*"))
+                .collect();
+
+            if !tokens.is_empty() {
+                let fts_expr = tokens.join(" OR ");
+                let mut stmt = conn.prepare(
+                    "SELECT m.id, m.agent_id, m.category, m.content, m.tags_json, m.importance, m.created_at
+                     FROM memories_fts f
+                     JOIN memories m ON m.id = f.memory_id
+                     WHERE memories_fts MATCH ?1
+                       AND (?2 IS NULL OR m.agent_id IS NULL OR m.agent_id = ?2)
+                     ORDER BY rank ASC, m.importance DESC
+                     LIMIT ?3",
+                )?;
+                let rows = stmt.query_map(params![fts_expr, agent_id, limit as i64], |row| {
+                    let tags_raw: String = row.get(4)?;
+                    Ok(MemoryEntry {
+                        id: row.get(0)?,
+                        agent_id: row.get(1)?,
+                        category: row.get(2)?,
+                        content: row.get(3)?,
+                        tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                        importance: row.get(5)?,
+                        created_at: row.get(6)?,
+                    })
+                })?;
+                let results = rows.collect::<Result<Vec<_>, _>>()?;
+                if !results.is_empty() {
+                    return Ok(results);
+                }
+            }
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT id, agent_id, category, content, tags_json, importance, created_at
+             FROM memories
+             WHERE (?1 IS NULL OR agent_id IS NULL OR agent_id = ?1)
+             ORDER BY importance DESC, created_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![agent_id, limit as i64], |row| {
+            let tags_raw: String = row.get(4)?;
+            Ok(MemoryEntry {
+                id: row.get(0)?,
+                agent_id: row.get(1)?,
+                category: row.get(2)?,
+                content: row.get(3)?,
+                tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                importance: row.get(5)?,
+                created_at: row.get(6)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn delete_memory(&self, id: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM memories WHERE id=?1", params![id])?;
+        conn.execute("DELETE FROM memories_fts WHERE memory_id=?1", params![id])?;
+        Ok(())
+    }
+
+    // --- Tasks & Parallel Delegation ---
+    pub fn create_task(
+        &self,
+        parent_task_id: Option<&str>,
+        room_id: Option<&str>,
+        agent_id: &str,
+        agent_name: &str,
+        title: &str,
+        instructions: &str,
+        parallel_group: Option<&str>,
+    ) -> NubiResult<AgentTask> {
+        let id = format!("task-{}", &Uuid::new_v4().to_string()[..8]);
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO tasks (id, parent_task_id, room_id, assigned_agent_id, assigned_agent_name, title, instructions, status, parallel_group, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued', ?8, ?9)",
+                params![id, parent_task_id, room_id, agent_id, agent_name, title, instructions, parallel_group, now],
+            )?;
+        }
+        Ok(AgentTask {
+            id,
+            parent_task_id: parent_task_id.map(ToString::to_string),
+            room_id: room_id.map(ToString::to_string),
+            assigned_agent_id: agent_id.to_string(),
+            assigned_agent_name: agent_name.to_string(),
+            title: title.to_string(),
+            instructions: instructions.to_string(),
+            status: "queued".into(),
+            output: None,
+            parallel_group: parallel_group.map(ToString::to_string),
+            created_at: now,
+            finished_at: None,
+        })
+    }
+
+    pub fn update_task_state(
+        &self,
+        task_id: &str,
+        status: &str,
+        output: Option<&str>,
+    ) -> NubiResult<()> {
+        let finished_at = if status == "completed" || status == "failed" {
+            Some(Utc::now().to_rfc3339())
+        } else {
+            None
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE tasks SET status=?2, output=COALESCE(?3, output), finished_at=COALESCE(?4, finished_at)
+             WHERE id=?1",
+            params![task_id, status, output, finished_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_tasks(&self) -> NubiResult<Vec<AgentTask>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, parent_task_id, room_id, assigned_agent_id, assigned_agent_name, title, instructions,
+                    status, output, parallel_group, created_at, finished_at
+             FROM tasks ORDER BY created_at DESC LIMIT 200",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(AgentTask {
+                id: row.get(0)?,
+                parent_task_id: row.get(1)?,
+                room_id: row.get(2)?,
+                assigned_agent_id: row.get(3)?,
+                assigned_agent_name: row.get(4)?,
+                title: row.get(5)?,
+                instructions: row.get(6)?,
+                status: row.get(7)?,
+                output: row.get(8)?,
+                parallel_group: row.get(9)?,
+                created_at: row.get(10)?,
+                finished_at: row.get(11)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    // --- MCP Servers, Skills & Plugins ---
+    pub fn list_mcp_servers(&self) -> NubiResult<Vec<McpServerConfig>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, transport, command_or_url, args_json, enabled, discovered_tools_json, last_status
+             FROM mcp_servers ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let args_raw: String = row.get(4)?;
+            Ok(McpServerConfig {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                transport: row.get(2)?,
+                command_or_url: row.get(3)?,
+                args: serde_json::from_str(&args_raw).unwrap_or_default(),
+                enabled: row.get::<_, i64>(5)? != 0,
+                discovered_tools_json: row.get(6)?,
+                last_status: row.get(7)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn upsert_mcp_server(
+        &self,
+        name: &str,
+        transport: &str,
+        command_or_url: &str,
+        args: Vec<String>,
+    ) -> NubiResult<McpServerConfig> {
+        let id = format!("mcp-{}", &Uuid::new_v4().to_string()[..8]);
+        let args_json = serde_json::to_string(&args)?;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO mcp_servers (id, name, transport, command_or_url, args_json, enabled, discovered_tools_json, last_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, '[]', 'configured')",
+                params![id, name.trim(), transport, command_or_url.trim(), args_json],
+            )?;
+        }
+        Ok(McpServerConfig {
+            id,
+            name: name.trim().to_string(),
+            transport: transport.to_string(),
+            command_or_url: command_or_url.trim().to_string(),
+            args,
+            enabled: true,
+            discovered_tools_json: "[]".into(),
+            last_status: "configured".into(),
+        })
+    }
+
+    pub fn update_mcp_tools(&self, id: &str, tools_json: &str, status: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE mcp_servers SET discovered_tools_json=?2, last_status=?3 WHERE id=?1",
+            params![id, tools_json, status],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_mcp_server(&self, id: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM mcp_servers WHERE id=?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn list_skills(&self) -> NubiResult<Vec<SkillEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, slug, name, description, instructions, tags_json, installed, enabled, source
+             FROM skills ORDER BY installed DESC, name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let tags_raw: String = row.get(5)?;
+            Ok(SkillEntry {
+                id: row.get(0)?,
+                slug: row.get(1)?,
+                name: row.get(2)?,
+                description: row.get(3)?,
+                instructions: row.get(4)?,
+                tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                installed: row.get::<_, i64>(6)? != 0,
+                enabled: row.get::<_, i64>(7)? != 0,
+                source: row.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn toggle_skill_install(&self, id: &str, installed: bool) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE skills SET installed=?2 WHERE id=?1",
+            params![id, if installed { 1 } else { 0 }],
+        )?;
+        Ok(())
+    }
+
+    pub fn create_custom_skill(
+        &self,
+        name: &str,
+        description: &str,
+        instructions: &str,
+        tags: Vec<String>,
+    ) -> NubiResult<SkillEntry> {
+        let id = format!("skill-{}", &Uuid::new_v4().to_string()[..8]);
+        let slug = name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect::<String>();
+        let tags_json = serde_json::to_string(&tags)?;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO skills (id, slug, name, description, instructions, tags_json, installed, enabled, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 1, 'local-custom')",
+                params![id, slug, name.trim(), description.trim(), instructions.trim(), tags_json],
+            )?;
+        }
+        Ok(SkillEntry {
+            id,
+            slug,
+            name: name.trim().to_string(),
+            description: description.trim().to_string(),
+            instructions: instructions.trim().to_string(),
+            tags,
+            installed: true,
+            enabled: true,
+            source: "local-custom".into(),
+        })
+    }
+
+    pub fn list_plugins(&self) -> NubiResult<Vec<PluginEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, version, description, author, hook_event, entrypoint_command, permissions_json, enabled
+             FROM plugins ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let perms_raw: String = row.get(7)?;
+            Ok(PluginEntry {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                version: row.get(2)?,
+                description: row.get(3)?,
+                author: row.get(4)?,
+                hook_event: row.get(5)?,
+                entrypoint_command: row.get(6)?,
+                permissions: serde_json::from_str(&perms_raw).unwrap_or_default(),
+                enabled: row.get::<_, i64>(8)? != 0,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn register_plugin(
+        &self,
+        name: &str,
+        version: &str,
+        description: &str,
+        author: &str,
+        hook_event: &str,
+        entrypoint_command: &str,
+        permissions: Vec<String>,
+    ) -> NubiResult<PluginEntry> {
+        let id = format!("plugin-{}", &Uuid::new_v4().to_string()[..8]);
+        let perms_json = serde_json::to_string(&permissions)?;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO plugins (id, name, version, description, author, hook_event, entrypoint_command, permissions_json, enabled)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
+                params![id, name, version, description, author, hook_event, entrypoint_command, perms_json],
+            )?;
+        }
+        self.record_audit(
+            "user",
+            "plugin.install",
+            &id,
+            &format!("Installed plugin '{name}' v{version}"),
+            "info",
+        )?;
+        Ok(PluginEntry {
+            id,
+            name: name.into(),
+            version: version.into(),
+            description: description.into(),
+            author: author.into(),
+            hook_event: hook_event.into(),
+            entrypoint_command: entrypoint_command.into(),
+            permissions,
+            enabled: true,
+        })
+    }
+
+    pub fn toggle_plugin(&self, id: &str, enabled: bool) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE plugins SET enabled=?2 WHERE id=?1",
+            params![id, if enabled { 1 } else { 0 }],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_plugin(&self, id: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM plugins WHERE id=?1", params![id])?;
+        Ok(())
+    }
+
+    // --- Schedules ---
+    pub fn list_schedules(&self) -> NubiResult<Vec<ScheduledJob>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, cron_expr, interval_seconds, agent_id, room_id, prompt, proactive, enabled, last_run_at, last_result
+             FROM schedules ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ScheduledJob {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                cron_expr: row.get(2)?,
+                interval_seconds: row.get(3)?,
+                agent_id: row.get(4)?,
+                room_id: row.get(5)?,
+                prompt: row.get(6)?,
+                proactive: row.get::<_, i64>(7)? != 0,
+                enabled: row.get::<_, i64>(8)? != 0,
+                last_run_at: row.get(9)?,
+                last_result: row.get(10)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn create_schedule(
+        &self,
+        name: &str,
+        cron_expr: &str,
+        interval_seconds: i64,
+        agent_id: &str,
+        room_id: Option<&str>,
+        prompt: &str,
+        proactive: bool,
+    ) -> NubiResult<ScheduledJob> {
+        let id = format!("sched-{}", &Uuid::new_v4().to_string()[..8]);
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO schedules (id, name, cron_expr, interval_seconds, agent_id, room_id, prompt, proactive, enabled)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
+                params![
+                    id,
+                    name.trim(),
+                    cron_expr.trim(),
+                    interval_seconds.max(15),
+                    agent_id,
+                    room_id,
+                    prompt.trim(),
+                    if proactive { 1 } else { 0 }
+                ],
+            )?;
+        }
+        Ok(ScheduledJob {
+            id,
+            name: name.trim().into(),
+            cron_expr: cron_expr.trim().into(),
+            interval_seconds: interval_seconds.max(15),
+            agent_id: agent_id.into(),
+            room_id: room_id.map(ToString::to_string),
+            prompt: prompt.trim().into(),
+            proactive,
+            enabled: true,
+            last_run_at: None,
+            last_result: None,
+        })
+    }
+
+    pub fn mark_schedule_ran(&self, id: &str, result: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE schedules SET last_run_at=?2, last_result=?3 WHERE id=?1",
+            params![id, Utc::now().to_rfc3339(), result],
+        )?;
+        Ok(())
+    }
+
+    pub fn toggle_schedule(&self, id: &str, enabled: bool) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE schedules SET enabled=?2 WHERE id=?1",
+            params![id, if enabled { 1 } else { 0 }],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_schedule(&self, id: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM schedules WHERE id=?1", params![id])?;
+        Ok(())
+    }
+
+    // --- Permissions, Tokens, Notifications & Audit ---
+    pub fn create_permission_request(
+        &self,
+        agent_id: &str,
+        agent_name: &str,
+        scope: &str,
+        target: &str,
+        reason: &str,
+    ) -> NubiResult<PermissionRequest> {
+        let id = format!("perm-{}", &Uuid::new_v4().to_string()[..8]);
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO permission_requests (id, agent_id, agent_name, scope, target, reason, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+                params![id, agent_id, agent_name, scope, target, reason, now],
+            )?;
+        }
+        self.push_notification(
+            &format!("Permission requested by {agent_name}"),
+            &format!("Scope: {scope} on {target}"),
+            "permission",
+        )?;
+        Ok(PermissionRequest {
+            id,
+            agent_id: agent_id.into(),
+            agent_name: agent_name.into(),
+            scope: scope.into(),
+            target: target.into(),
+            reason: reason.into(),
+            status: "pending".into(),
+            created_at: now,
+            resolved_at: None,
+        })
+    }
+
+    pub fn resolve_permission(&self, id: &str, approved: bool) -> NubiResult<PermissionRequest> {
+        let status = if approved { "approved" } else { "denied" };
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE permission_requests SET status=?2, resolved_at=?3 WHERE id=?1",
+                params![id, status, now],
+            )?;
+        }
+        self.record_audit(
+            "user",
+            &format!("permission.{status}"),
+            id,
+            &format!("User {status} permission request {id}"),
+            "security",
+        )?;
+        self.list_permission_requests()?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| NubiError::NotFound("Permission request not found".into()))
+    }
+
+    pub fn is_scope_approved_for_agent(&self, agent_id: &str, scope: &str, target: &str) -> bool {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM permission_requests
+                 WHERE agent_id=?1 AND scope=?2 AND (target=?3 OR target='*') AND status='approved'",
+                params![agent_id, scope, target],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        count > 0
+    }
+
+    pub fn list_permission_requests(&self) -> NubiResult<Vec<PermissionRequest>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, agent_id, agent_name, scope, target, reason, status, created_at, resolved_at
+             FROM permission_requests ORDER BY created_at DESC LIMIT 100",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PermissionRequest {
+                id: row.get(0)?,
+                agent_id: row.get(1)?,
+                agent_name: row.get(2)?,
+                scope: row.get(3)?,
+                target: row.get(4)?,
+                reason: row.get(5)?,
+                status: row.get(6)?,
+                created_at: row.get(7)?,
+                resolved_at: row.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn record_token_usage(
+        &self,
+        provider_id: &str,
+        model: &str,
+        agent_id: &str,
+        agent_name: &str,
+        room_id: Option<&str>,
+        prompt_tokens: i64,
+        completion_tokens: i64,
+    ) -> NubiResult<()> {
+        let cost_per_1k = match provider_id {
+            "ollama" | "lm-studio" => 0.0,
+            "claude-code" => 0.0045,
+            "openai-codex" | "openai-compatible" | "github-copilot" | "cursor" => 0.0025,
+            "gemini" => 0.0012,
+            "grok" => 0.003,
+            _ => 0.002,
+        };
+        let cost_usd = ((prompt_tokens + completion_tokens) as f64 / 1000.0) * cost_per_1k;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO token_usage (id, provider_id, model, agent_id, agent_name, room_id, prompt_tokens, completion_tokens, cost_usd, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                Uuid::new_v4().to_string(),
+                provider_id,
+                model,
+                agent_id,
+                agent_name,
+                room_id,
+                prompt_tokens,
+                completion_tokens,
+                cost_usd,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_token_usage_summary(&self) -> NubiResult<TokenUsageSummary> {
+        let conn = self.conn.lock().unwrap();
+        let (total_prompt, total_completion, total_cost): (i64, i64, f64) = conn.query_row(
+            "SELECT COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(cost_usd), 0.0)
+             FROM token_usage",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+
+        let mut prov_stmt = conn.prepare(
+            "SELECT provider_id, SUM(prompt_tokens), SUM(completion_tokens), SUM(cost_usd)
+             FROM token_usage GROUP BY provider_id ORDER BY SUM(prompt_tokens + completion_tokens) DESC",
+        )?;
+        let by_provider = prov_stmt
+            .query_map([], |r| {
+                Ok(ProviderTokenStat {
+                    provider_id: r.get(0)?,
+                    prompt_tokens: r.get(1)?,
+                    completion_tokens: r.get(2)?,
+                    cost_usd: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut agent_stmt = conn.prepare(
+            "SELECT agent_id, agent_name, SUM(prompt_tokens + completion_tokens), SUM(cost_usd)
+             FROM token_usage GROUP BY agent_id, agent_name ORDER BY SUM(prompt_tokens + completion_tokens) DESC",
+        )?;
+        let by_agent = agent_stmt
+            .query_map([], |r| {
+                Ok(AgentTokenStat {
+                    agent_id: r.get(0)?,
+                    agent_name: r.get(1)?,
+                    total_tokens: r.get(2)?,
+                    cost_usd: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(TokenUsageSummary {
+            total_prompt_tokens: total_prompt,
+            total_completion_tokens: total_completion,
+            total_tokens: total_prompt + total_completion,
+            estimated_cost_usd: total_cost,
+            by_provider,
+            by_agent,
+        })
+    }
+
+    pub fn record_audit(
+        &self,
+        actor: &str,
+        action: &str,
+        target: &str,
+        details: &str,
+        severity: &str,
+    ) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO audit_logs (id, actor, action, target, details, severity, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                Uuid::new_v4().to_string(),
+                actor,
+                action,
+                target,
+                details,
+                severity,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_audit_logs(&self, limit: usize) -> NubiResult<Vec<AuditLogEntry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, actor, action, target, details, severity, created_at
+             FROM audit_logs ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(AuditLogEntry {
+                id: r.get(0)?,
+                actor: r.get(1)?,
+                action: r.get(2)?,
+                target: r.get(3)?,
+                details: r.get(4)?,
+                severity: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn push_notification(
+        &self,
+        title: &str,
+        body: &str,
+        category: &str,
+    ) -> NubiResult<NotificationItem> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO notifications (id, title, body, category, read, created_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+            params![id, title, body, category, now],
+        )?;
+        Ok(NotificationItem {
+            id,
+            title: title.into(),
+            body: body.into(),
+            category: category.into(),
+            read: false,
+            created_at: now,
+        })
+    }
+
+    pub fn list_notifications(&self) -> NubiResult<Vec<NotificationItem>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, body, category, read, created_at
+             FROM notifications ORDER BY created_at DESC LIMIT 50",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(NotificationItem {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                body: r.get(2)?,
+                category: r.get(3)?,
+                read: r.get::<_, i64>(4)? != 0,
+                created_at: r.get(5)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn mark_notifications_read(&self) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE notifications SET read=1", [])?;
+        Ok(())
+    }
+
+    pub fn get_setting(&self, key: &str) -> NubiResult<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT value FROM app_settings WHERE key=?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_database_seed_and_fts5_memory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = WorkspaceManager::new(tmp.path()).unwrap();
+        let db = Database::open(&tmp.path().join("nubi.sqlite"), &ws).unwrap();
+
+        let providers = db.list_providers(|_| false).unwrap();
+        assert_eq!(providers.len(), 12);
+
+        let agents = db.list_agents().unwrap();
+        assert_eq!(agents.len(), 4);
+
+        db.store_memory(
+            Some(&agents[0].id),
+            "decision",
+            "Use Tauri 2 with SQLite FTS5 for ultralight desktop performance",
+            vec!["architecture".into(), "tauri".into()],
+            5,
+        )
+        .unwrap();
+
+        let found = db.query_memories(Some(&agents[0].id), Some("ultralight"), 10).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].content.contains("SQLite FTS5"));
+    }
+}
