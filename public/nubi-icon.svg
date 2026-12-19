@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="20" y1="20" x2="236" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EDE7FF"/>
+      <stop offset="52%" stop-color="#E0EBFF"/>
+      <stop offset="100%" stop-color="#D4F0FF"/>
+    </linearGradient>
+    <linearGradient id="cloudGrad" x1="60" y1="70" x2="196" y2="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F3F0FF"/>
+    </linearGradient>
+    <linearGradient id="visorGrad" x1="88" y1="114" x2="168" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2D264B"/>
+      <stop offset="100%" stop-color="#1E1A36"/>
+    </linearGradient>
+    <filter id="softShadow" x="30" y="50" width="196" height="164" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#7C6AE6" flood-opacity="0.18"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#bgGrad)"/>
+  <g filter="url(#softShadow)">
+    <!-- Robotic Antenna -->
+    <path d="M128 60V78" stroke="#9B8AFB" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="128" cy="54" r="9" fill="#8CC5FF" stroke="#FFFFFF" stroke-width="3"/>
+    <!-- Fluffy Cloud Body -->
+    <path d="M78 178H178C196.778 178 212 162.778 212 144C212 126.906 199.383 112.757 182.961 110.351C177.269 89.406 158.111 74 135.333 74C111.797 74 92.138 90.471 87.211 112.519C85.507 112.179 83.745 112 81.941 112C64.301 112 50 126.775 50 145C50 163.225 62.536 178 78 178Z" fill="url(#cloudGrad)" stroke="#DCD3FF" stroke-width="4"/>
+    <!-- Side Robotic Ear Pods -->
+    <rect x="42" y="132" width="12" height="24" rx="6" fill="#B8ACFF"/>
+    <rect x="202" y="132" width="12" height="24" rx="6" fill="#99CEFF"/>
+    <!-- Expressive Robotic Visor -->
+    <rect x="84" y="114" width="88" height="42" rx="21" fill="url(#visorGrad)" stroke="#C6BCFF" stroke-width="3"/>
+    <!-- Glowing Eyes -->
+    <circle cx="108" cy="133" r="7" fill="#9EE6FF"/>
+    <circle cx="110" cy="131" r="2.5" fill="#FFFFFF"/>
+    <circle cx="148" cy="133" r="7" fill="#C5B8FF"/>
+    <circle cx="150" cy="131" r="2.5" fill="#FFFFFF"/>
+    <!-- Cute Digital Smile -->
+    <path d="M121 141C123.2 144.2 132.8 144.2 135 141" stroke="#A7F0DF" stroke-width="3.2" stroke-linecap="round"/>
+    <!-- Pastel Blush Cheeks -->
+    <ellipse cx="95" cy="143" rx="5" ry="2.8" fill="#FFB8D2" fill-opacity="0.65"/>
+    <ellipse cx="161" cy="143" rx="5" ry="2.8" fill="#FFB8D2" fill-opacity="0.65"/>
+  </g>
+</svg>
