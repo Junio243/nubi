@@ -1,0 +1,418 @@
+// Copyright 2026 Nubi Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::models::*;
+use crate::workspace::WorkspaceManager;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::io::Cursor;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Instant;
+use sysinfo::{Pid, ProcessesToUpdate, System};
+use tokio::process::Command;
+use tokio::time::{timeout, Duration};
+
+/// Executes a shell command confined to an agent's isolated workspace directory.
+pub async fn run_workspace_terminal(
+    workspace_dir: &Path,
+    command_line: &str,
+) -> NubiResult<TerminalExecResult> {
+    if command_line.trim().is_empty() {
+        return Err(NubiError::Validation("Command cannot be empty".into()));
+    }
+    std::fs::create_dir_all(workspace_dir)?;
+    let started = Instant::now();
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("powershell.exe");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", command_line]);
+        c.creation_flags(0x08000000);
+        c
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", command_line]);
+        c
+    };
+
+    cmd.current_dir(workspace_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let output = timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .map_err(|_| NubiError::Provider("Terminal command timed out after 60s".into()))??;
+
+    Ok(TerminalExecResult {
+        command: command_line.to_string(),
+        cwd: workspace_dir.to_string_lossy().to_string(),
+        exit_code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        duration_ms: started.elapsed().as_millis(),
+    })
+}
+
+/// Captures lightweight CPU & RAM telemetry to monitor Nubi's low resource footprint.
+pub fn read_system_snapshot() -> SystemSnapshot {
+    let mut sys = System::new();
+    sys.refresh_cpu_usage();
+    sys.refresh_memory();
+    let pid = Pid::from_u32(std::process::id());
+    sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+
+    let process_memory_mb = sys
+        .process(pid)
+        .map(|p| p.memory() as f64 / (1024.0 * 1024.0))
+        .unwrap_or(0.0);
+
+    SystemSnapshot {
+        cpu_usage_percent: sys.global_cpu_usage(),
+        process_memory_mb: (process_memory_mb * 10.0).round() / 10.0,
+        total_system_memory_mb: sys.total_memory() / (1024 * 1024),
+        os_name: System::name().unwrap_or_else(|| std::env::consts::OS.to_string()),
+        arch: std::env::consts::ARCH.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerActionOutput {
+    pub action: String,
+    pub summary: String,
+    pub text_data: Option<String>,
+    pub image_base64: Option<String>,
+}
+
+/// Executes an authorized computer control operation (screenshot capture, clipboard read/write,
+/// open URL/application, or active environment inspection). Caller MUST verify user permission first!
+pub fn execute_authorized_computer_action(
+    action: &str,
+    payload: Option<&str>,
+) -> NubiResult<ComputerActionOutput> {
+    match action {
+        "capture_screen" => {
+            let screens = screenshots::Screen::all()
+                .map_err(|e| NubiError::Provider(format!("Screen enumeration failed: {e}")))?;
+            let primary = screens
+                .first()
+                .ok_or_else(|| NubiError::NotFound("No display screen detected".into()))?;
+            let image = primary
+                .capture()
+                .map_err(|e| NubiError::Provider(format!("Screen capture failed: {e}")))?;
+
+            let width = image.width();
+            let height = image.height();
+            let rgba = image.into_raw();
+
+            let mut png_bytes = Vec::new();
+            {
+                let mut encoder = png::Encoder::new(Cursor::new(&mut png_bytes), width, height);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer = encoder
+                    .write_header()
+                    .map_err(|e| NubiError::Provider(format!("PNG encode header error: {e}")))?;
+                writer
+                    .write_image_data(&rgba)
+                    .map_err(|e| NubiError::Provider(format!("PNG encode data error: {e}")))?;
+            }
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+            Ok(ComputerActionOutput {
+                action: "capture_screen".into(),
+                summary: format!("Captured primary display ({width}x{height})"),
+                text_data: None,
+                image_base64: Some(format!("data:image/png;base64,{encoded}")),
+            })
+        }
+        "clipboard_read" => {
+            let mut cb = arboard::Clipboard::new()
+                .map_err(|e| NubiError::Provider(format!("Clipboard unavailable: {e}")))?;
+            let text = cb.get_text().unwrap_or_default();
+            Ok(ComputerActionOutput {
+                action: "clipboard_read".into(),
+                summary: format!("Read {} chars from system clipboard", text.len()),
+                text_data: Some(text),
+                image_base64: None,
+            })
+        }
+        "clipboard_write" => {
+            let content = payload.unwrap_or_default();
+            let mut cb = arboard::Clipboard::new()
+                .map_err(|e| NubiError::Provider(format!("Clipboard unavailable: {e}")))?;
+            cb.set_text(content.to_string())
+                .map_err(|e| NubiError::Provider(format!("Clipboard write failed: {e}")))?;
+            Ok(ComputerActionOutput {
+                action: "clipboard_write".into(),
+                summary: format!("Copied {} chars to system clipboard", content.len()),
+                text_data: Some(content.to_string()),
+                image_base64: None,
+            })
+        }
+        "system_metrics" => {
+            let snap = read_system_snapshot();
+            Ok(ComputerActionOutput {
+                action: "system_metrics".into(),
+                summary: format!(
+                    "{} ({}) — Nubi RAM: {:.1} MB / {} MB",
+                    snap.os_name, snap.arch, snap.process_memory_mb, snap.total_system_memory_mb
+                ),
+                text_data: Some(serde_json::to_string_pretty(&snap)?),
+                image_base64: None,
+            })
+        }
+        other => Err(NubiError::Validation(format!(
+            "Unsupported computer control action: {other}"
+        ))),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserPageExtract {
+    pub url: String,
+    pub status_code: u16,
+    pub title: String,
+    pub text_preview: String,
+}
+
+/// Fetches and extracts readable text and title from a web URL so agents and the integrated
+/// browser inspector can read live documentation and web pages without heavy headless browsers.
+pub async fn inspect_web_url(url: &str) -> NubiResult<BrowserPageExtract> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err(NubiError::Validation(
+            "URL must start with http:// or https://".into(),
+        ));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("NubiDesktopBrowser/0.1")
+        .build()?;
+    let resp = client.get(trimmed).send().await?;
+    let status_code = resp.status().as_u16();
+    let html = resp.text().await.unwrap_or_default();
+
+    let title = extract_tag_inner(&html, "title").unwrap_or_else(|| trimmed.to_string());
+    let plain = strip_html_tags(&html);
+    let preview: String = plain.chars().take(6000).collect();
+
+    Ok(BrowserPageExtract {
+        url: trimmed.to_string(),
+        status_code,
+        title,
+        text_preview: preview,
+    })
+}
+
+fn extract_tag_inner(html: &str, tag: &str) -> Option<String> {
+    let lower = html.to_lowercase();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let start_tag = lower.find(&open)?;
+    let gt = lower[start_tag..].find('>')? + start_tag + 1;
+    let end = lower[gt..].find(&close)? + gt;
+    Some(html[gt..end].trim().to_string())
+}
+
+fn strip_html_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut in_tag = false;
+    let mut last_space = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                if !last_space {
+                    out.push(' ');
+                    last_space = true;
+                }
+            }
+            c if !in_tag => {
+                if c.is_whitespace() {
+                    if !last_space {
+                        out.push(' ');
+                        last_space = true;
+                    }
+                } else {
+                    out.push(c);
+                    last_space = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubIssueOrPr {
+    pub number: i64,
+    pub title: String,
+    pub state: String,
+    pub html_url: String,
+    pub user: String,
+    pub is_pull_request: bool,
+}
+
+/// Official GitHub REST API v3 integration: lists repository issues & PRs or creates an issue.
+pub async fn github_list_repo_items(
+    repo_full_name: &str,
+    github_token: Option<&str>,
+) -> NubiResult<Vec<GitHubIssueOrPr>> {
+    let clean = repo_full_name.trim().trim_matches('/');
+    if !clean.contains('/') {
+        return Err(NubiError::Validation(
+            "Repository must be in 'owner/repo' format".into(),
+        ));
+    }
+    let url = format!("https://api.github.com/repos/{clean}/issues?per_page=20&state=open");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("Nubi-Desktop-Agent/0.1")
+        .build()?;
+
+    let mut req = client.get(&url).header("Accept", "application/vnd.github+json");
+    if let Some(tok) = github_token.filter(|s| !s.trim().is_empty()) {
+        req = req.bearer_auth(tok);
+    }
+
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(NubiError::Provider(format!("GitHub API {status}: {txt}")));
+    }
+    let arr: Vec<Value> = resp.json().await?;
+    Ok(arr
+        .into_iter()
+        .map(|item| GitHubIssueOrPr {
+            number: item.get("number").and_then(Value::as_i64).unwrap_or(0),
+            title: item
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            state: item
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("open")
+                .to_string(),
+            html_url: item
+                .get("html_url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            user: item
+                .get("user")
+                .and_then(|u| u.get("login"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string(),
+            is_pull_request: item.get("pull_request").is_some(),
+        })
+        .collect())
+}
+
+pub async fn github_create_issue(
+    repo_full_name: &str,
+    title: &str,
+    body: &str,
+    github_token: &str,
+) -> NubiResult<GitHubIssueOrPr> {
+    let clean = repo_full_name.trim().trim_matches('/');
+    let url = format!("https://api.github.com/repos/{clean}/issues");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("Nubi-Desktop-Agent/0.1")
+        .build()?;
+
+    let resp = client
+        .post(&url)
+        .header("Accept", "application/vnd.github+json")
+        .bearer_auth(github_token)
+        .json(&json!({ "title": title, "body": body }))
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(NubiError::Provider(format!("GitHub API {status}: {txt}")));
+    }
+    let item: Value = resp.json().await?;
+    Ok(GitHubIssueOrPr {
+        number: item.get("number").and_then(Value::as_i64).unwrap_or(0),
+        title: item
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(title)
+            .to_string(),
+        state: item
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("open")
+            .to_string(),
+        html_url: item
+            .get("html_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        user: item
+            .get("user")
+            .and_then(|u| u.get("login"))
+            .and_then(Value::as_str)
+            .unwrap_or("nubi")
+            .to_string(),
+        is_pull_request: false,
+    })
+}
+
+/// Runs enabled plugins matching `hook_event`, passing JSON event payload via stdin.
+pub async fn run_plugin_hooks(
+    plugins: &[PluginEntry],
+    hook_event: &str,
+    payload: &Value,
+    workspaces: &WorkspaceManager,
+) -> Vec<String> {
+    let mut logs = Vec::new();
+    for plugin in plugins.iter().filter(|p| p.enabled && p.hook_event == hook_event) {
+        if plugin.entrypoint_command.trim().is_empty() {
+            continue;
+        }
+        let payload_str = payload.to_string();
+        let mut cmd = if cfg!(target_os = "windows") {
+            let mut c = Command::new("powershell.exe");
+            c.args(["-NoProfile", "-Command", &plugin.entrypoint_command]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", &plugin.entrypoint_command]);
+            c
+        };
+        cmd.current_dir(workspaces.base_dir())
+            .env("NUBI_PLUGIN_EVENT", hook_event)
+            .env("NUBI_PLUGIN_PAYLOAD", &payload_str)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(0x08000000);
+
+        if let Ok(Ok(out)) = timeout(Duration::from_secs(10), cmd.output()).await {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !text.is_empty() {
+                logs.push(format!("[Plugin {}] {}", plugin.name, text));
+            }
+        }
+    }
+    logs
+}

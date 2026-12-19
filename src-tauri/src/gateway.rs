@@ -1,0 +1,710 @@
+// Copyright 2026 Nubi Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::models::*;
+use crate::orchestrator::NubiCore;
+use crate::protocols::{discover_mcp_tools, invoke_mcp_tool};
+use crate::providers::probe_provider_health;
+use crate::security::generate_remote_token;
+use crate::system_tools::{
+    execute_authorized_computer_action, github_create_issue, github_list_repo_items,
+    inspect_web_url, read_system_snapshot, run_workspace_terminal,
+};
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Query, State,
+    },
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use tower_http::cors::CorsLayer;
+
+#[derive(Debug, Deserialize)]
+pub struct RpcRequest {
+    pub command: String,
+    #[serde(default)]
+    pub args: Value,
+}
+
+/// Unified command dispatcher shared by both Tauri IPC and the authenticated remote HTTP/WebSocket gateway.
+/// Ensures 100% feature parity across desktop native and remote authenticated sessions with zero code duplication.
+pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> NubiResult<Value> {
+    match cmd {
+        "get_system_snapshot" => Ok(serde_json::to_value(read_system_snapshot())?),
+        "list_agents" => Ok(serde_json::to_value(core.db.list_agents()?)?),
+        "create_agent" => {
+            let input: CreateAgentInput = serde_json::from_value(args)?;
+            let created = core.db.create_agent(input, &core.workspaces)?;
+            core.emit_event("agents.changed", serde_json::to_value(&created)?);
+            Ok(serde_json::to_value(created)?)
+        }
+        "update_agent" => {
+            let id = req_str(&args, "id")?;
+            let input: CreateAgentInput = serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))?;
+            let updated = core.db.update_agent(&id, input)?;
+            core.emit_event("agents.changed", serde_json::to_value(&updated)?);
+            Ok(serde_json::to_value(updated)?)
+        }
+        "delete_agent" => {
+            let id = req_str(&args, "id")?;
+            core.db.delete_agent(&id)?;
+            core.db
+                .record_audit("user", "agent.delete", &id, "Deleted agent profile", "warn")?;
+            Ok(json!({ "deleted": true }))
+        }
+        "list_providers" => Ok(serde_json::to_value(
+            core.db.list_providers(|k| core.vault.has_secret(k))?,
+        )?),
+        "update_provider" => {
+            let input: UpdateProviderInput = serde_json::from_value(args)?;
+            if let Some(ref secret) = input.api_secret {
+                if !secret.trim().is_empty() {
+                    core.vault
+                        .set_secret(&format!("provider:{}", input.id), secret.trim())?;
+                }
+            }
+            core.db.update_provider(&input)?;
+            core.db.record_audit(
+                "user",
+                "provider.update",
+                &input.id,
+                "Updated provider adapter settings",
+                "security",
+            )?;
+            let updated = core
+                .db
+                .get_provider(&input.id, |k| core.vault.has_secret(k))?;
+            Ok(serde_json::to_value(updated)?)
+        }
+        "clear_provider_secret" => {
+            let id = req_str(&args, "id")?;
+            core.vault.delete_secret(&format!("provider:{id}"))?;
+            core.db.record_audit(
+                "user",
+                "provider.clear_secret",
+                &id,
+                "Removed stored credential from secure vault",
+                "security",
+            )?;
+            Ok(json!({ "cleared": true }))
+        }
+        "probe_provider" => {
+            let id = req_str(&args, "id")?;
+            let provider = core.db.get_provider(&id, |k| core.vault.has_secret(k))?;
+            let report = probe_provider_health(&provider, &core.vault).await;
+            let status_tag = if report.reachable && report.auth_ready {
+                "ready"
+            } else if report.auth_ready {
+                "offline"
+            } else {
+                "needs_auth"
+            };
+            core.db.update_provider_health(&id, status_tag)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        "list_rooms" => Ok(serde_json::to_value(core.db.list_rooms()?)?),
+        "create_room" => {
+            let input: CreateRoomInput = serde_json::from_value(args)?;
+            let room = core.db.create_room(input)?;
+            Ok(serde_json::to_value(room)?)
+        }
+        "delete_room" => {
+            let room_id = req_str(&args, "roomId")?;
+            core.db.delete_room(&room_id)?;
+            Ok(json!({ "deleted": true }))
+        }
+        "list_messages" => {
+            let room_id = req_str(&args, "roomId")?;
+            Ok(serde_json::to_value(core.db.list_messages(&room_id)?)?)
+        }
+        "send_room_message" => {
+            let room_id = req_str(&args, "roomId")?;
+            let content = req_str(&args, "content")?;
+            let msgs = core.send_room_message(&room_id, &content).await?;
+            Ok(serde_json::to_value(msgs)?)
+        }
+        "list_memories" => {
+            let agent_id = opt_str(&args, "agentId");
+            let query = opt_str(&args, "query");
+            Ok(serde_json::to_value(core.db.query_memories(
+                agent_id.as_deref(),
+                query.as_deref(),
+                50,
+            )?)?)
+        }
+        "store_memory" => {
+            let agent_id = opt_str(&args, "agentId");
+            let category = opt_str(&args, "category").unwrap_or_else(|| "fact".into());
+            let content = req_str(&args, "content")?;
+            let tags: Vec<String> = args
+                .get("tags")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let importance = args
+                .get("importance")
+                .and_then(Value::as_i64)
+                .unwrap_or(3) as i32;
+            let mem =
+                core.db
+                    .store_memory(agent_id.as_deref(), &category, &content, tags, importance)?;
+            Ok(serde_json::to_value(mem)?)
+        }
+        "delete_memory" => {
+            let id = req_str(&args, "id")?;
+            core.db.delete_memory(&id)?;
+            Ok(json!({ "deleted": true }))
+        }
+        "list_tasks" => Ok(serde_json::to_value(core.db.list_tasks()?)?),
+        "dispatch_parallel_tasks" => {
+            let room_id = opt_str(&args, "roomId");
+            let items: Vec<ParallelTaskItemInput> =
+                serde_json::from_value(args.get("items").cloned().unwrap_or(Value::Array(vec![])))?;
+            let res = core.dispatch_parallel_tasks(room_id, items).await?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "list_workspace_files" => {
+            let agent_id = req_str(&args, "agentId")?;
+            let rel_dir = opt_str(&args, "relativeDir").unwrap_or_default();
+            let agent = core.db.get_agent(&agent_id)?;
+            let files = core
+                .workspaces
+                .list_files(&PathBuf::from(&agent.workspace_path), &rel_dir)?;
+            Ok(serde_json::to_value(files)?)
+        }
+        "read_workspace_file" => {
+            let agent_id = req_str(&args, "agentId")?;
+            let rel_path = req_str(&args, "relativePath")?;
+            let agent = core.db.get_agent(&agent_id)?;
+            let content = core
+                .workspaces
+                .read_text_file(&PathBuf::from(&agent.workspace_path), &rel_path)?;
+            Ok(json!({ "content": content }))
+        }
+        "write_workspace_file" => {
+            let agent_id = req_str(&args, "agentId")?;
+            let rel_path = req_str(&args, "relativePath")?;
+            let content = req_str(&args, "content")?;
+            let agent = core.db.get_agent(&agent_id)?;
+            let full = core.workspaces.write_text_file(
+                &PathBuf::from(&agent.workspace_path),
+                &rel_path,
+                &content,
+            )?;
+            core.db
+                .record_audit("user", "workspace.write", &rel_path, &full, "info")?;
+            Ok(json!({ "savedPath": full }))
+        }
+        "delete_workspace_entry" => {
+            let agent_id = req_str(&args, "agentId")?;
+            let rel_path = req_str(&args, "relativePath")?;
+            let agent = core.db.get_agent(&agent_id)?;
+            core.workspaces
+                .delete_entry(&PathBuf::from(&agent.workspace_path), &rel_path)?;
+            core.db
+                .record_audit("user", "workspace.delete", &rel_path, &agent.name, "warn")?;
+            Ok(json!({ "deleted": true }))
+        }
+        "exec_workspace_terminal" => {
+            let agent_id = req_str(&args, "agentId")?;
+            let command = req_str(&args, "command")?;
+            let agent = core.db.get_agent(&agent_id)?;
+            let res = run_workspace_terminal(&PathBuf::from(&agent.workspace_path), &command).await?;
+            core.db.record_audit(
+                "user",
+                "terminal.exec",
+                &agent.name,
+                &format!("`{command}` -> exit {}", res.exit_code),
+                "info",
+            )?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "inspect_browser_url" => {
+            let url = req_str(&args, "url")?;
+            let extracted = inspect_web_url(&url).await?;
+            Ok(serde_json::to_value(extracted)?)
+        }
+        "list_mcp_servers" => Ok(serde_json::to_value(core.db.list_mcp_servers()?)?),
+        "add_mcp_server" => {
+            let name = req_str(&args, "name")?;
+            let transport = req_str(&args, "transport")?;
+            let command_or_url = req_str(&args, "commandOrUrl")?;
+            let mcp_args: Vec<String> = args
+                .get("args")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let srv = core
+                .db
+                .upsert_mcp_server(&name, &transport, &command_or_url, mcp_args)?;
+            Ok(serde_json::to_value(srv)?)
+        }
+        "discover_mcp_server" => {
+            let id = req_str(&args, "id")?;
+            let srv = core
+                .db
+                .list_mcp_servers()?
+                .into_iter()
+                .find(|s| s.id == id)
+                .ok_or_else(|| NubiError::NotFound("MCP server not found".into()))?;
+            match discover_mcp_tools(&srv).await {
+                Ok(tools) => {
+                    let tools_json = serde_json::to_string(&tools)?;
+                    core.db.update_mcp_tools(&id, &tools_json, "connected")?;
+                    Ok(serde_json::to_value(tools)?)
+                }
+                Err(e) => {
+                    core.db.update_mcp_tools(&id, "[]", "error")?;
+                    Err(e)
+                }
+            }
+        }
+        "call_mcp_server_tool" => {
+            let id = req_str(&args, "id")?;
+            let tool_name = req_str(&args, "toolName")?;
+            let tool_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let srv = core
+                .db
+                .list_mcp_servers()?
+                .into_iter()
+                .find(|s| s.id == id)
+                .ok_or_else(|| NubiError::NotFound("MCP server not found".into()))?;
+            let res = invoke_mcp_tool(&srv, &tool_name, tool_args).await?;
+            Ok(res)
+        }
+        "delete_mcp_server" => {
+            let id = req_str(&args, "id")?;
+            core.db.delete_mcp_server(&id)?;
+            Ok(json!({ "deleted": true }))
+        }
+        "list_skills" => Ok(serde_json::to_value(core.db.list_skills()?)?),
+        "toggle_skill" => {
+            let id = req_str(&args, "id")?;
+            let installed = args
+                .get("installed")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            core.db.toggle_skill_install(&id, installed)?;
+            Ok(json!({ "installed": installed }))
+        }
+        "create_skill" => {
+            let name = req_str(&args, "name")?;
+            let description = req_str(&args, "description")?;
+            let instructions = req_str(&args, "instructions")?;
+            let tags: Vec<String> = args
+                .get("tags")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let sk = core
+                .db
+                .create_custom_skill(&name, &description, &instructions, tags)?;
+            Ok(serde_json::to_value(sk)?)
+        }
+        "list_plugins" => Ok(serde_json::to_value(core.db.list_plugins()?)?),
+        "register_plugin" => {
+            let name = req_str(&args, "name")?;
+            let version = opt_str(&args, "version").unwrap_or_else(|| "0.1.0".into());
+            let description = req_str(&args, "description")?;
+            let author = opt_str(&args, "author").unwrap_or_else(|| "Local Developer".into());
+            let hook_event = opt_str(&args, "hookEvent").unwrap_or_else(|| "on_message".into());
+            let entrypoint = req_str(&args, "entrypointCommand")?;
+            let perms: Vec<String> = args
+                .get("permissions")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let pl = core.db.register_plugin(
+                &name,
+                &version,
+                &description,
+                &author,
+                &hook_event,
+                &entrypoint,
+                perms,
+            )?;
+            Ok(serde_json::to_value(pl)?)
+        }
+        "toggle_plugin" => {
+            let id = req_str(&args, "id")?;
+            let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            core.db.toggle_plugin(&id, enabled)?;
+            Ok(json!({ "enabled": enabled }))
+        }
+        "delete_plugin" => {
+            let id = req_str(&args, "id")?;
+            core.db.delete_plugin(&id)?;
+            Ok(json!({ "deleted": true }))
+        }
+        "list_schedules" => Ok(serde_json::to_value(core.db.list_schedules()?)?),
+        "create_schedule" => {
+            let name = req_str(&args, "name")?;
+            let cron_expr = opt_str(&args, "cronExpr").unwrap_or_else(|| "0 * * * *".into());
+            let interval_seconds = args
+                .get("intervalSeconds")
+                .and_then(Value::as_i64)
+                .unwrap_or(3600);
+            let agent_id = req_str(&args, "agentId")?;
+            let room_id = opt_str(&args, "roomId");
+            let prompt = req_str(&args, "prompt")?;
+            let proactive = args
+                .get("proactive")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let job = core.db.create_schedule(
+                &name,
+                &cron_expr,
+                interval_seconds,
+                &agent_id,
+                room_id.as_deref(),
+                &prompt,
+                proactive,
+            )?;
+            Ok(serde_json::to_value(job)?)
+        }
+        "run_schedule_now" => {
+            let id = req_str(&args, "id")?;
+            let out = core.run_scheduled_job_now(&id).await?;
+            Ok(json!({ "output": out }))
+        }
+        "toggle_schedule" => {
+            let id = req_str(&args, "id")?;
+            let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            core.db.toggle_schedule(&id, enabled)?;
+            Ok(json!({ "enabled": enabled }))
+        }
+        "delete_schedule" => {
+            let id = req_str(&args, "id")?;
+            core.db.delete_schedule(&id)?;
+            Ok(json!({ "deleted": true }))
+        }
+        "run_computer_action" => {
+            let policy = core
+                .db
+                .get_setting("computer_control_policy")?
+                .unwrap_or_else(|| "authorized".into());
+            if policy == "disabled" {
+                return Err(NubiError::PermissionDenied(
+                    "Computer control is disabled in permission policy.".into(),
+                ));
+            }
+            let action = req_str(&args, "action")?;
+            let payload = opt_str(&args, "payload");
+            let result = execute_authorized_computer_action(&action, payload.as_deref())?;
+            core.db.record_audit(
+                "user",
+                "computer.control",
+                &action,
+                &result.summary,
+                "security",
+            )?;
+            Ok(serde_json::to_value(result)?)
+        }
+        "get_computer_policy" => {
+            let policy = core
+                .db
+                .get_setting("computer_control_policy")?
+                .unwrap_or_else(|| "authorized".into());
+            Ok(json!({ "policy": policy }))
+        }
+        "set_computer_policy" => {
+            let policy = req_str(&args, "policy")?;
+            core.db.set_setting("computer_control_policy", &policy)?;
+            core.db.record_audit(
+                "user",
+                "computer.policy_change",
+                "computer_control",
+                &format!("Set computer control policy to {policy}"),
+                "security",
+            )?;
+            Ok(json!({ "policy": policy }))
+        }
+        "save_github_token" => {
+            let token = req_str(&args, "token")?;
+            core.vault.set_secret("github:pat", token.trim())?;
+            core.db.record_audit(
+                "user",
+                "github.save_token",
+                "github",
+                "Saved GitHub Personal Access Token in encrypted vault",
+                "security",
+            )?;
+            Ok(json!({ "saved": true }))
+        }
+        "github_status" => {
+            let has_token = core.vault.has_secret("github:pat");
+            Ok(json!({ "hasToken": has_token }))
+        }
+        "github_list_items" => {
+            let repo = req_str(&args, "repo")?;
+            let tok = core.vault.get_secret("github:pat")?;
+            let items = github_list_repo_items(&repo, tok.as_deref()).await?;
+            Ok(serde_json::to_value(items)?)
+        }
+        "github_create_issue" => {
+            let repo = req_str(&args, "repo")?;
+            let title = req_str(&args, "title")?;
+            let body = opt_str(&args, "body").unwrap_or_default();
+            let tok = core.vault.get_secret("github:pat")?.ok_or_else(|| {
+                NubiError::PermissionDenied("Save a GitHub token first to create issues.".into())
+            })?;
+            let created = github_create_issue(&repo, &title, &body, &tok).await?;
+            core.db.record_audit(
+                "user",
+                "github.create_issue",
+                &repo,
+                &format!("#{} {}", created.number, created.title),
+                "info",
+            )?;
+            Ok(serde_json::to_value(created)?)
+        }
+        "list_permission_requests" => {
+            Ok(serde_json::to_value(core.db.list_permission_requests()?)?)
+        }
+        "resolve_permission_request" => {
+            let id = req_str(&args, "id")?;
+            let approved = args
+                .get("approved")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let res = core.db.resolve_permission(&id, approved)?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "get_token_usage" => Ok(serde_json::to_value(core.db.get_token_usage_summary()?)?),
+        "list_audit_logs" => Ok(serde_json::to_value(core.db.list_audit_logs(150)?)?),
+        "list_notifications" => Ok(serde_json::to_value(core.db.list_notifications()?)?),
+        "mark_notifications_read" => {
+            core.db.mark_notifications_read()?;
+            Ok(json!({ "ok": true }))
+        }
+        "get_remote_access_status" => Ok(serde_json::to_value(core.get_remote_status().await)?),
+        "reveal_remote_token" => {
+            let cfg = core.remote_config.read().await;
+            core.db.record_audit(
+                "user",
+                "remote.reveal_token",
+                "gateway",
+                "Revealed remote access bearer token",
+                "security",
+            )?;
+            Ok(json!({ "token": cfg.token }))
+        }
+        "rotate_remote_token" => {
+            let fresh = generate_remote_token();
+            core.vault.set_secret("remote:gateway_token", &fresh)?;
+            {
+                let mut cfg = core.remote_config.write().await;
+                cfg.token = fresh.clone();
+            }
+            core.db.record_audit(
+                "user",
+                "remote.rotate_token",
+                "gateway",
+                "Rotated remote access bearer token",
+                "security",
+            )?;
+            Ok(json!({ "token": fresh }))
+        }
+        "configure_remote_access" => {
+            let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let bind_host = opt_str(&args, "bindHost").unwrap_or_else(|| "127.0.0.1".into());
+            core.db
+                .set_setting("remote_enabled", if enabled { "true" } else { "false" })?;
+            core.db.set_setting("remote_bind_host", &bind_host)?;
+            {
+                let mut cfg = core.remote_config.write().await;
+                cfg.enabled = enabled;
+                cfg.bind_host = bind_host;
+            }
+            Ok(serde_json::to_value(core.get_remote_status().await)?)
+        }
+        other => Err(NubiError::Validation(format!("Unknown RPC command: {other}"))),
+    }
+}
+
+fn req_str(args: &Value, key: &str) -> NubiResult<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .ok_or_else(|| NubiError::Validation(format!("Missing required string parameter '{key}'")))
+}
+
+fn opt_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(Value::as_str).map(ToString::to_string)
+}
+
+/// Starts the authenticated HTTP RPC & WebSocket real-time gateway server.
+pub async fn start_remote_gateway(core: NubiCore) -> NubiResult<std::net::SocketAddr> {
+    let (host, port) = {
+        let cfg = core.remote_config.read().await;
+        (cfg.bind_host.clone(), cfg.port)
+    };
+
+    let app = build_gateway_router(core);
+    let bind_addr = format!("{host}:{port}");
+    let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
+        Ok(l) => l,
+        Err(_) => tokio::net::TcpListener::bind("127.0.0.1:0").await?,
+    };
+    let local_addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok(local_addr)
+}
+
+pub fn build_gateway_router(core: NubiCore) -> Router {
+    Router::new()
+        .route("/api/health", get(health_handler))
+        .route("/api/rpc", post(rpc_http_handler))
+        .route("/ws", get(ws_handler))
+        .layer(CorsLayer::permissive())
+        .with_state(core)
+}
+
+async fn health_handler() -> impl IntoResponse {
+    Json(json!({
+        "name": "Nubi Gateway",
+        "slogan": "Your little team of AI agents",
+        "status": "ok"
+    }))
+}
+
+async fn verify_bearer(core: &NubiCore, headers: &HeaderMap, query_tok: Option<&str>) -> bool {
+    let cfg = core.remote_config.read().await;
+    if !cfg.enabled {
+        return false;
+    }
+    if let Some(auth_hdr) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+        if let Some(stripped) = auth_hdr.strip_prefix("Bearer ") {
+            if stripped.trim() == cfg.token {
+                return true;
+            }
+        }
+    }
+    if let Some(qt) = query_tok {
+        if qt.trim() == cfg.token {
+            return true;
+        }
+    }
+    false
+}
+
+async fn rpc_http_handler(
+    State(core): State<NubiCore>,
+    headers: HeaderMap,
+    Json(req): Json<RpcRequest>,
+) -> impl IntoResponse {
+    if !verify_bearer(&core, &headers, None).await {
+        let _ = core.db.record_audit(
+            "remote",
+            "remote.auth_rejected",
+            &req.command,
+            "Invalid or missing bearer token on /api/rpc",
+            "security",
+        );
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized remote access token" })),
+        );
+    }
+
+    match dispatch_rpc_command(&core, &req.command, req.args).await {
+        Ok(data) => (StatusCode::OK, Json(json!({ "ok": true, "data": data }))),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        ),
+    }
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(core): State<NubiCore>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let tok = params.get("token").map(String::as_str);
+    if !verify_bearer(&core, &headers, tok).await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    ws.on_upgrade(move |socket| handle_ws_client(socket, core))
+}
+
+async fn handle_ws_client(socket: WebSocket, core: NubiCore) {
+    core.remote_clients.fetch_add(1, Ordering::Relaxed);
+    let _ = core.db.record_audit(
+        "remote",
+        "remote.ws_connected",
+        "ws",
+        "Authenticated WebSocket client connected",
+        "info",
+    );
+
+    let (mut sender, mut receiver) = socket.split();
+    let mut rx_events = core.event_tx.subscribe();
+
+    let send_task = tokio::spawn(async move {
+        while let Ok(ev) = rx_events.recv().await {
+            if let Ok(txt) = serde_json::to_string(&ev) {
+                if sender.send(Message::Text(txt.into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let core_for_recv = core.clone();
+    while let Some(Ok(Message::Text(txt))) = receiver.next().await {
+        if let Ok(req) = serde_json::from_str::<RpcRequest>(&txt) {
+            let _ = dispatch_rpc_command(&core_for_recv, &req.command, req.args).await;
+        }
+    }
+
+    send_task.abort();
+    core.remote_clients.fetch_sub(1, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_authenticated_gateway_rejects_unauthenticated_and_accepts_valid_token() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
+        let token = core.remote_config.read().await.token.clone();
+        let addr = start_remote_gateway(core).await.unwrap();
+
+        let client = reqwest::Client::new();
+        let rpc_url = format!("http://{addr}/api/rpc");
+
+        // 1. Missing token -> 401 Unauthorized
+        let unauth = client
+            .post(&rpc_url)
+            .json(&json!({ "command": "list_agents", "args": {} }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Valid bearer token -> 200 OK with seeded Nubi agents
+        let auth = client
+            .post(&rpc_url)
+            .bearer_auth(&token)
+            .json(&json!({ "command": "list_agents", "args": {} }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(auth.status(), StatusCode::OK);
+        let payload: Value = auth.json().await.unwrap();
+        assert_eq!(payload["ok"], true);
+        assert_eq!(payload["data"].as_array().unwrap().len(), 4);
+    }
+}

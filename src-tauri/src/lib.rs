@@ -1,0 +1,129 @@
+// Copyright 2026 Nubi Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+pub mod gateway;
+pub mod models;
+pub mod orchestrator;
+pub mod protocols;
+pub mod providers;
+pub mod security;
+pub mod storage;
+pub mod system_tools;
+pub mod workspace;
+
+#[cfg(feature = "desktop")]
+mod desktop_shell {
+    use crate::gateway::{dispatch_rpc_command, start_remote_gateway};
+    use crate::orchestrator::NubiCore;
+    use serde_json::Value;
+    use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl};
+
+    const EMBEDDED_BROWSER_LABEL: &str = "nubi-embedded-browser";
+
+    #[tauri::command]
+    pub async fn nubi_rpc(
+        state: tauri::State<'_, NubiCore>,
+        command: String,
+        args: Value,
+    ) -> Result<Value, String> {
+        dispatch_rpc_command(&state, &command, args)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    pub async fn nubi_browser_dock(
+        app: tauri::AppHandle,
+        url: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<(), String> {
+        let parsed: tauri::Url = url
+            .parse()
+            .map_err(|e| format!("Invalid URL '{url}': {e}"))?;
+
+        if let Some(existing) = app.get_webview(EMBEDDED_BROWSER_LABEL) {
+            let _ = existing.navigate(parsed);
+            let _ = existing.set_position(LogicalPosition::new(x, y));
+            let _ = existing.set_size(LogicalSize::new(width.max(200.0), height.max(160.0)));
+            return Ok(());
+        }
+
+        let window = app
+            .get_window("main")
+            .ok_or_else(|| "Main desktop window not found".to_string())?;
+
+        let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed))
+            .auto_resize();
+
+        window
+            .add_child(
+                builder,
+                LogicalPosition::new(x, y),
+                LogicalSize::new(width.max(200.0), height.max(160.0)),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub async fn nubi_browser_close(app: tauri::AppHandle) -> Result<(), String> {
+        if let Some(existing) = app.get_webview(EMBEDDED_BROWSER_LABEL) {
+            existing.close().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn launch() {
+        tauri::Builder::default()
+            .plugin(tauri_plugin_notification::init())
+            .plugin(tauri_plugin_shell::init())
+            .setup(|app| {
+                let data_dir = app
+                    .path()
+                    .app_data_dir()
+                    .unwrap_or_else(|_| std::env::temp_dir().join("nubi-desktop"));
+
+                let core = NubiCore::initialize(data_dir)
+                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+
+                let mut rx = core.event_tx.subscribe();
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    while let Ok(ev) = rx.recv().await {
+                        let _ = handle.emit("nubi-event", ev);
+                    }
+                });
+
+                core.spawn_scheduler_loop();
+                let core_gw = core.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(addr) = start_remote_gateway(core_gw.clone()).await {
+                        let mut cfg = core_gw.remote_config.write().await;
+                        cfg.port = addr.port();
+                    }
+                });
+
+                app.manage(core);
+                Ok(())
+            })
+            .invoke_handler(tauri::generate_handler![
+                nubi_rpc,
+                nubi_browser_dock,
+                nubi_browser_close
+            ])
+            .run(tauri::generate_context!())
+            .expect("error while running Nubi desktop application");
+    }
+}
+
+#[cfg_attr(all(feature = "desktop", mobile), tauri::mobile_entry_point)]
+pub fn run() {
+    #[cfg(feature = "desktop")]
+    desktop_shell::launch();
+
+    #[cfg(not(feature = "desktop"))]
+    eprintln!("Nubi compiled without 'desktop' feature; use `nubi-daemon` binary.");
+}
