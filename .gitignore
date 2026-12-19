@@ -1,0 +1,44 @@
+# Build outputs
+node_modules/
+dist/
+dist-ssr/
+target/
+src-tauri/target/
+
+# Tauri & OS generated
+.DS_Store
+Thumbs.db
+*.pdb
+*.wixobj
+*.wixpdb
+
+# Local environment & runtime data
+.env
+.env.local
+.env.*.local
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+.nubi-data/
+nubi-workspaces/
+
+# Testing & coverage
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+*.log
+
+# Editor directories
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
