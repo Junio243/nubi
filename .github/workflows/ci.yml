@@ -1,0 +1,75 @@
+name: Nubi CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Test & Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies (WebKitGTK & Secret Service)
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libxcb1-dev libxrandr-dev
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Frontend TypeScript check, Vitest unit tests & production bundle
+        run: |
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Rust unit & integration tests
+        working-directory: src-tauri
+        env:
+          NUBI_DISABLE_OS_KEYCHAIN: "1"
+        run: cargo test --all-targets
+
+      - name: End-to-End Playwright verification (Ubuntu)
+        if: matrix.os == 'ubuntu-22.04'
+        env:
+          NUBI_DISABLE_OS_KEYCHAIN: "1"
+          NUBI_PORT: "1429"
+          NUBI_REMOTE_TOKEN: "nubi_e2e_test_secret_token"
+          NUBI_E2E_GATEWAY: "http://127.0.0.1:1429"
+          NUBI_E2E_TOKEN: "nubi_e2e_test_secret_token"
+        run: |
+          npx playwright install --with-deps chromium
+          cargo build --manifest-path src-tauri/Cargo.toml --bin nubi-daemon
+          ./src-tauri/target/debug/nubi-daemon &
+          DAEMON_PID=$!
+          sleep 2
+          npm run test:e2e
+          kill $DAEMON_PID || true
