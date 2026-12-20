@@ -1,31 +1,37 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AgentProfile,
   AgentTask,
   ChatRoom,
   McpServerConfig,
+  Notify,
   PluginEntry,
   SkillEntry,
 } from "../types/nubi";
 import { Locale, t } from "../i18n/translations";
-import { nubiRpc } from "../api/bridge";
+import { AgentDeltaPayload, isEvent, nubiRpc, subscribeNubiEvents } from "../api/bridge";
+import { AgentAvatar } from "./MascotWidgets";
+import { NubiMascot } from "./NubiMascot";
 import {
+  CheckCircle2,
   GitFork,
-  Play,
   Plus,
   Puzzle,
+  RefreshCw,
   Server,
   Sparkles,
+  Square,
   Trash2,
-  RefreshCw,
 } from "lucide-react";
 
 interface TasksParallelPanelProps {
   locale: Locale;
   agents: AgentProfile[];
   rooms: ChatRoom[];
-  onNotify: (msg: string) => void;
+  onNotify: Notify;
 }
+
+type TaskStatus = AgentTask["status"];
 
 export const TasksParallelPanel: React.FC<TasksParallelPanelProps> = ({
   locale,
@@ -35,8 +41,11 @@ export const TasksParallelPanel: React.FC<TasksParallelPanelProps> = ({
 }) => {
   const tr = t(locale);
   const [tasks, setTasks] = useState<AgentTask[]>([]);
-  const [roomId, setRoomId] = useState<string>(rooms[0]?.id || "");
-  const [running, setRunning] = useState(false);
+  const [roomId, setRoomId] = useState("");
+  const [dispatching, setDispatching] = useState(false);
+  // Answers as they stream in, by task id, until the saved task carries its output.
+  const [liveOutput, setLiveOutput] = useState<Record<string, string>>({});
+  const reloadTimer = useRef<number | null>(null);
   const [drafts, setDrafts] = useState<
     Array<{ agentId: string; title: string; instructions: string }>
   >(() =>
@@ -44,23 +53,66 @@ export const TasksParallelPanel: React.FC<TasksParallelPanelProps> = ({
       agentId: a.id,
       title:
         idx === 0
-          ? "Architecture & Module Review"
-          : "Security & Edge-Case Verification",
+          ? locale === "pt-BR"
+            ? "Revisão de arquitetura e módulos"
+            : "Architecture & Module Review"
+          : locale === "pt-BR"
+            ? "Verificação de segurança e casos-limite"
+            : "Security & Edge-Case Verification",
       instructions:
         idx === 0
-          ? "Outline the clean module boundaries and interfaces for the current sprint."
-          : "Audit workspace isolation, permissions, and failure recovery paths.",
+          ? locale === "pt-BR"
+            ? "Descreva os limites e as interfaces limpas de módulos para o sprint atual."
+            : "Outline the clean module boundaries and interfaces for the current sprint."
+          : locale === "pt-BR"
+            ? "Audite o isolamento do workspace, as permissões e os caminhos de recuperação de falhas."
+            : "Audit workspace isolation, permissions, and failure recovery paths.",
     }))
   );
 
   const loadTasks = async () => {
-    const list = await nubiRpc<AgentTask[]>("list_tasks");
-    setTasks(list);
+    try {
+      setTasks(await nubiRpc<AgentTask[]>("list_tasks"));
+    } catch (err) {
+      onNotify(String(err), "error");
+    }
   };
 
+  // The dispatch call only returns when every task is done, so the ledger follows the
+  // backend's own events instead: each phase change reloads it, each delta extends an answer.
   useEffect(() => {
-    loadTasks();
+    void loadTasks();
+    const unsubscribe = subscribeNubiEvents((ev) => {
+      const delta = isEvent<AgentDeltaPayload>(ev, "agent.delta");
+      if (delta?.taskId) {
+        const taskId = delta.taskId;
+        setLiveOutput((prev) => {
+          // A fresh attempt restarts the answer, so a shorter count means "begin again".
+          const soFar = prev[taskId] ?? "";
+          return { ...prev, [taskId]: delta.chars < soFar.length ? delta.text : soFar + delta.text };
+        });
+        return;
+      }
+      if (ev.topic !== "task.updated" && ev.topic !== "agent.status" && ev.topic !== "agent.turn") {
+        return;
+      }
+      if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current);
+      reloadTimer.current = window.setTimeout(() => {
+        reloadTimer.current = null;
+        void loadTasks();
+      }, 350);
+    });
+    return () => {
+      unsubscribe();
+      if (reloadTimer.current !== null) window.clearTimeout(reloadTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const agentsById = new Map(agents.map((a) => [a.id, a]));
+  const working = tasks.filter((tk) => tk.status === "running" || tk.status === "queued");
+  const showOutput = (tk: AgentTask) =>
+    tk.output || (tk.status === "running" ? liveOutput[tk.id] : undefined);
 
   const addDraftRow = () => {
     setDrafts((prev) => [
@@ -81,47 +133,81 @@ export const TasksParallelPanel: React.FC<TasksParallelPanelProps> = ({
     e.preventDefault();
     const valid = drafts.filter((d) => d.agentId && d.title.trim() && d.instructions.trim());
     if (valid.length === 0) return;
-    setRunning(true);
+    setDispatching(true);
     try {
-      await nubiRpc<AgentTask[]>("dispatch_parallel_tasks", {
+      const finished = nubiRpc<AgentTask[]>("dispatch_parallel_tasks", {
         roomId: roomId || null,
         items: valid,
       });
+      // The tasks exist as soon as they are dispatched; show them long before they finish.
+      window.setTimeout(() => void loadTasks(), 400);
+      await finished;
+      onNotify(tr.tasks.dispatched(valid.length), "success");
       await loadTasks();
-      onNotify(
-        locale === "pt-BR"
-          ? `${valid.length} tarefas executadas simultaneamente!`
-          : `Dispatched ${valid.length} tasks concurrently!`
-      );
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), "error");
     } finally {
-      setRunning(false);
+      setDispatching(false);
     }
   };
 
+  const handleStop = async () => {
+    // Task turns live under their own scope, or under the room they post into.
+    const scopes = [null, ...new Set(working.map((tk) => tk.roomId).filter(Boolean))];
+    try {
+      let stopped = 0;
+      for (const scope of scopes) {
+        const res = await nubiRpc<{ cancelled: number }>("cancel_turns", { roomId: scope });
+        stopped += res.cancelled;
+      }
+      await loadTasks();
+      if (stopped === 0) onNotify(locale === "pt-BR" ? "Nada em execução." : "Nothing was running.", "info");
+    } catch (err) {
+      onNotify(String(err), "error");
+    }
+  };
+
+  const statusView = (status: TaskStatus) => ({
+    label: tr.tasks.statuses[status],
+    className:
+      status === "completed"
+        ? "badge-mint"
+        : status === "failed"
+          ? "badge-rose"
+          : status === "awaiting_approval"
+            ? "badge-amber"
+            : "badge-lavender",
+  });
+
   return (
     <div className="animate-in">
-      <div className="card" style={{ marginBottom: 20 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-          <div>
-            <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
-              <GitFork size={18} color="var(--accent-lavender)" />
-              {locale === "pt-BR"
-                ? "Delegação Inteligente & Execução Paralela"
-                : "Smart Delegation & Parallel Task Execution"}
-            </h3>
-            <p style={{ margin: "4px 0 0", fontSize: "0.82rem", color: "var(--text-muted)" }}>
-              {locale === "pt-BR"
-                ? "Distribua subtarefas independentes para vários agentes executarem ao mesmo tempo no runtime assíncrono Tokio."
-                : "Fan out independent subtasks across multiple specialist agents simultaneously on Nubi's async Rust runtime."}
-            </p>
-          </div>
-          <button type="button" className="btn btn-sm" onClick={addDraftRow}>
-            <Plus size={14} />
-            {locale === "pt-BR" ? "Adicionar Subtarefa" : "Add Parallel Branch"}
-          </button>
+      <div className="page-head">
+        <div>
+          <h2>{tr.tasks.title}</h2>
+          <p>{tr.tasks.intro}</p>
         </div>
+        <button type="button" className="btn" onClick={addDraftRow}>
+          <Plus size={15} />
+          {tr.tasks.add}
+        </button>
+      </div>
+
+      <div className="card card-static" style={{ marginBottom: 20 }}>
+        {working.length > 0 && (
+          <div
+            className="typing-label"
+            style={{ marginBottom: 12 }}
+            role="status"
+            data-testid="tasks-working"
+          >
+            <span className="typing-bubble" aria-hidden="true">
+              <span className="typing-dot" />
+              <span className="typing-dot" />
+              <span className="typing-dot" />
+            </span>
+            {tr.tasks.working} ({working.length})
+          </div>
+        )}
 
         <form onSubmit={handleRunParallel}>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 14 }}>
@@ -137,6 +223,7 @@ export const TasksParallelPanel: React.FC<TasksParallelPanelProps> = ({
               >
                 <select
                   className="select"
+                  aria-label={locale === "pt-BR" ? "Agente responsável" : "Assigned agent"}
                   value={row.agentId}
                   onChange={(e) =>
                     setDrafts((prev) =>
@@ -152,7 +239,7 @@ export const TasksParallelPanel: React.FC<TasksParallelPanelProps> = ({
                 </select>
                 <input
                   className="input"
-                  placeholder={locale === "pt-BR" ? "Título da tarefa" : "Subtask title"}
+                  placeholder={tr.tasks.titleLabel}
                   value={row.title}
                   onChange={(e) =>
                     setDrafts((prev) =>
@@ -162,7 +249,7 @@ export const TasksParallelPanel: React.FC<TasksParallelPanelProps> = ({
                 />
                 <input
                   className="input"
-                  placeholder={locale === "pt-BR" ? "Instruções detalhadas..." : "Instructions..."}
+                  placeholder={tr.tasks.instructionsLabel}
                   value={row.instructions}
                   onChange={(e) =>
                     setDrafts((prev) =>
@@ -174,6 +261,8 @@ export const TasksParallelPanel: React.FC<TasksParallelPanelProps> = ({
                   <button
                     type="button"
                     className="btn btn-sm btn-icon btn-danger"
+                    title={tr.actions.delete}
+                    aria-label={tr.actions.delete}
                     onClick={() => removeDraftRow(idx)}
                   >
                     <Trash2 size={14} />
@@ -183,18 +272,19 @@ export const TasksParallelPanel: React.FC<TasksParallelPanelProps> = ({
             ))}
           </div>
 
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <span style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>
-                {locale === "pt-BR" ? "Publicar resultado na sala:" : "Post results to room:"}
+                {tr.tasks.postTo}
               </span>
               <select
                 className="select"
                 style={{ width: 220 }}
+                aria-label={tr.tasks.postTo}
                 value={roomId}
                 onChange={(e) => setRoomId(e.target.value)}
               >
-                <option value="">{locale === "pt-BR" ? "Somente painel de tarefas" : "Tasks ledger only"}</option>
+                <option value="">{tr.tasks.ledgerOnly}</option>
                 {rooms.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.title}
@@ -203,70 +293,103 @@ export const TasksParallelPanel: React.FC<TasksParallelPanelProps> = ({
               </select>
             </div>
 
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={running}
-              data-testid="btn-dispatch-parallel"
-            >
-              <Play size={15} />
-              {running ? "..." : tr.actions.runParallel}
-            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              {working.some((tk) => tk.status === "running") && (
+                <button type="button" className="btn stop-btn" onClick={handleStop}>
+                  <Square size={14} />
+                  {tr.actions.stop}
+                </button>
+              )}
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={dispatching}
+                data-testid="btn-dispatch-parallel"
+              >
+                {dispatching ? (
+                  <RefreshCw size={15} className="spin-soft" aria-hidden="true" />
+                ) : (
+                  <GitFork size={15} />
+                )}
+                {tr.actions.runParallel}
+              </button>
+            </div>
           </div>
         </form>
       </div>
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
         <h3 style={{ margin: 0, fontSize: "1rem" }}>
-          {locale === "pt-BR" ? "Histórico de Execuções" : "Execution Ledger"} ({tasks.length})
+          {tr.tasks.ledger} ({tasks.length})
         </h3>
-        <button className="btn btn-sm" onClick={loadTasks}>
+        <button className="btn btn-sm" onClick={() => void loadTasks()}>
           <RefreshCw size={13} />
           {tr.actions.refresh}
         </button>
       </div>
 
-      <div className="grid-2">
-        {tasks.map((tk) => (
-          <div key={tk.id} className="card">
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-              <strong>{tk.title}</strong>
-              <span
-                className={`badge ${
-                  tk.status === "completed"
-                    ? "badge-mint"
-                    : tk.status === "failed"
-                    ? "badge-rose"
-                    : "badge-lavender"
-                }`}
-              >
-                {tk.status}
-              </span>
-            </div>
-            <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginBottom: 8 }}>
-              Agent: <strong>{tk.assignedAgentName}</strong>
-              {tk.parallelGroup && ` · Group: ${tk.parallelGroup}`}
-            </div>
-            <div style={{ fontSize: "0.82rem", color: "var(--text-secondary)", marginBottom: 8 }}>
-              {tk.instructions}
-            </div>
-            {tk.output && (
-              <div
-                style={{
-                  padding: "10px",
-                  borderRadius: "var(--radius-xs)",
-                  background: "var(--bg-surface-subtle)",
-                  fontSize: "0.79rem",
-                  maxHeight: 160,
-                  overflowY: "auto",
-                  whiteSpace: "pre-wrap",
-                }}
-              >
-                {tk.output}
+      {tasks.length === 0 && (
+        <div className="empty-state">
+          <NubiMascot size={88} mood="curious" animated={false} label={tr.mascot.label} />
+          <div style={{ fontWeight: 650 }}>{tr.overview.tipReady}</div>
+        </div>
+      )}
+
+      <div className="grid-2 task-ledger">
+        {tasks.map((tk) => {
+          const agent = agentsById.get(tk.assignedAgentId);
+          const view = statusView(tk.status);
+          const streaming = tk.status === "running" && !tk.output && Boolean(liveOutput[tk.id]);
+          const output = showOutput(tk);
+          return (
+            <div
+              key={tk.id}
+              className={`card ${tk.status === "running" ? "" : "card-static"}`}
+              data-testid={`task-card-${tk.id}`}
+            >
+              <div style={{ display: "flex", gap: 10, alignItems: "flex-start", marginBottom: 8 }}>
+                {agent ? (
+                  <AgentAvatar agent={agent} size={40} />
+                ) : (
+                  <NubiMascot size={40} mood="sleepy" animated={false} label="" />
+                )}
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+                    <strong>{tk.title}</strong>
+                    <span className={`badge badge-status ${view.className}`}>{view.label}</span>
+                  </div>
+                  <div style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: 3 }}>
+                    {tk.assignedAgentName}
+                    {tk.parallelGroup && ` · ${tr.tasks.group}: ${tk.parallelGroup}`}
+                  </div>
+                </div>
               </div>
-            )}
-          </div>
-        ))}
+              <div style={{ fontSize: "0.82rem", color: "var(--text-secondary)", marginBottom: 8 }}>
+                {tk.instructions}
+              </div>
+              {output && (
+                <div
+                  style={{
+                    padding: "10px",
+                    borderRadius: "var(--radius-xs)",
+                    background: "var(--bg-surface-subtle)",
+                    fontSize: "0.79rem",
+                    maxHeight: 160,
+                    overflowY: "auto",
+                    whiteSpace: "pre-wrap",
+                  }}
+                  data-testid={streaming ? `task-live-${tk.id}` : undefined}
+                >
+                  {output}
+                  {streaming && <span className="caret" aria-hidden="true" />}
+                </div>
+              )}
+              {streaming && (
+                <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: 4 }}>{tr.tasks.live}</div>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -483,11 +606,14 @@ export const McpSkillsPluginsPanel: React.FC<McpSkillsPluginsPanelProps> = ({
                     await reloadAll();
                   }}
                 >
-                  {sk.installed
-                    ? locale === "pt-BR"
-                      ? "Instalada ✓"
-                      : "Installed ✓"
-                    : tr.actions.install}
+                  {sk.installed ? (
+                    <>
+                      <CheckCircle2 size={13} />
+                      {locale === "pt-BR" ? "Instalada" : "Installed"}
+                    </>
+                  ) : (
+                    tr.actions.install
+                  )}
                 </button>
               </div>
               <p style={{ fontSize: "0.8rem", color: "var(--text-secondary)", margin: "6px 0" }}>

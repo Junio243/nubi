@@ -1,4 +1,4 @@
-import { AvatarVariant, MascotMood } from "../components/NubiMascot";
+import { AccessoryKind, AvatarVariant, EyeStyle, MascotMood } from "../components/NubiMascot";
 
 export interface AgentProfile {
   id: string;
@@ -8,6 +8,9 @@ export interface AgentProfile {
   avatarVariant: AvatarVariant;
   accentColor: string;
   mood: MascotMood;
+  /** Avatar customisation; absent on agents created before the customizer existed. */
+  avatarAccessory?: AccessoryKind;
+  avatarEyes?: EyeStyle;
   providerId: string;
   model: string;
   workspacePath: string;
@@ -24,6 +27,8 @@ export interface CreateAgentInput {
   personality: string;
   avatarVariant: AvatarVariant;
   accentColor: string;
+  avatarAccessory?: AccessoryKind;
+  avatarEyes?: EyeStyle;
   providerId: string;
   model: string;
   autonomyLevel: "supervised" | "balanced" | "autonomous";
@@ -43,6 +48,29 @@ export interface ProviderConfig {
   officialDocsUrl: string;
   lastStatus: string;
   lastCheckedAt?: string | null;
+  /** Seconds Nubi waits for the next chunk of a reply before giving up on a stalled model. */
+  idleTimeoutSecs: number;
+}
+
+/** Result of a real one-line conversation with a provider (`test_provider_turn`). */
+export interface ProviderTurnTest {
+  ok: boolean;
+  model: string;
+  reply?: string;
+  error?: string;
+  transport?: string;
+  latencyMs: number;
+  firstTokenMs?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
+/** An agent turn that is running right now. */
+export interface ActiveTurn {
+  roomId: string;
+  agentId: string;
+  elapsedMs: number;
+  chars: number;
 }
 
 export interface ProviderHealthReport {
@@ -77,6 +105,31 @@ export interface RoomMessage {
   promptTokens: number;
   completionTokens: number;
   createdAt: string;
+}
+
+/** The structured part of a chat message, as the Rust core wrote it. */
+export interface MessageMeta {
+  providerId?: string;
+  model?: string;
+  transport?: string;
+  durationMs?: number;
+  firstTokenMs?: number;
+  truncated?: boolean;
+  stopped?: boolean;
+  error?: boolean;
+  reason?: string;
+  actions?: Array<{ action: string; target?: string; title?: string | null }>;
+  unparsedActions?: number;
+}
+
+export function parseMessageMeta(metadataJson: string | null | undefined): MessageMeta {
+  if (!metadataJson || metadataJson === "{}") return {};
+  try {
+    const parsed = JSON.parse(metadataJson) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as MessageMeta) : {};
+  } catch {
+    return {};
+  }
 }
 
 export interface MemoryEntry {
@@ -259,3 +312,9 @@ export interface BrowserPageExtract {
   title: string;
   textPreview: string;
 }
+
+/** How strongly a toast should be noticed. */
+export type ToastKind = "info" | "success" | "error";
+
+/** Reports something to the user as a transient toast. */
+export type Notify = (message: string, kind?: ToastKind) => void;

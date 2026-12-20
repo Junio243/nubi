@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AgentProfile,
   ChatRoom,
@@ -7,17 +7,22 @@ import {
   PermissionRequest,
   ProviderConfig,
   SystemSnapshot,
+  Notify,
   TokenUsageSummary,
 } from "./types/nubi";
 import {
+  AgentTurnPayload,
   getRemoteConfig,
+  isEvent,
   isTauriDesktop,
   nubiRpc,
   saveRemoteCredentials,
   subscribeNubiEvents,
 } from "./api/bridge";
 import { Locale, t } from "./i18n/translations";
+import { AgentAvatar, HeroCard, SidebarBrand } from "./components/MascotWidgets";
 import { NubiMascot } from "./components/NubiMascot";
+import { TurnPulse } from "./hooks/useAppMood";
 import { AgentsPanel } from "./components/AgentsPanel";
 import { ProvidersPanel } from "./components/ProvidersPanel";
 import { ChatRoomsPanel } from "./components/ChatRoomsPanel";
@@ -36,22 +41,27 @@ import {
   RemoteAccessPanel,
 } from "./components/AutomationAndGovernancePanels";
 import {
+  AlertCircle,
+  Bell,
+  CheckCircle2,
+  Cpu,
+  CalendarClock,
+  FolderGit2,
+  GitFork,
+  Globe,
+  KeyRound,
+  Languages,
   LayoutDashboard,
   MessageSquare,
-  Users,
-  GitFork,
-  Cpu,
-  Puzzle,
-  FolderGit2,
-  Terminal,
-  Globe,
-  CalendarClock,
-  ShieldCheck,
-  Radio,
-  Sun,
   Moon,
-  Bell,
-  Languages,
+  Puzzle,
+  Radio,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Terminal,
+  Users,
+  X,
 } from "lucide-react";
 
 type NavSection =
@@ -68,6 +78,27 @@ type NavSection =
   | "governance"
   | "remote";
 
+const NAV_ITEMS: Array<{ id: NavSection; icon: React.ReactNode }> = [
+  { id: "overview", icon: <LayoutDashboard size={16} /> },
+  { id: "rooms", icon: <MessageSquare size={16} /> },
+  { id: "agents", icon: <Users size={16} /> },
+  { id: "tasks", icon: <GitFork size={16} /> },
+  { id: "integrations", icon: <Cpu size={16} /> },
+  { id: "mcpSkills", icon: <Puzzle size={16} /> },
+  { id: "workspace", icon: <FolderGit2 size={16} /> },
+  { id: "terminal", icon: <Terminal size={16} /> },
+  { id: "browser", icon: <Globe size={16} /> },
+  { id: "automation", icon: <CalendarClock size={16} /> },
+  { id: "governance", icon: <ShieldCheck size={16} /> },
+  { id: "remote", icon: <Radio size={16} /> },
+];
+
+const TEAM_BUSY: Record<string, "thinking" | "working" | "waiting_approval" | "idle"> = {
+  thinking: "thinking",
+  working: "working",
+  waiting_approval: "waiting_approval",
+};
+
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>(() => {
     const saved = localStorage.getItem("nubi_locale");
@@ -79,20 +110,31 @@ export const App: React.FC = () => {
   });
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const saved = localStorage.getItem("nubi_theme");
-    return saved === "dark" ? "dark" : "light";
+    if (saved === "dark" || saved === "light") return saved;
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   });
   const [nav, setNav] = useState<NavSection>("overview");
+  // Each section starts at its top: a page should not open where the previous one was scrolled.
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [nav]);
 
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [rooms, setRooms] = useState<ChatRoom[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string>("room-hq");
+  const activeRoomIdRef = useRef(activeRoomId);
+  activeRoomIdRef.current = activeRoomId;
   const [tokenSummary, setTokenSummary] = useState<TokenUsageSummary | null>(null);
   const [pendingPerms, setPendingPerms] = useState<PermissionRequest[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [sysSnap, setSysSnap] = useState<SystemSnapshot | null>(null);
-  const [toasts, setToasts] = useState<Array<{ id: number; text: string }>>([]);
+  const [toasts, setToasts] = useState<Array<{ id: number; text: string; kind: string }>>([]);
+  // Mascot reactions: the last turn result, and whether the user is writing in a chat.
+  const [pulse, setPulse] = useState<TurnPulse | null>(null);
+  const [typing, setTyping] = useState(false);
 
   // Remote auth gate when opened in a standalone browser against Nubi Remote Gateway
   const [needsRemoteLogin, setNeedsRemoteLogin] = useState(false);
@@ -103,22 +145,23 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.setAttribute("lang", locale);
     localStorage.setItem("nubi_theme", theme);
-  }, [theme]);
+  }, [theme, locale]);
 
   useEffect(() => {
     localStorage.setItem("nubi_locale", locale);
   }, [locale]);
 
-  const pushToast = (text: string) => {
+  const pushToast: Notify = useCallback((text, kind = "info") => {
     const id = Date.now() + Math.random();
-    setToasts((prev) => [...prev, { id, text }]);
-    setTimeout(() => {
+    setToasts((prev) => [...prev.slice(-3), { id, text, kind }]);
+    window.setTimeout(() => {
       setToasts((prev) => prev.filter((x) => x.id !== id));
-    }, 4200);
-  };
+    }, 4600);
+  }, []);
 
-  const refreshCoreState = async () => {
+  const refreshCoreState = useCallback(async () => {
     try {
       const [ag, pr, rm, tk, pm, nf, sn] = await Promise.all([
         nubiRpc<AgentProfile[]>("list_agents"),
@@ -133,7 +176,8 @@ export const App: React.FC = () => {
       setAgents(ag);
       setProviders(pr);
       setRooms(rm);
-      if (rm.length > 0 && !rm.some((r) => r.id === activeRoomId)) {
+      const current = activeRoomIdRef.current;
+      if (rm.length > 0 && !rm.some((r) => r.id === current)) {
         setActiveRoomId(rm[0].id);
       }
       setTokenSummary(tk);
@@ -145,15 +189,35 @@ export const App: React.FC = () => {
         setNeedsRemoteLogin(true);
       }
     }
-  };
+  }, []);
 
   useEffect(() => {
     refreshCoreState();
-    const unsubscribe = subscribeNubiEvents(() => {
-      refreshCoreState();
+    // The core emits a burst of events per turn; refresh state once things settle instead of
+    // once per event. Streamed text (`agent.delta`) is drawn by the chat itself.
+    let timer: number | null = null;
+    const scheduleRefresh = () => {
+      if (timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        void refreshCoreState();
+      }, 180);
+    };
+    const unsubscribe = subscribeNubiEvents((ev) => {
+      const turn = isEvent<AgentTurnPayload>(ev, "agent.turn");
+      if (turn) {
+        setPulse({ phase: turn.phase, at: Date.now() });
+        if (turn.phase !== "started") scheduleRefresh();
+        return;
+      }
+      if (ev.topic === "agent.delta" || ev.topic === "agent.status") return;
+      scheduleRefresh();
     });
-    return () => unsubscribe();
-  }, []);
+    return () => {
+      unsubscribe();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [refreshCoreState]);
 
   const handleRemoteLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -163,18 +227,10 @@ export const App: React.FC = () => {
 
   if (needsRemoteLogin) {
     return (
-      <div
-        style={{
-          height: "100vh",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 20,
-        }}
-      >
-        <div className="card" style={{ maxWidth: 430, width: "100%" }}>
+      <div className="remote-gate">
+        <div className="card card-static" style={{ maxWidth: 440, width: "100%" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
-            <NubiMascot size={54} mood="happy" />
+            <NubiMascot size={54} mood="happy" label={tr.mascot.label} />
             <div>
               <h2 style={{ margin: 0 }}>Nubi Remote Gateway</h2>
               <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>{tr.slogan}</div>
@@ -182,16 +238,22 @@ export const App: React.FC = () => {
           </div>
           <form onSubmit={handleRemoteLogin}>
             <div className="form-group">
-              <label className="form-label">Gateway URL</label>
+              <label className="form-label" htmlFor="gateway-url">
+                Gateway URL
+              </label>
               <input
+                id="gateway-url"
                 className="input"
                 value={remoteUrlInput}
                 onChange={(e) => setRemoteUrlInput(e.target.value)}
               />
             </div>
             <div className="form-group">
-              <label className="form-label">Bearer Access Token</label>
+              <label className="form-label" htmlFor="remote-token">
+                Bearer Access Token
+              </label>
               <input
+                id="remote-token"
                 type="password"
                 className="input"
                 required
@@ -212,79 +274,114 @@ export const App: React.FC = () => {
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const navItems: Array<{ id: NavSection; label: string; icon: React.ReactNode; badge?: number }> = [
-    { id: "overview", label: tr.nav.overview, icon: <LayoutDashboard size={16} /> },
-    { id: "rooms", label: tr.nav.rooms, icon: <MessageSquare size={16} />, badge: rooms.length },
-    { id: "agents", label: tr.nav.agents, icon: <Users size={16} />, badge: agents.length },
-    { id: "tasks", label: tr.nav.tasks, icon: <GitFork size={16} /> },
-    { id: "integrations", label: tr.nav.integrations, icon: <Cpu size={16} />, badge: providers.length },
-    { id: "mcpSkills", label: tr.nav.mcpSkills, icon: <Puzzle size={16} /> },
-    { id: "workspace", label: tr.nav.workspace, icon: <FolderGit2 size={16} /> },
-    { id: "terminal", label: tr.nav.terminal, icon: <Terminal size={16} /> },
-    { id: "browser", label: tr.nav.browser, icon: <Globe size={16} /> },
-    { id: "automation", label: tr.nav.automation, icon: <CalendarClock size={16} /> },
+  const navBadges: Partial<Record<NavSection, number>> = {
+    rooms: rooms.length,
+    agents: agents.length,
+    integrations: providers.length,
+    governance: pendingPerms.length || undefined,
+  };
+
+  const connectedProviders = providers.filter((p) => p.lastStatus === "ready" || p.hasSecret).length;
+  const runningTasks = agents.filter((a) => a.status === "thinking" || a.status === "working").length;
+
+  const openChatWith = async (ag: AgentProfile) => {
+    const existing = rooms.find(
+      (r) => r.kind === "direct" && r.agentIds.length === 1 && r.agentIds[0] === ag.id
+    );
+    if (existing) {
+      setActiveRoomId(existing.id);
+    } else {
+      try {
+        const created = await nubiRpc<ChatRoom>("create_room", {
+          title: `${ag.name} (1:1)`,
+          kind: "direct",
+          goal: `Direct conversation with ${ag.name}`,
+          agentIds: [ag.id],
+        });
+        await refreshCoreState();
+        setActiveRoomId(created.id);
+      } catch (err) {
+        pushToast(String(err), "error");
+        return;
+      }
+    }
+    setNav("rooms");
+  };
+
+  const stats = [
+    { label: tr.labels.activeAgents, value: String(agents.length), icon: <Users size={18} /> },
     {
-      id: "governance",
-      label: tr.nav.governance,
-      icon: <ShieldCheck size={16} />,
-      badge: pendingPerms.length || undefined,
+      label: tr.labels.configuredProviders,
+      value: `${connectedProviders} / ${providers.length}`,
+      icon: <Cpu size={18} />,
+      tile: "var(--accent-sky-soft)",
+      color: "var(--accent-sky-text)",
     },
-    { id: "remote", label: tr.nav.remote, icon: <Radio size={16} /> },
+    {
+      label: tr.labels.totalTokens,
+      value: (tokenSummary?.totalTokens ?? 0).toLocaleString(locale),
+      icon: <Sparkles size={18} />,
+      tile: "var(--accent-mint-soft)",
+      color: "var(--accent-mint-text)",
+    },
+    {
+      label: tr.labels.pendingApprovals,
+      value: String(pendingPerms.length),
+      icon: <KeyRound size={18} />,
+      tile: pendingPerms.length > 0 ? "var(--accent-amber-soft)" : "var(--accent-peach-soft)",
+      color: pendingPerms.length > 0 ? "var(--accent-amber-text)" : "var(--accent-peach-text)",
+    },
   ];
 
   return (
     <div className="app-shell">
-      {/* Left Minimalist Pastel Sidebar */}
       <aside className="sidebar">
-        <div className="brand-card">
-          <NubiMascot size={46} mood="happy" />
-          <div>
-            <h1 className="brand-title">Nubi</h1>
-            <p className="brand-slogan">{tr.slogan}</p>
-          </div>
-        </div>
+        <SidebarBrand agents={agents} pulse={pulse} typing={typing} tr={tr} />
 
-        <div className="nav-list" role="navigation" aria-label="Nubi Main Navigation">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              data-testid={`nav-${item.id}`}
-              className={`nav-btn ${nav === item.id ? "active" : ""}`}
-              onClick={() => setNav(item.id)}
-            >
-              <span className="nav-btn-left">
-                {item.icon}
-                <span className="nav-btn-text">{item.label}</span>
-              </span>
-              {item.badge !== undefined && (
-                <span className="badge badge-lavender">{item.badge}</span>
-              )}
-            </button>
-          ))}
-        </div>
+        <nav className="nav-list" aria-label="Nubi Main Navigation">
+          {NAV_ITEMS.map((item) => {
+            const badge = navBadges[item.id];
+            return (
+              <button
+                key={item.id}
+                data-testid={`nav-${item.id}`}
+                className={`nav-btn ${nav === item.id ? "active" : ""}`}
+                aria-current={nav === item.id ? "page" : undefined}
+                onClick={() => setNav(item.id)}
+              >
+                <span className="nav-btn-left">
+                  {item.icon}
+                  <span className="nav-btn-text">{tr.nav[item.id]}</span>
+                </span>
+                {badge !== undefined && <span className="badge badge-lavender">{badge}</span>}
+              </button>
+            );
+          })}
+        </nav>
 
-        <div style={{ marginTop: "auto", paddingTop: 10, borderTop: "1px solid var(--border-subtle)" }}>
+        <div className="sidebar-foot">
           {sysSnap && (
-            <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", padding: "0 6px" }}>
+            <>
               <div>
                 {sysSnap.osName} ({sysSnap.arch})
               </div>
               <div>
-                Engine RAM: <strong>{sysSnap.processMemoryMb} MB</strong> · No GPU req.
+                RAM: <strong>{sysSnap.processMemoryMb} MB</strong>
               </div>
-            </div>
+            </>
           )}
         </div>
       </aside>
 
-      {/* Main Content Workspace */}
       <main className="main-area">
         <header className="topbar">
           <div className="topbar-title-group">
-            <h2 className="topbar-title">
-              {navItems.find((i) => i.id === nav)?.label || "Nubi"}
-            </h2>
-            <span className="topbar-subtitle">Apache-2.0 · Tauri 2 + Rust + SQLite</span>
+            <h2 className="topbar-title">{tr.nav[nav] || "Nubi"}</h2>
+            {runningTasks > 0 && (
+              <span className="badge badge-lavender badge-status is-busy" role="status">
+                {runningTasks} {locale === "pt-BR" ? "trabalhando" : "working"}
+              </span>
+            )}
           </div>
 
           <div className="topbar-actions">
@@ -293,6 +390,7 @@ export const App: React.FC = () => {
               data-testid="btn-toggle-locale"
               onClick={() => setLocale(locale === "pt-BR" ? "en" : "pt-BR")}
               title="Switch Language (PT-BR / EN)"
+              aria-label="Switch language"
             >
               <Languages size={14} />
               {locale}
@@ -303,13 +401,14 @@ export const App: React.FC = () => {
               data-testid="btn-toggle-theme"
               onClick={() => setTheme(theme === "light" ? "dark" : "light")}
               title={theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
+              aria-label={theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
             >
               {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
               {theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
             </button>
 
             <button
-              className="btn btn-sm"
+              className="btn btn-sm btn-icon"
               onClick={async () => {
                 setShowNotifDrawer((v) => !v);
                 if (unreadCount > 0) {
@@ -317,7 +416,8 @@ export const App: React.FC = () => {
                   await refreshCoreState();
                 }
               }}
-              aria-label="Notifications"
+              aria-label={tr.chat.notifications}
+              title={tr.chat.notifications}
             >
               <Bell size={14} />
               {unreadCount > 0 && <span className="badge badge-rose">{unreadCount}</span>}
@@ -326,40 +426,19 @@ export const App: React.FC = () => {
         </header>
 
         {showNotifDrawer && (
-          <div
-            className="card"
-            style={{
-              position: "fixed",
-              top: 64,
-              right: 22,
-              width: 340,
-              maxHeight: 380,
-              overflowY: "auto",
-              zIndex: 90,
-              boxShadow: "var(--shadow-lg)",
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
-              <strong>{locale === "pt-BR" ? "Notificações" : "Notifications"}</strong>
-              <button className="btn btn-sm" onClick={() => setShowNotifDrawer(false)}>
-                ×
+          <div className="card card-static drawer" role="dialog" aria-label={tr.chat.notifications}>
+            <div className="drawer-head">
+              <strong>{tr.chat.notifications}</strong>
+              <button className="btn btn-sm btn-icon btn-plain" onClick={() => setShowNotifDrawer(false)} aria-label={tr.actions.cancel}>
+                <X size={14} />
               </button>
             </div>
             {notifications.length === 0 ? (
-              <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
-                {locale === "pt-BR" ? "Sem novas notificações." : "All caught up."}
-              </div>
+              <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>{tr.chat.noNotifications}</div>
             ) : (
               notifications.map((nf) => (
-                <div
-                  key={nf.id}
-                  style={{
-                    padding: "8px 0",
-                    borderBottom: "1px solid var(--border-subtle)",
-                    fontSize: "0.8rem",
-                  }}
-                >
-                  <div style={{ fontWeight: 650 }}>{nf.title}</div>
+                <div key={nf.id} className="drawer-item">
+                  <div style={{ fontWeight: 700 }}>{nf.title}</div>
                   <div style={{ color: "var(--text-secondary)" }}>{nf.body}</div>
                 </div>
               ))
@@ -376,130 +455,77 @@ export const App: React.FC = () => {
             onSelectRoom={setActiveRoomId}
             onRefreshRooms={refreshCoreState}
             onNotify={pushToast}
+            onOpenProviders={() => setNav("integrations")}
+            onTypingChange={setTyping}
           />
         ) : (
-          <div className="content-scroll">
+          <div className="content-scroll" ref={scrollRef}>
             {nav === "overview" && (
-              <div className="animate-in" style={{ display: "flex", flexDirection: "column", gap: 22 }}>
-                {/* Hero Banner with Mascot */}
-                <div
-                  className="card"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 20,
-                    background:
-                      "linear-gradient(135deg, var(--accent-lavender-soft), var(--accent-sky-soft))",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
-                    <NubiMascot size={76} mood="happy" />
-                    <div>
-                      <h2 style={{ margin: 0, fontSize: "1.35rem" }}>
-                        Nubi — {tr.slogan}
-                      </h2>
-                      <p
-                        style={{
-                          margin: "6px 0 0",
-                          fontSize: "0.88rem",
-                          color: "var(--text-secondary)",
-                          maxWidth: 620,
-                        }}
-                      >
-                        {locale === "pt-BR"
-                          ? "Orquestre agentes personalizados com memória contextual FTS5, execução paralela, espaços isolados, protocolos ACP/MCP e 12 integrações oficiais."
-                          : "Orchestrate personalized AI agents with persistent FTS5 memory, parallel execution, isolated workspaces, ACP/MCP protocols, and 12 official integrations."}
-                      </p>
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-                    <button className="btn btn-primary" onClick={() => setNav("rooms")}>
-                      <MessageSquare size={15} />
-                      {locale === "pt-BR" ? "Abrir Sala da Equipe" : "Open Team Room"}
-                    </button>
-                    <button className="btn" onClick={() => setNav("integrations")}>
-                      {locale === "pt-BR" ? "Conectar IA" : "Connect AI"}
-                    </button>
-                  </div>
-                </div>
+              <div className="animate-in" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+                <HeroCard
+                  locale={locale}
+                  tr={tr}
+                  agents={agents}
+                  providers={providers}
+                  pulse={pulse}
+                  typing={typing}
+                  onOpenRooms={() => setNav("rooms")}
+                  onOpenProviders={() => setNav("integrations")}
+                />
 
-                {/* Live Metrics */}
                 <div className="grid-stats">
-                  <div className="card">
-                    <div style={{ fontSize: "0.77rem", color: "var(--text-muted)" }}>
-                      {tr.labels.activeAgents}
+                  {stats.map((stat) => (
+                    <div key={stat.label} className="card card-static stat-card">
+                      <span
+                        className="stat-icon"
+                        style={{ background: stat.tile, color: stat.color }}
+                        aria-hidden="true"
+                      >
+                        {stat.icon}
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="stat-label">{stat.label}</div>
+                        <div className="stat-value">{stat.value}</div>
+                      </div>
                     </div>
-                    <div style={{ fontSize: "1.6rem", fontWeight: 750, marginTop: 4 }}>
-                      {agents.length}
-                    </div>
-                  </div>
-                  <div className="card">
-                    <div style={{ fontSize: "0.77rem", color: "var(--text-muted)" }}>
-                      {tr.labels.configuredProviders}
-                    </div>
-                    <div style={{ fontSize: "1.6rem", fontWeight: 750, marginTop: 4 }}>
-                      {providers.filter((p) => p.lastStatus === "ready" || p.hasSecret).length} /{" "}
-                      {providers.length}
-                    </div>
-                  </div>
-                  <div className="card">
-                    <div style={{ fontSize: "0.77rem", color: "var(--text-muted)" }}>
-                      {tr.labels.totalTokens}
-                    </div>
-                    <div style={{ fontSize: "1.6rem", fontWeight: 750, marginTop: 4 }}>
-                      {(tokenSummary?.totalTokens ?? 0).toLocaleString()}
-                    </div>
-                  </div>
-                  <div className="card">
-                    <div style={{ fontSize: "0.77rem", color: "var(--text-muted)" }}>
-                      {tr.labels.pendingApprovals}
-                    </div>
-                    <div style={{ fontSize: "1.6rem", fontWeight: 750, marginTop: 4 }}>
-                      {pendingPerms.length}
-                    </div>
-                  </div>
+                  ))}
                 </div>
 
-                {/* Quick Agent Team Strip */}
-                <div>
-                  <h3 style={{ margin: "0 0 12px", fontSize: "1rem" }}>
-                    {locale === "pt-BR" ? "Equipe Pronta para Colaborar" : "Team Ready to Collaborate"}
+                <section aria-labelledby="team-title">
+                  <h3 id="team-title" className="section-title">
+                    {tr.overview.teamTitle}
                   </h3>
                   <div className="grid-2">
-                    {agents.map((ag) => (
-                      <div
-                        key={ag.id}
-                        className="card"
-                        style={{ display: "flex", alignItems: "center", gap: 14 }}
-                      >
-                        <NubiMascot
-                          size={50}
-                          variant={ag.avatarVariant}
-                          accentColor={ag.accentColor}
-                          mood={ag.mood}
-                        />
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 700 }}>{ag.name}</div>
-                          <div style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>
-                            {ag.role}
-                          </div>
-                          <div style={{ fontSize: "0.73rem", color: "var(--text-muted)", marginTop: 2 }}>
-                            {ag.providerId} · {ag.model}
-                          </div>
-                        </div>
-                        <button
-                          className="btn btn-sm btn-soft"
-                          onClick={() => {
-                            setNav("rooms");
-                          }}
+                    {agents.map((ag) => {
+                      const statusKey = TEAM_BUSY[ag.status] ?? "idle";
+                      return (
+                        <div
+                          key={ag.id}
+                          className="card agent-tile"
+                          data-testid={`overview-agent-${ag.name}`}
+                          style={{ "--tint": `${ag.accentColor}26` } as React.CSSProperties}
                         >
-                          Chat
-                        </button>
-                      </div>
-                    ))}
+                          <AgentAvatar agent={ag} size={56} />
+                          <div className="agent-tile-main">
+                            <div className="agent-tile-name">
+                              {ag.name}
+                              <span className={`badge badge-status ${statusKey === "idle" ? "badge-mint" : "badge-lavender is-busy"}`}>
+                                {tr.status[statusKey]}
+                              </span>
+                            </div>
+                            <div className="agent-tile-role">{ag.role}</div>
+                            <div className="agent-tile-meta">
+                              {ag.providerId} · {ag.model}
+                            </div>
+                          </div>
+                          <button className="btn btn-sm btn-soft" onClick={() => openChatWith(ag)}>
+                            {tr.overview.chat}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-                </div>
+                </section>
               </div>
             )}
 
@@ -511,11 +537,7 @@ export const App: React.FC = () => {
                 onCreateAgent={async (input: CreateAgentInput) => {
                   await nubiRpc("create_agent", input as unknown as Record<string, unknown>);
                   await refreshCoreState();
-                  pushToast(
-                    locale === "pt-BR"
-                      ? `Agente ${input.name} criado com workspace isolado!`
-                      : `Created agent ${input.name} with isolated workspace!`
-                  );
+                  pushToast(tr.toasts.agentCreated(input.name), "success");
                 }}
                 onUpdateAgent={async (id, input) => {
                   await nubiRpc("update_agent", { id, input });
@@ -525,24 +547,8 @@ export const App: React.FC = () => {
                   await nubiRpc("delete_agent", { id });
                   await refreshCoreState();
                 }}
-                onStartDirectChat={async (ag) => {
-                  const existing = rooms.find(
-                    (r) => r.kind === "direct" && r.agentIds.length === 1 && r.agentIds[0] === ag.id
-                  );
-                  if (existing) {
-                    setActiveRoomId(existing.id);
-                  } else {
-                    const created = await nubiRpc<ChatRoom>("create_room", {
-                      title: `${ag.name} (1:1)`,
-                      kind: "direct",
-                      goal: `Direct conversation with ${ag.name}`,
-                      agentIds: [ag.id],
-                    });
-                    await refreshCoreState();
-                    setActiveRoomId(created.id);
-                  }
-                  setNav("rooms");
-                }}
+                onStartDirectChat={openChatWith}
+                onNotify={pushToast}
               />
             )}
 
@@ -605,8 +611,20 @@ export const App: React.FC = () => {
       {toasts.length > 0 && (
         <div className="toast-stack" role="status" aria-live="polite">
           {toasts.map((item) => (
-            <div key={item.id} className="toast-item animate-in">
-              {item.text}
+            <div
+              key={item.id}
+              className={`toast-item ${item.kind === "error" ? "is-error" : item.kind === "success" ? "is-success" : ""}`}
+            >
+              <span className="toast-icon" aria-hidden="true">
+                {item.kind === "error" ? (
+                  <AlertCircle size={15} />
+                ) : item.kind === "success" ? (
+                  <CheckCircle2 size={15} />
+                ) : (
+                  <Sparkles size={15} />
+                )}
+              </span>
+              <span>{item.text}</span>
             </div>
           ))}
         </div>

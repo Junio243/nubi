@@ -92,6 +92,35 @@ export interface NubiRealtimeEvent {
   payload: unknown;
 }
 
+/** `agent.status`: an agent changed phase (`thinking` → `working` → `idle`). */
+export interface AgentStatusPayload {
+  agentId: string;
+  roomId: string | null;
+  status: "thinking" | "working" | "idle";
+  mood: string;
+}
+
+/** `agent.delta`: a piece of a streamed answer, already batched by the Rust core. */
+export interface AgentDeltaPayload {
+  roomId?: string | null;
+  taskId?: string | null;
+  agentId: string;
+  text: string;
+  chars: number;
+}
+
+/** `agent.turn`: lifecycle of one agent turn in a room. */
+export interface AgentTurnPayload {
+  roomId: string;
+  agentId: string;
+  phase: "started" | "completed" | "failed" | "stopped";
+}
+
+/** Narrow helpers so panels can match on an event without casting by hand. */
+export function isEvent<T>(ev: NubiRealtimeEvent, topic: string): T | null {
+  return ev.topic === topic ? (ev.payload as T) : null;
+}
+
 /**
  * Subscribes to live backend events via Tauri native event bus or authenticated WebSocket.
  */

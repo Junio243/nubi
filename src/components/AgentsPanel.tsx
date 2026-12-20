@@ -1,21 +1,20 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { AgentProfile, CreateAgentInput, Notify, ProviderConfig } from "../types/nubi";
 import {
-  AgentProfile,
-  CreateAgentInput,
-  ProviderConfig,
-} from "../types/nubi";
-import { AvatarVariant, NubiMascot } from "./NubiMascot";
+  ACCESSORY_OPTIONS,
+  ACCENT_PALETTE,
+  AccessoryKind,
+  AvatarVariant,
+  EYE_OPTIONS,
+  EyeStyle,
+  MascotActivity,
+  NubiMascot,
+  SPECIES_OPTIONS,
+  describeAvatar,
+} from "./NubiMascot";
+import { AgentAvatar } from "./MascotWidgets";
 import { Locale, t } from "../i18n/translations";
-import { Plus, Trash2, Edit3, FolderLock, ShieldCheck } from "lucide-react";
-
-const AVATAR_OPTIONS: Array<{ id: AvatarVariant; label: string; color: string }> = [
-  { id: "nubi-core", label: "Nubi Cloud Core", color: "#8B76F6" },
-  { id: "aurora-coder", label: "Aurora Dev Headset", color: "#66B2FF" },
-  { id: "atlas-architect", label: "Atlas Twin Antenna", color: "#9C7CF8" },
-  { id: "lyra-researcher", label: "Lyra Star Halo", color: "#4BC29F" },
-  { id: "pixel-designer", label: "Pixel Pastel Crest", color: "#F59376" },
-  { id: "sentinel-auditor", label: "Sentinel Shield", color: "#EC6D98" },
-];
+import { FolderLock, MessageSquare, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from "lucide-react";
 
 const TOOL_OPTIONS = [
   "delegate_task",
@@ -28,6 +27,18 @@ const TOOL_OPTIONS = [
   "github_action",
 ];
 
+/** What the customizer edits: the agent's look, by the picker's own names. */
+interface AvatarForm {
+  species: AvatarVariant;
+  accessory: AccessoryKind;
+  eyes: EyeStyle;
+  color: string;
+}
+
+const DEFAULT_TOOLS = ["delegate_task", "remember_fact", "read_file", "write_file"];
+
+const PREVIEW_CYCLE: MascotActivity[] = ["idle", "thinking", "working", "done", "resting"];
+
 interface AgentsPanelProps {
   locale: Locale;
   agents: AgentProfile[];
@@ -36,6 +47,7 @@ interface AgentsPanelProps {
   onUpdateAgent: (id: string, input: CreateAgentInput) => Promise<void>;
   onDeleteAgent: (id: string) => Promise<void>;
   onStartDirectChat: (agent: AgentProfile) => Promise<void>;
+  onNotify: Notify;
 }
 
 export const AgentsPanel: React.FC<AgentsPanelProps> = ({
@@ -46,24 +58,41 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   onUpdateAgent,
   onDeleteAgent,
   onStartDirectChat,
+  onNotify,
 }) => {
   const tr = t(locale);
+  const pick = (label: { pt: string; en: string }) => (locale === "pt-BR" ? label.pt : label.en);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [previewActivity, setPreviewActivity] = useState<MascotActivity | null>(null);
   const [form, setForm] = useState<CreateAgentInput>({
     name: "",
     role: "",
     personality: "",
-    avatarVariant: "nubi-core",
+    avatarVariant: "cloud",
+    avatarAccessory: "headphones",
+    avatarEyes: "round",
     accentColor: "#8B76F6",
     providerId: providers[0]?.id || "ollama",
     model: providers[0]?.defaultModel || "llama3.2",
     autonomyLevel: "balanced",
-    allowedTools: ["delegate_task", "remember_fact", "read_file", "write_file"],
+    allowedTools: DEFAULT_TOOLS,
+  });
+
+  const defaults = () => ({
+    providerId: providers.find((p) => p.lastStatus === "ready")?.id ?? providers[0]?.id ?? "ollama",
+    model:
+      providers.find((p) => p.lastStatus === "ready")?.defaultModel ??
+      providers[0]?.defaultModel ??
+      "llama3.2",
   });
 
   const openCreate = () => {
     setEditingId(null);
+    setPreviewActivity(null);
     setForm({
       name: "",
       role: locale === "pt-BR" ? "Especialista Full-Stack" : "Full-Stack Specialist",
@@ -71,23 +100,28 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         locale === "pt-BR"
           ? "Colaborativo, objetivo, cuidadoso com testes e segurança."
           : "Collaborative, concise, thorough with testing and security.",
-      avatarVariant: "aurora-coder",
-      accentColor: "#8B76F6",
-      providerId: providers[0]?.id || "ollama",
-      model: providers[0]?.defaultModel || "llama3.2",
+      avatarVariant: "cloud",
+      avatarAccessory: "headphones",
+      avatarEyes: "round",
+      accentColor: ACCENT_PALETTE[agents.length % ACCENT_PALETTE.length].color,
+      ...defaults(),
       autonomyLevel: "balanced",
-      allowedTools: ["delegate_task", "remember_fact", "read_file", "write_file"],
+      allowedTools: DEFAULT_TOOLS,
     });
     setModalOpen(true);
   };
 
   const openEdit = (ag: AgentProfile) => {
     setEditingId(ag.id);
+    setPreviewActivity(null);
+    const look = describeAvatar(ag.avatarVariant, ag.avatarAccessory, ag.avatarEyes);
     setForm({
       name: ag.name,
       role: ag.role,
       personality: ag.personality,
-      avatarVariant: ag.avatarVariant,
+      avatarVariant: look.species,
+      avatarAccessory: look.accessory,
+      avatarEyes: look.eyes,
       accentColor: ag.accentColor,
       providerId: ag.providerId,
       model: ag.model,
@@ -97,15 +131,53 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     setModalOpen(true);
   };
 
+  // The animation preview walks through every state so the look can be judged in motion.
+  useEffect(() => {
+    if (!previewActivity) return;
+    const index = PREVIEW_CYCLE.indexOf(previewActivity);
+    const timer = window.setTimeout(() => {
+      setPreviewActivity(PREVIEW_CYCLE[(index + 1) % PREVIEW_CYCLE.length]);
+    }, 1700);
+    return () => window.clearTimeout(timer);
+  }, [previewActivity]);
+
+  // The picker speaks about the look; the saved profile speaks its own field names.
+  const setAvatar = (patch: Partial<AvatarForm>) =>
+    setForm((prev) => ({
+      ...prev,
+      ...(patch.species !== undefined && { avatarVariant: patch.species }),
+      ...(patch.accessory !== undefined && { avatarAccessory: patch.accessory }),
+      ...(patch.eyes !== undefined && { avatarEyes: patch.eyes }),
+      ...(patch.color !== undefined && { accentColor: patch.color }),
+    }));
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name.trim()) return;
-    if (editingId) {
-      await onUpdateAgent(editingId, form);
-    } else {
-      await onCreateAgent(form);
+    if (!form.name.trim() || saving) return;
+    setSaving(true);
+    try {
+      if (editingId) {
+        await onUpdateAgent(editingId, form);
+        onNotify(tr.agents.updated(form.name), "success");
+      } else {
+        await onCreateAgent(form);
+      }
+      setModalOpen(false);
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setSaving(false);
     }
-    setModalOpen(false);
+  };
+
+  // Deleting is a two-step press: the trash button turns into an explicit confirmation.
+  const handleDelete = async (id: string) => {
+    setConfirmDeleteId(null);
+    try {
+      await onDeleteAgent(id);
+    } catch (err) {
+      onNotify(String(err), "error");
+    }
   };
 
   const toggleTool = (tool: string) => {
@@ -117,18 +189,27 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     }));
   };
 
+  const visibleAgents = agents.filter((ag) => {
+    const needle = search.trim().toLowerCase();
+    return !needle || ag.name.toLowerCase().includes(needle) || ag.role.toLowerCase().includes(needle);
+  });
+
+  const statusBadge = (ag: AgentProfile) => {
+    const busy = ag.status === "thinking" || ag.status === "working";
+    const key = busy ? ag.status : ag.status === "waiting_approval" ? "waiting_approval" : "idle";
+    return (
+      <span className={`badge badge-status ${busy ? "badge-lavender is-busy" : "badge-mint"}`}>
+        {tr.status[key]}
+      </span>
+    );
+  };
+
   return (
     <div className="animate-in">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
+      <div className="page-head">
         <div>
-          <h2 style={{ margin: 0, fontSize: "1.2rem" }}>
-            {locale === "pt-BR" ? "Sua Pequena Equipe de Agentes" : "Your Little Team of AI Agents"}
-          </h2>
-          <p style={{ margin: "4px 0 0", fontSize: "0.84rem", color: "var(--text-muted)" }}>
-            {locale === "pt-BR"
-              ? "Cada agente possui identidade própria, personalidade configurável, provedor dedicado e espaço de trabalho isolado."
-              : "Every agent has its own visual identity, configurable personality, AI provider, and isolated workspace folder."}
-          </p>
+          <h2>{tr.agents.title}</h2>
+          <p>{tr.agents.intro}</p>
         </div>
         <button className="btn btn-primary" onClick={openCreate} data-testid="btn-new-agent">
           <Plus size={16} />
@@ -136,56 +217,83 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         </button>
       </div>
 
-      <div className="grid-2">
-        {agents.map((ag) => (
-          <div key={ag.id} className="card" data-testid={`agent-card-${ag.name}`}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-              <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-                <NubiMascot
-                  size={54}
-                  variant={ag.avatarVariant}
-                  accentColor={ag.accentColor}
-                  mood={ag.mood}
-                  label={`${ag.name} avatar`}
-                />
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <h3 style={{ margin: 0, fontSize: "1.04rem" }}>{ag.name}</h3>
-                    <span
-                      className={`badge ${
-                        ag.status === "idle" ? "badge-mint" : "badge-lavender"
-                      }`}
-                    >
-                      {ag.status}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: "0.81rem", color: "var(--text-secondary)", marginTop: 2 }}>
-                    {ag.role}
-                  </div>
-                </div>
-              </div>
+      <div className="input" style={{ display: "flex", alignItems: "center", gap: 8, maxWidth: 340, marginBottom: 16 }}>
+        <Search size={15} aria-hidden="true" />
+        <input
+          className="input"
+          style={{ border: 0, padding: 0, background: "transparent", boxShadow: "none", minHeight: 0 }}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={locale === "pt-BR" ? "Encontrar um agente…" : "Find an agent…"}
+          aria-label={locale === "pt-BR" ? "Encontrar um agente" : "Find an agent"}
+        />
+      </div>
 
+      <div className="grid-2">
+        {visibleAgents.map((ag) => (
+          <div key={ag.id} className="card agent-tile" data-testid={`agent-card-${ag.name}`}>
+            <AgentAvatar agent={ag} size={60} />
+            <div className="agent-tile-main">
+              <div className="agent-tile-name">
+                {ag.name}
+                {statusBadge(ag)}
+              </div>
+              <div className="agent-tile-role">{ag.role}</div>
+              <div className="agent-tile-meta">
+                {ag.providerId} · {ag.model}
+              </div>
+            </div>
+            {confirmDeleteId === ag.id ? (
+              <div
+                className="agent-tile-confirm"
+                role="group"
+                aria-label={tr.agents.confirmDelete(ag.name)}
+                data-testid={`confirm-delete-${ag.name}`}
+              >
+                <button className="btn btn-sm btn-danger" onClick={() => handleDelete(ag.id)}>
+                  {tr.agents.deleteYes}
+                </button>
+                <button className="btn btn-sm" onClick={() => setConfirmDeleteId(null)}>
+                  {tr.actions.cancel}
+                </button>
+              </div>
+            ) : (
               <div style={{ display: "flex", gap: 6 }}>
                 <button
                   className="btn btn-sm btn-icon"
-                  title={locale === "pt-BR" ? "Editar personalidade e modelo" : "Edit personality & model"}
+                  title={tr.agents.edit}
+                  aria-label={tr.agents.edit}
                   onClick={() => openEdit(ag)}
                 >
-                  <Edit3 size={14} />
+                  <Pencil size={14} />
                 </button>
                 {agents.length > 1 && (
                   <button
                     className="btn btn-sm btn-icon btn-danger"
-                    title={tr.actions.delete}
-                    onClick={() => onDeleteAgent(ag.id)}
+                    title={tr.agents.confirmDelete(ag.name)}
+                    aria-label={tr.agents.confirmDelete(ag.name)}
+                    onClick={() => setConfirmDeleteId(ag.id)}
                   >
                     <Trash2 size={14} />
                   </button>
                 )}
               </div>
-            </div>
+            )}
+          </div>
+        ))}
+      </div>
 
-            <p style={{ fontSize: "0.84rem", color: "var(--text-secondary)", lineHeight: 1.5, margin: "12px 0" }}>
+      {agents.length > 0 && visibleAgents.length === 0 && (
+        <div className="empty-state">
+          <NubiMascot size={72} mood="curious" animated={false} label={tr.mascot.label} />
+          <div>{locale === "pt-BR" ? "Nenhum agente com esse nome." : "No agent matches that name."}</div>
+        </div>
+      )}
+
+      <div className="grid-2" style={{ marginTop: 16 }}>
+        {visibleAgents.map((ag) => (
+          <div key={`${ag.id}-detail`} className="card card-static" data-testid={`agent-detail-${ag.name}`}>
+            <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", lineHeight: 1.55, margin: "0 0 12px" }}>
               {ag.personality}
             </p>
 
@@ -194,14 +302,14 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                 {ag.providerId} · {ag.model}
               </span>
               <span className="badge badge-sky">
-                <ShieldCheck size={12} />
-                {ag.autonomyLevel}
+                <ShieldCheck size={12} aria-hidden="true" />
+                {tr.labels[`autonomy${ag.autonomyLevel.charAt(0).toUpperCase()}${ag.autonomyLevel.slice(1)}` as "autonomySupervised" | "autonomyBalanced" | "autonomyAutonomous"]}
               </span>
             </div>
 
             <div
               style={{
-                fontSize: "0.73rem",
+                fontSize: "0.74rem",
                 color: "var(--text-muted)",
                 display: "flex",
                 alignItems: "center",
@@ -216,20 +324,22 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               }}
               title={ag.workspacePath}
             >
-              <FolderLock size={13} />
+              <FolderLock size={13} aria-hidden="true" />
               <span>{ag.workspacePath}</span>
             </div>
 
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }} aria-label={tr.agents.tools}>
                 {ag.allowedTools.slice(0, 4).map((tool) => (
                   <span key={tool} className="badge">
                     {tool}
                   </span>
                 ))}
+                {ag.allowedTools.length > 4 && <span className="badge">+{ag.allowedTools.length - 4}</span>}
               </div>
               <button className="btn btn-sm btn-soft" onClick={() => onStartDirectChat(ag)}>
-                {locale === "pt-BR" ? "Conversar 1:1" : "Chat 1:1"}
+                <MessageSquare size={13} />
+                {tr.agents.chat}
               </button>
             </div>
           </div>
@@ -238,51 +348,149 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
 
       {modalOpen && (
         <div className="modal-backdrop" onClick={() => setModalOpen(false)}>
-          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>
-              {editingId
-                ? locale === "pt-BR"
-                  ? "Configurar Agente"
-                  : "Configure Agent"
-                : tr.actions.newAgent}
-            </h3>
+          <div
+            className="modal-panel modal-wide"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingId ? tr.agents.configure : tr.actions.newAgent}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3>{editingId ? tr.agents.configure : tr.actions.newAgent}</h3>
             <form onSubmit={handleSubmit}>
-              <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 16 }}>
-                <NubiMascot
-                  size={64}
-                  variant={form.avatarVariant}
-                  accentColor={form.accentColor}
-                  mood="happy"
-                />
-                <div style={{ flex: 1 }}>
-                  <label className="form-label">
-                    {locale === "pt-BR" ? "Avatar Robótico & Cor" : "Cloud-Bot Avatar & Accent"}
-                  </label>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
-                    {AVATAR_OPTIONS.map((opt) => (
+              <div className="avatar-picker">
+                <div className="avatar-preview">
+                  <NubiMascot
+                    size={108}
+                    variant={form.avatarVariant as AvatarVariant}
+                    accessory={form.avatarAccessory as never}
+                    eyes={form.avatarEyes as never}
+                    accentColor={form.accentColor}
+                    activity={previewActivity ?? "idle"}
+                    label={form.name ? `${form.name} avatar` : tr.mascot.label}
+                  />
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${previewActivity ? "btn-soft" : ""}`}
+                    aria-pressed={Boolean(previewActivity)}
+                    onClick={() => setPreviewActivity((current) => (current ? null : "idle"))}
+                  >
+                    {tr.agents.previewActivity}
+                  </button>
+                  {previewActivity && (
+                    <span className="activity-text" role="status">
+                      {tr.agents.activity[previewActivity]}
+                    </span>
+                  )}
+                </div>
+
+                <div>
+                  <div className="field-label">{tr.agents.species}</div>
+                  <div className="choice-grid" role="group" aria-label={tr.agents.species}>
+                    {SPECIES_OPTIONS.map((species) => (
                       <button
                         type="button"
-                        key={opt.id}
-                        className={`btn btn-sm ${
-                          form.avatarVariant === opt.id ? "btn-soft" : ""
-                        }`}
-                        onClick={() =>
-                          setForm({ ...form, avatarVariant: opt.id, accentColor: opt.color })
-                        }
+                        key={species.id}
+                        className="choice-btn"
+                        aria-pressed={form.avatarVariant === species.id}
+                        aria-label={pick(species.label)}
+                        title={pick(species.label)}
+                        onClick={() => setAvatar({ species: species.id })}
                       >
-                        {opt.label}
+                        <NubiMascot size={38} variant={species.id} accessory="none" accentColor={form.accentColor} animated={false} label="" />
                       </button>
                     ))}
+                  </div>
+
+                  <div className="field-label">{tr.agents.accessory}</div>
+                  <div className="choice-grid" role="group" aria-label={tr.agents.accessory}>
+                    {ACCESSORY_OPTIONS.map((accessory) => (
+                      <button
+                        type="button"
+                        key={accessory.id}
+                        className="choice-btn"
+                        aria-pressed={form.avatarAccessory === accessory.id}
+                        aria-label={pick(accessory.label)}
+                        title={pick(accessory.label)}
+                        onClick={() => setAvatar({ accessory: accessory.id })}
+                      >
+                        <NubiMascot
+                          size={38}
+                          variant="cloud"
+                          accessory={accessory.id}
+                          eyes={form.avatarEyes as never}
+                          accentColor={form.accentColor}
+                          animated={false}
+                          label=""
+                        />
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="field-label">{tr.agents.eyes}</div>
+                  <div className="choice-grid" role="group" aria-label={tr.agents.eyes}>
+                    {EYE_OPTIONS.map((eye) => (
+                      <button
+                        type="button"
+                        key={eye.id}
+                        className="choice-btn"
+                        style={{ padding: "6px 8px", minHeight: 34 }}
+                        aria-pressed={form.avatarEyes === eye.id}
+                        onClick={() => setAvatar({ eyes: eye.id })}
+                      >
+                        {pick(eye.label)}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="field-label">{tr.agents.color}</div>
+                  <div className="choice-grid" role="group" aria-label={tr.agents.color}>
+                    {ACCENT_PALETTE.map((swatch) => (
+                      <button
+                        type="button"
+                        key={swatch.color}
+                        className="choice-btn"
+                        style={{ minHeight: 40 }}
+                        aria-pressed={form.accentColor === swatch.color}
+                        aria-label={pick(swatch.label)}
+                        title={pick(swatch.label)}
+                        onClick={() => setAvatar({ color: swatch.color })}
+                      >
+                        <span className="swatch" style={{ background: swatch.color }} />
+                      </button>
+                    ))}
+                    <label
+                      className="choice-btn"
+                      style={{ minHeight: 40, position: "relative", cursor: "pointer" }}
+                      title={tr.agents.customColor}
+                    >
+                      <span
+                        className="swatch"
+                        style={{
+                          background: ACCENT_PALETTE.some((s) => s.color === form.accentColor)
+                            ? "var(--bg-surface-subtle)"
+                            : form.accentColor,
+                        }}
+                      />
+                      <span className="visually-hidden">{tr.agents.customColor}</span>
+                      <input
+                        type="color"
+                        value={form.accentColor}
+                        onChange={(e) => setAvatar({ color: e.target.value.toUpperCase() })}
+                        style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }}
+                        aria-label={tr.agents.customColor}
+                      />
+                    </label>
                   </div>
                 </div>
               </div>
 
               <div className="grid-2" style={{ gridTemplateColumns: "1fr 1fr", gap: 12 }}>
                 <div className="form-group">
-                  <label className="form-label">
-                    {locale === "pt-BR" ? "Nome do Agente" : "Agent Name"}
+                  <label className="form-label" htmlFor="agent-name">
+                    {tr.agents.name}
                   </label>
                   <input
+                    id="agent-name"
                     className="input"
                     required
                     data-testid="input-agent-name"
@@ -292,10 +500,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                   />
                 </div>
                 <div className="form-group">
-                  <label className="form-label">
-                    {locale === "pt-BR" ? "Especialidade / Cargo" : "Role / Specialty"}
+                  <label className="form-label" htmlFor="agent-role">
+                    {tr.agents.role}
                   </label>
                   <input
+                    id="agent-role"
                     className="input"
                     required
                     data-testid="input-agent-role"
@@ -306,10 +515,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               </div>
 
               <div className="form-group">
-                <label className="form-label">
-                  {locale === "pt-BR" ? "Personalidade e Instruções" : "Personality & System Prompt"}
+                <label className="form-label" htmlFor="agent-personality">
+                  {tr.agents.personality}
                 </label>
                 <textarea
+                  id="agent-personality"
                   className="textarea"
                   required
                   value={form.personality}
@@ -319,10 +529,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
 
               <div className="grid-2" style={{ gridTemplateColumns: "1fr 1fr", gap: 12 }}>
                 <div className="form-group">
-                  <label className="form-label">
-                    {locale === "pt-BR" ? "Provedor de IA" : "AI Provider"}
+                  <label className="form-label" htmlFor="agent-provider">
+                    {tr.agents.provider}
                   </label>
                   <select
+                    id="agent-provider"
                     className="select"
                     value={form.providerId}
                     onChange={(e) => {
@@ -343,10 +554,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">
-                    {locale === "pt-BR" ? "Modelo Padrão" : "Default Model"}
+                  <label className="form-label" htmlFor="agent-model">
+                    {tr.agents.model}
                   </label>
                   <input
+                    id="agent-model"
                     className="input"
                     value={form.model}
                     onChange={(e) => setForm({ ...form, model: e.target.value })}
@@ -355,10 +567,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               </div>
 
               <div className="form-group">
-                <label className="form-label">
-                  {locale === "pt-BR" ? "Nível de Autonomia e Permissões" : "Autonomy & Permission Tier"}
+                <label className="form-label" htmlFor="agent-autonomy">
+                  {tr.agents.autonomy}
                 </label>
                 <select
+                  id="agent-autonomy"
                   className="select"
                   value={form.autonomyLevel}
                   onChange={(e) =>
@@ -369,29 +582,26 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                   }
                 >
                   <option value="supervised">
-                    {tr.labels.autonomySupervised} — {locale === "pt-BR" ? "Pede aprovação antes de gravar/executar" : "Requests approval before writing/executing"}
+                    {tr.labels.autonomySupervised} — {tr.agents.autonomyHelp.supervised}
                   </option>
                   <option value="balanced">
-                    {tr.labels.autonomyBalanced} — {locale === "pt-BR" ? "Livre no próprio workspace isolado, pede aprovação no terminal" : "Writes inside isolated workspace, asks before shell exec"}
+                    {tr.labels.autonomyBalanced} — {tr.agents.autonomyHelp.balanced}
                   </option>
                   <option value="autonomous">
-                    {tr.labels.autonomyAutonomous} — {locale === "pt-BR" ? "Execução autônoma confinada ao workspace" : "Autonomous execution confined to isolated workspace"}
+                    {tr.labels.autonomyAutonomous} — {tr.agents.autonomyHelp.autonomous}
                   </option>
                 </select>
               </div>
 
               <div className="form-group">
-                <label className="form-label">
-                  {locale === "pt-BR" ? "Ferramentas Autorizadas" : "Authorized Capabilities"}
-                </label>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                <span className="form-label">{tr.agents.tools}</span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="group" aria-label={tr.agents.tools}>
                   {TOOL_OPTIONS.map((tool) => (
                     <button
                       type="button"
                       key={tool}
-                      className={`btn btn-sm ${
-                        form.allowedTools.includes(tool) ? "btn-soft" : ""
-                      }`}
+                      aria-pressed={form.allowedTools.includes(tool)}
+                      className={`btn btn-sm ${form.allowedTools.includes(tool) ? "btn-soft" : ""}`}
                       onClick={() => toggleTool(tool)}
                     >
                       {tool}
@@ -400,11 +610,17 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                 </div>
               </div>
 
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 18 }}>
+              <div className="modal-actions">
                 <button type="button" className="btn" onClick={() => setModalOpen(false)}>
                   {tr.actions.cancel}
                 </button>
-                <button type="submit" className="btn btn-primary" data-testid="btn-save-agent">
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  data-testid="btn-save-agent"
+                  disabled={saving || !form.name.trim()}
+                >
+                  {saving ? <RefreshCw size={15} className="spin-soft" aria-hidden="true" /> : null}
                   {tr.actions.save}
                 </button>
               </div>
@@ -415,3 +631,5 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     </div>
   );
 };
+
+export default AgentsPanel;

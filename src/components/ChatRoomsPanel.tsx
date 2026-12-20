@@ -1,21 +1,24 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActiveTurn,
   AgentProfile,
   ChatRoom,
   MemoryEntry,
   RoomMessage,
+  parseMessageMeta,
 } from "../types/nubi";
-import { NubiMascot } from "./NubiMascot";
 import { Locale, t } from "../i18n/translations";
-import { nubiRpc } from "../api/bridge";
 import {
-  Send,
-  Plus,
-  Users,
-  Brain,
-  Trash2,
-  Sparkles,
-} from "lucide-react";
+  AgentDeltaPayload,
+  AgentTurnPayload,
+  isEvent,
+  nubiRpc,
+  subscribeNubiEvents,
+} from "../api/bridge";
+import { AgentAvatar } from "./MascotWidgets";
+import { MessageContent } from "./MessageContent";
+import { NubiMascot } from "./NubiMascot";
+import { Brain, MessageCircle, Plug, Plus, Repeat2, Send, Square, Trash2, Users } from "lucide-react";
 
 interface ChatRoomsPanelProps {
   locale: Locale;
@@ -25,6 +28,44 @@ interface ChatRoomsPanelProps {
   onSelectRoom: (roomId: string) => void;
   onRefreshRooms: () => Promise<void>;
   onNotify: (msg: string) => void;
+  onOpenProviders: () => void;
+  /** Reports whether the user is writing, so the mascots can "listen". */
+  onTypingChange: (typing: boolean) => void;
+}
+
+/** An answer being streamed: empty text means the agent is still thinking. */
+interface Draft {
+  text: string;
+  startedAt: number;
+}
+
+const EMPTY_AGENT: AgentProfile = {
+  id: "",
+  name: "",
+  role: "",
+  personality: "",
+  avatarVariant: "nubi-core",
+  accentColor: "#8B76F6",
+  mood: "happy",
+  providerId: "",
+  model: "",
+  workspacePath: "",
+  autonomyLevel: "balanced",
+  allowedTools: [],
+  status: "idle",
+  createdAt: "",
+  updatedAt: "",
+};
+
+function placeholderAgent(name: string): AgentProfile {
+  return { ...EMPTY_AGENT, name };
+}
+
+function withoutDraft(drafts: Record<string, Draft>, agentId: string): Record<string, Draft> {
+  if (!drafts[agentId]) return drafts;
+  const next = { ...drafts };
+  delete next[agentId];
+  return next;
 }
 
 export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
@@ -35,134 +76,335 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   onSelectRoom,
   onRefreshRooms,
   onNotify,
+  onOpenProviders,
+  onTypingChange,
 }) => {
   const tr = t(locale);
+  const activeRoom = rooms.find((r) => r.id === activeRoomId) || rooms[0];
+  const roomId = activeRoom?.id;
+  const roomIdRef = useRef(roomId);
+  roomIdRef.current = roomId;
+
   const [messages, setMessages] = useState<RoomMessage[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [memorySearch, setMemorySearch] = useState("");
   const [newMemoryText, setNewMemoryText] = useState("");
   const [input, setInput] = useState("");
-  const [sending, setSending] = useState(false);
+  // Locked only until the user's own message comes back as an event.
+  const [awaitingEcho, setAwaitingEcho] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [newRoomModal, setNewRoomModal] = useState(false);
   const [roomTitle, setRoomTitle] = useState("");
   const [roomKind, setRoomKind] = useState<"team" | "direct">("team");
   const [roomGoal, setRoomGoal] = useState("");
-  const [selectedAgents, setSelectedAgents] = useState<string[]>(
-    agents.map((a) => a.id)
+  const [selectedAgents, setSelectedAgents] = useState<string[]>(agents.map((a) => a.id));
+
+  const streamRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottom = useRef(true);
+  const echoTimer = useRef<number | null>(null);
+  // Messages that arrive as events before the room's history finished loading.
+  const earlyMessages = useRef<RoomMessage[]>([]);
+  const loadedRoom = useRef<string | null>(null);
+
+  const roomAgents = agents.filter((a) => activeRoom?.agentIds.includes(a.id));
+  const liveAgentIds = Object.keys(drafts);
+  const streamedChars = useMemo(
+    () => Object.values(drafts).reduce((sum, draft) => sum + draft.text.length, 0),
+    [drafts]
   );
-  const streamEndRef = useRef<HTMLDivElement | null>(null);
 
-  const activeRoom = rooms.find((r) => r.id === activeRoomId) || rooms[0];
-
-  const loadMessagesAndMemories = async () => {
-    if (!activeRoom) return;
-    const [msgs, mems] = await Promise.all([
-      nubiRpc<RoomMessage[]>("list_messages", { roomId: activeRoom.id }),
-      nubiRpc<MemoryEntry[]>("list_memories", {
-        query: memorySearch.trim() || null,
-      }),
-    ]);
-    setMessages(msgs);
-    setMemories(mems);
+  const setTyping = (typing: boolean) => {
+    stickToBottom.current = true;
+    onTypingChange(typing);
   };
 
   useEffect(() => {
-    loadMessagesAndMemories();
-  }, [activeRoom?.id, memorySearch]);
+    onTypingChange(false);
+  }, [roomId]);
+
+  // Loading a room: its history plus whatever turns are still running in it.
+  useEffect(() => {
+    if (!roomId) return;
+    let cancelled = false;
+    loadedRoom.current = null;
+    earlyMessages.current = [];
+    stickToBottom.current = true;
+    setAwaitingEcho(false);
+    Promise.all([
+      nubiRpc<RoomMessage[]>("list_messages", { roomId }),
+      nubiRpc<ActiveTurn[]>("list_active_turns", { roomId }).catch(() => [] as ActiveTurn[]),
+    ])
+      .then(([loaded, active]) => {
+        if (cancelled) return;
+        const merged = [...loaded];
+        for (const message of earlyMessages.current) {
+          if (!merged.some((m) => m.id === message.id)) merged.push(message);
+        }
+        earlyMessages.current = [];
+        loadedRoom.current = roomId;
+        setMessages(merged);
+        const restored: Record<string, Draft> = {};
+        for (const turn of active) {
+          restored[turn.agentId] = { text: "", startedAt: Date.now() - turn.elapsedMs };
+        }
+        setDrafts(restored);
+      })
+      .catch((err) => {
+        if (!cancelled) onNotify(String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [roomId]);
+
+  // Real-time: replies stream in as deltas and land as full messages.
+  useEffect(() => {
+    return subscribeNubiEvents((ev) => {
+      const current = roomIdRef.current;
+
+      const message = isEvent<RoomMessage>(ev, "room.message");
+      if (message) {
+        if (message.roomId !== current) return;
+        if (message.senderKind === "user") {
+          setAwaitingEcho(false);
+          stickToBottom.current = true;
+        }
+        if (message.senderId) setDrafts((prev) => withoutDraft(prev, message.senderId as string));
+        if (loadedRoom.current !== current) {
+          earlyMessages.current.push(message);
+          return;
+        }
+        setMessages((prev) =>
+          prev.some((m) => m.id === message.id)
+            ? prev.map((m) => (m.id === message.id ? message : m))
+            : [...prev, message]
+        );
+        return;
+      }
+
+      const delta = isEvent<AgentDeltaPayload>(ev, "agent.delta");
+      if (delta) {
+        if (delta.roomId !== current) return;
+        setDrafts((prev) => {
+          const existing = prev[delta.agentId];
+          return {
+            ...prev,
+            [delta.agentId]: {
+              text: (existing?.text ?? "") + delta.text,
+              startedAt: existing?.startedAt ?? Date.now(),
+            },
+          };
+        });
+        return;
+      }
+
+      const turn = isEvent<AgentTurnPayload>(ev, "agent.turn");
+      if (turn) {
+        if (turn.roomId !== current) return;
+        if (turn.phase === "started") {
+          stickToBottom.current = true;
+          setDrafts((prev) =>
+            prev[turn.agentId] ? prev : { ...prev, [turn.agentId]: { text: "", startedAt: Date.now() } }
+          );
+        } else {
+          setDrafts((prev) => withoutDraft(prev, turn.agentId));
+        }
+      }
+    });
+  }, []);
+
+  // One tick per second while replies are streaming, for the "thinking for Ns" caption.
+  useEffect(() => {
+    if (liveAgentIds.length === 0) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [liveAgentIds.length]);
 
   useEffect(() => {
-    if (typeof streamEndRef.current?.scrollIntoView === "function") {
-      streamEndRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [messages.length]);
+    const el = streamRef.current;
+    if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
+  }, [messages.length, streamedChars, liveAgentIds.length, roomId]);
 
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeRoom || !input.trim() || sending) return;
-    const text = input.trim();
-    setInput("");
-    setSending(true);
+  useEffect(
+    () => () => {
+      if (echoTimer.current) window.clearTimeout(echoTimer.current);
+      onTypingChange(false);
+    },
+  []);
+
+  const handleStreamScroll = () => {
+    const el = streamRef.current;
+    if (!el) return;
+    stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+  };
+
+  const loadMemories = async () => {
     try {
-      await nubiRpc<RoomMessage[]>("send_room_message", {
-        roomId: activeRoom.id,
-        content: text,
-      });
-      await loadMessagesAndMemories();
+      setMemories(
+        await nubiRpc<MemoryEntry[]>("list_memories", { query: memorySearch.trim() || null })
+      );
     } catch (err) {
       onNotify(String(err));
-    } finally {
-      setSending(false);
+    }
+  };
+
+  useEffect(() => {
+    loadMemories();
+  }, [memorySearch]);
+
+  const send = (text: string) => {
+    if (!activeRoom) return;
+    setAwaitingEcho(true);
+    stickToBottom.current = true;
+    if (echoTimer.current) window.clearTimeout(echoTimer.current);
+    echoTimer.current = window.setTimeout(() => setAwaitingEcho(false), 4000);
+    // Replies arrive as events; the promise resolves when every turn is done, which is the
+    // moment to resync in case an event was missed, and reports immediate failures.
+    const room = activeRoom.id;
+    nubiRpc("send_room_message", { roomId: room, content: text })
+      .then(() => {
+        if (roomIdRef.current === room && loadedRoom.current === room) {
+          return nubiRpc<RoomMessage[]>("list_messages", { roomId: room }).then((fresh) => {
+            if (roomIdRef.current === room) setMessages(fresh);
+          });
+        }
+        return undefined;
+      })
+      .catch((err) => {
+        setAwaitingEcho(false);
+        onNotify(String(err));
+      });
+  };
+
+  const handleSend = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = input.trim();
+    if (!text || awaitingEcho) return;
+    setInput("");
+    onTypingChange(false);
+    send(text);
+  };
+
+  const handleStop = async () => {
+    if (!roomId) return;
+    try {
+      await nubiRpc("cancel_turns", { roomId });
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  /** Re-asks the question that preceded a failed answer. */
+  const retryAfter = (message: RoomMessage) => {
+    const index = messages.findIndex((m) => m.id === message.id);
+    for (let i = index - 1; i >= 0; i--) {
+      if (messages[i].senderKind === "user") {
+        send(messages[i].content);
+        return;
+      }
     }
   };
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!roomTitle.trim() || selectedAgents.length === 0) return;
-    const created = await nubiRpc<ChatRoom>("create_room", {
-      title: roomTitle.trim(),
-      kind: roomKind,
-      goal: roomGoal.trim(),
-      agentIds: selectedAgents,
-    });
-    setNewRoomModal(false);
-    setRoomTitle("");
-    setRoomGoal("");
-    await onRefreshRooms();
-    onSelectRoom(created.id);
+    try {
+      const created = await nubiRpc<ChatRoom>("create_room", {
+        title: roomTitle.trim(),
+        kind: roomKind,
+        goal: roomGoal.trim(),
+        agentIds: selectedAgents,
+      });
+      setNewRoomModal(false);
+      setRoomTitle("");
+      setRoomGoal("");
+      await onRefreshRooms();
+      onSelectRoom(created.id);
+    } catch (err) {
+      onNotify(String(err));
+    }
   };
 
   const handleAddMemory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newMemoryText.trim()) return;
-    await nubiRpc("store_memory", {
-      category: "fact",
-      content: newMemoryText.trim(),
-      tags: ["team-context"],
-      importance: 4,
-    });
-    setNewMemoryText("");
-    await loadMessagesAndMemories();
+    try {
+      await nubiRpc("store_memory", {
+        category: "fact",
+        content: newMemoryText.trim(),
+        tags: ["team-context"],
+        importance: 4,
+      });
+      setNewMemoryText("");
+      await loadMemories();
+    } catch (err) {
+      onNotify(String(err));
+    }
   };
 
   const handleDeleteMemory = async (id: string) => {
-    await nubiRpc("delete_memory", { id });
-    await loadMessagesAndMemories();
+    try {
+      await nubiRpc("delete_memory", { id });
+      await loadMemories();
+    } catch (err) {
+      onNotify(String(err));
+    }
   };
 
   const insertMention = (name: string) => {
     setInput((prev) => `${prev}${prev.endsWith(" ") || !prev ? "" : " "}@${name} `);
+    streamRef.current?.parentElement?.querySelector<HTMLInputElement>("[data-testid=chat-composer-input]")?.focus();
   };
 
-  const roomAgents = agents.filter((a) => activeRoom?.agentIds.includes(a.id));
+  if (!activeRoom) {
+    return (
+      <div className="chat-layout no-inspector">
+        <div className="chat-pane">
+          <div className="empty-state" style={{ margin: "auto" }}>
+            <NubiMascot size={96} mood="curious" label={tr.mascot.label} />
+            <div>
+              <strong>{tr.actions.newRoom}</strong>
+              <br />
+              {tr.chat.retryHint} {agents.map((a) => a.name).join(", ")}.
+            </div>
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                setSelectedAgents(agents.map((a) => a.id));
+                setNewRoomModal(true);
+              }}
+              data-testid="btn-new-room"
+            >
+              <Plus size={15} />
+              {tr.actions.newRoom}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const tokenLabel = (m: RoomMessage) => {
+    const total = m.promptTokens + m.completionTokens;
+    return total > 0 ? `${total} tok` : null;
+  };
 
   return (
     <div className="chat-layout">
       <div className="chat-pane">
-        {/* Room Selector Strip */}
-        <div
-          style={{
-            padding: "10px 22px",
-            borderBottom: "1px solid var(--border-subtle)",
-            background: "var(--bg-surface)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            flexWrap: "wrap",
-          }}
-        >
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        <div className="chat-roombar">
+          <div className="room-tabs" role="tablist" aria-label={tr.nav.rooms}>
             {rooms.map((r) => (
               <button
                 key={r.id}
-                className={`btn btn-sm ${r.id === activeRoom?.id ? "btn-soft" : ""}`}
+                role="tab"
+                aria-selected={r.id === activeRoom.id}
+                className={`room-tab ${r.id === activeRoom.id ? "active" : ""}`}
                 onClick={() => onSelectRoom(r.id)}
               >
-                <Users size={13} />
+                {r.kind === "team" ? <Users size={13} /> : <MessageCircle size={13} />}
                 {r.title}
-                <span className="badge" style={{ marginLeft: 2 }}>
-                  {r.kind === "team" ? tr.labels.groupChat : tr.labels.directChat}
-                </span>
               </button>
             ))}
           </div>
@@ -179,152 +421,258 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           </button>
         </div>
 
-        {/* Messages Stream */}
-        <div className="messages-stream">
-          {activeRoom?.goal && (
-            <div
-              style={{
-                padding: "10px 14px",
-                borderRadius: "var(--radius-sm)",
-                background: "var(--accent-lavender-soft)",
-                color: "var(--text-secondary)",
-                fontSize: "0.81rem",
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-              }}
-            >
-              <Sparkles size={15} color="var(--accent-lavender)" />
+        {/* A focusable scroll region; only the saved messages inside are announced (the log). */}
+        <div
+          className="messages-stream"
+          ref={streamRef}
+          onScroll={handleStreamScroll}
+          tabIndex={0}
+          data-testid="messages-stream"
+          aria-label={activeRoom.title}
+        >
+          {/* Only saved messages are announced; streamed text would be too chatty. */}
+          <div role="log" aria-live="polite" style={{ display: "contents" }}>
+          {activeRoom.goal && (
+            <div className="room-goal">
+              <Brain size={15} aria-hidden="true" />
               <span>
-                <strong>{locale === "pt-BR" ? "Objetivo da Sala:" : "Room Goal:"}</strong>{" "}
-                {activeRoom.goal}
+                <strong>{tr.chat.goal}:</strong> {activeRoom.goal}
               </span>
             </div>
           )}
 
-          {messages.map((m) => {
-            const ag = agents.find((a) => a.id === m.senderId);
-            return (
-              <div
-                key={m.id}
-                className={`msg-row ${m.senderKind === "user" ? "user" : "agent"}`}
-              >
-                {m.senderKind !== "user" && (
-                  <NubiMascot
-                    size={38}
-                    variant={ag?.avatarVariant || "nubi-core"}
-                    accentColor={ag?.accentColor || "#8B76F6"}
-                    mood={m.senderKind === "system" ? "alert" : "happy"}
-                    animated={false}
-                  />
-                )}
-                <div>
-                  <div className="msg-meta">
-                    <strong>{m.senderName}</strong>
-                    {ag && <span>· {ag.role}</span>}
-                    {(m.promptTokens > 0 || m.completionTokens > 0) && (
-                      <span className="badge">
-                        {m.promptTokens + m.completionTokens} tok
-                      </span>
-                    )}
+          {messages.length === 0 && liveAgentIds.length === 0 && (
+            <div className="empty-state">
+              <AgentAvatar agent={roomAgents[0] ?? placeholderAgent("Nubi")} size={84} />
+              <div>
+                {tr.chat.retryHint} <strong>{roomAgents.map((a) => a.name).join(", ") || "—"}</strong>.
+              </div>
+            </div>
+          )}
+
+          {messages.map((message) => {
+            const meta = parseMessageMeta(message.metadataJson);
+            if (message.senderKind === "user") {
+              return (
+                <div key={message.id} className="msg-row user" data-testid="chat-message-user">
+                  <div className="msg-body">
+                    <div className="msg-meta">
+                      <strong>{message.senderName}</strong>
+                    </div>
+                    <div className="msg-bubble">{message.content}</div>
                   </div>
-                  <div className="msg-bubble">{m.content}</div>
+                </div>
+              );
+            }
+            const agent = agents.find((a) => a.id === message.senderId);
+            if (message.senderKind === "system" && meta.error) {
+              return (
+                <div key={message.id} className="msg-row system" data-testid="chat-message-error">
+                  <div className="msg-avatar">
+                    <NubiMascot
+                      size={38}
+                      variant={agent?.avatarVariant}
+                      accentColor={agent?.accentColor}
+                      mood="alert"
+                      animated={false}
+                      label={tr.mascot.label}
+                    />
+                  </div>
+                  <div className="msg-body">
+                    <div className="msg-meta">
+                      <strong>{message.senderName}</strong>
+                    </div>
+                    <div className="msg-bubble">
+                      <p>
+                        <strong>{message.senderName}</strong> {tr.chat.errorTitle}
+                      </p>
+                      {/* The reason, without the backend's error-type label; replies that failed
+                          before this version only kept their raw text. */}
+                      <MessageContent
+                        content={(meta.reason ?? message.content.replace(/^⚠️\s*/, "")).replace(
+                          /^Provider error:\s*/,
+                          ""
+                        )}
+                      />
+                      <div className="msg-actions">
+                        <button className="btn btn-sm btn-soft" onClick={onOpenProviders} data-testid="btn-open-providers">
+                          <Plug size={13} />
+                          {tr.chat.openProviders}
+                        </button>
+                        <button className="btn btn-sm" onClick={() => retryAfter(message)} data-testid="btn-retry-reply">
+                          <Repeat2 size={13} />
+                          {tr.actions.retry}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+            const tokens = tokenLabel(message);
+            return (
+              <div key={message.id} className={`msg-row ${message.senderKind}`} data-testid="chat-message-agent">
+                <div className="msg-avatar">
+                  <AgentAvatar agent={agent ?? placeholderAgent(message.senderName)} size={38} animated={false} />
+                </div>
+                <div className="msg-body">
+                  <div className="msg-meta">
+                    <strong>{message.senderName}</strong>
+                    {agent && <span>· {agent.role}</span>}
+                    {tokens && <span className="badge">{tokens}</span>}
+                  </div>
+                  <div className="msg-bubble">
+                    <MessageContent content={message.content} />
+                  </div>
+                  {meta.stopped && <div className="msg-note">{tr.chat.stopped}</div>}
+                  {meta.truncated && !meta.stopped && <div className="msg-note">{tr.chat.truncated}</div>}
+                  {meta.actions && meta.actions.length > 0 && (
+                    <div className="msg-note">
+                      <span>{tr.chat.actionPrefix}</span>
+                      {meta.actions.map((action, index) => (
+                        <span key={index} className="action-chip">
+                          {action.action}
+                          {action.target ? ` → ${action.target}` : ""}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             );
           })}
-          <div ref={streamEndRef} />
+
+          </div>
+          <div style={{ display: "contents" }}>
+          {liveAgentIds.map((agentId) => {
+            const agent = roomAgents.find((a) => a.id === agentId) ?? placeholderAgent(agentId);
+            const draft = drafts[agentId];
+            const elapsed = Math.max(0, Math.round((now - draft.startedAt) / 1000));
+            return (
+              <div key={`draft-${agentId}`} className="msg-row agent" data-testid={`typing-${agent.name}`}>
+                <div className="msg-avatar">
+                  <AgentAvatar agent={agent} size={38} activity={draft.text ? "working" : "thinking"} />
+                </div>
+                <div className="msg-body">
+                  <div className="msg-meta">
+                    <strong>{agent.name}</strong>
+                    <span className="activity-text" role="status">
+                      {draft.text ? tr.chat.typing : tr.chat.thinking} {elapsed}s
+                    </span>
+                  </div>
+                  {draft.text ? (
+                    <div className="msg-bubble" data-testid={`stream-${agent.name}`}>
+                      <MessageContent content={draft.text} />
+                      <span className="caret" aria-hidden="true" />
+                    </div>
+                  ) : (
+                    <div className="typing-bubble" aria-hidden="true">
+                      <span className="typing-dot" />
+                      <span className="typing-dot" />
+                      <span className="typing-dot" />
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          </div>
         </div>
 
-        {/* Composer with Quick @Mentions */}
         <form className="composer-bar" onSubmit={handleSend}>
-          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
-              {locale === "pt-BR" ? "Mencionar / Delegar:" : "Mention / Delegate:"}
-            </span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => insertMention("team")}
-            >
-              @team ({locale === "pt-BR" ? "Todos em paralelo" : "All in parallel"})
+          <div className="composer-mentions">
+            <span className="composer-mentions-label">{tr.chat.mention}</span>
+            <button type="button" className="mention-chip" onClick={() => insertMention("team")}>
+              @team
             </button>
             {roomAgents.map((ag) => (
               <button
                 type="button"
                 key={ag.id}
-                className="btn btn-sm"
+                className="mention-chip"
                 onClick={() => insertMention(ag.name)}
+                aria-label={`@${ag.name}`}
               >
+                <NubiMascot
+                  size={20}
+                  variant={ag.avatarVariant}
+                  accessory={ag.avatarAccessory}
+                  eyes={ag.avatarEyes}
+                  accentColor={ag.accentColor}
+                  animated={false}
+                  label=""
+                />
                 @{ag.name}
               </button>
             ))}
           </div>
           <div className="composer-row">
+            {liveAgentIds.length > 0 && (
+              <button type="button" className="stop-btn" onClick={handleStop} data-testid="btn-stop-replies">
+                <Square size={11} fill="currentColor" aria-hidden="true" />
+                {tr.actions.stop}
+              </button>
+            )}
             <input
               className="input"
               data-testid="chat-composer-input"
               value={input}
-              disabled={sending}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                setTyping(e.target.value.trim().length > 0);
+              }}
               placeholder={tr.labels.messagePlaceholder}
+              aria-label={tr.labels.messagePlaceholder}
+              autoComplete="off"
             />
             <button
               type="submit"
-              className="btn btn-primary"
-              disabled={sending || !input.trim()}
+              className="btn btn-primary send-btn"
+              disabled={awaitingEcho || !input.trim()}
               data-testid="chat-send-btn"
+              aria-label={tr.actions.send}
+              title={tr.actions.send}
             >
-              <Send size={15} />
-              {sending ? "..." : tr.actions.send}
+              <Send size={17} aria-hidden="true" />
             </button>
           </div>
         </form>
       </div>
 
-      {/* Right Inspector: Room Roster + Persistent FTS5 Contextual Memory */}
-      <aside className="inspector-pane">
+      {/* Right inspector: who is in the room, and what the team remembers */}
+      <aside className="inspector-pane" aria-label={tr.chat.agentsInRoom}>
         <div>
-          <h4 style={{ margin: "0 0 8px", fontSize: "0.85rem" }}>
-            {locale === "pt-BR" ? "Agentes na Conversa" : "Agents in Room"} ({roomAgents.length})
+          <h4 className="section-title">
+            {tr.chat.agentsInRoom} ({roomAgents.length})
           </h4>
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {roomAgents.map((ag) => (
-              <div
-                key={ag.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 9,
-                  padding: "7px 9px",
-                  borderRadius: "var(--radius-xs)",
-                  background: "var(--bg-surface)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              >
-                <NubiMascot
-                  size={30}
-                  variant={ag.avatarVariant}
-                  accentColor={ag.accentColor}
-                  mood={ag.mood}
-                  animated={ag.status !== "idle"}
-                />
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ fontSize: "0.82rem", fontWeight: 650 }}>{ag.name}</div>
-                  <div style={{ fontSize: "0.71rem", color: "var(--text-muted)" }}>
-                    {ag.providerId}
+          <div className="roster-list">
+            {roomAgents.map((ag) => {
+              const busy = ag.status === "thinking" || ag.status === "working";
+              const statusKey = ag.status === "thinking" || ag.status === "working" || ag.status === "waiting_approval"
+                ? ag.status
+                : "idle";
+              return (
+                <div key={ag.id} className={`roster-row ${busy ? "is-busy" : ""}`}>
+                  <AgentAvatar agent={ag} size={34} />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: "0.84rem", fontWeight: 700 }}>{ag.name}</div>
+                    <div style={{ fontSize: "0.73rem", color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {ag.providerId}
+                    </div>
                   </div>
+                  <span className={`badge badge-status ${busy ? "badge-lavender is-busy" : "badge-mint"}`}>
+                    {tr.status[statusKey]}
+                  </span>
                 </div>
-                <span className="badge">{ag.status}</span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
-        <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 14 }}>
-          <h4 style={{ margin: "0 0 8px", fontSize: "0.85rem", display: "flex", alignItems: "center", gap: 6 }}>
-            <Brain size={15} color="var(--accent-lavender)" />
-            {locale === "pt-BR" ? "Memória Persistente (FTS5)" : "Persistent Memory (FTS5)"}
+        <div className="inspector-section">
+          <h4>
+            <Brain size={15} color="var(--accent-lavender)" aria-hidden="true" />
+            {tr.chat.memoryTitle}
           </h4>
 
           <input
@@ -333,6 +681,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             value={memorySearch}
             onChange={(e) => setMemorySearch(e.target.value)}
             placeholder={tr.labels.searchMemories}
+            aria-label={tr.labels.searchMemories}
           />
 
           <form onSubmit={handleAddMemory} style={{ display: "flex", gap: 6, marginBottom: 10 }}>
@@ -342,39 +691,29 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
               style={{ fontSize: "0.8rem", padding: "6px 10px" }}
               value={newMemoryText}
               onChange={(e) => setNewMemoryText(e.target.value)}
-              placeholder={
-                locale === "pt-BR" ? "Salvar fato ou decisão..." : "Add team fact or decision..."
-              }
+              placeholder={tr.chat.newMemory}
+              aria-label={tr.chat.newMemory}
             />
-            <button type="submit" className="btn btn-sm btn-soft" data-testid="btn-add-memory">
+            <button type="submit" className="btn btn-sm btn-soft btn-icon" data-testid="btn-add-memory" aria-label={tr.actions.save}>
               <Plus size={14} />
             </button>
           </form>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
             {memories.slice(0, 12).map((mem) => (
-              <div
-                key={mem.id}
-                style={{
-                  padding: "8px 10px",
-                  borderRadius: "var(--radius-xs)",
-                  background: "var(--bg-surface)",
-                  border: "1px solid var(--border-subtle)",
-                  fontSize: "0.78rem",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
+              <div key={mem.id} className="memory-card">
+                <div className="memory-card-head">
                   <span className="badge badge-lavender">{mem.category}</span>
                   <button
-                    className="btn btn-sm btn-icon"
-                    style={{ padding: 2, border: "none" }}
+                    className="btn btn-sm btn-icon btn-plain"
                     onClick={() => handleDeleteMemory(mem.id)}
                     title={tr.actions.delete}
+                    aria-label={tr.actions.delete}
                   >
                     <Trash2 size={12} />
                   </button>
                 </div>
-                <div style={{ color: "var(--text-primary)", lineHeight: 1.4 }}>{mem.content}</div>
+                <div style={{ color: "var(--text-primary)", lineHeight: 1.45 }}>{mem.content}</div>
               </div>
             ))}
           </div>
@@ -383,14 +722,13 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
 
       {newRoomModal && (
         <div className="modal-backdrop" onClick={() => setNewRoomModal(false)}>
-          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>{tr.actions.newRoom}</h3>
+          <div className="modal-panel" role="dialog" aria-modal="true" aria-label={tr.actions.newRoom} onClick={(e) => e.stopPropagation()}>
+            <h3>{tr.actions.newRoom}</h3>
             <form onSubmit={handleCreateRoom}>
               <div className="form-group">
-                <label className="form-label">
-                  {locale === "pt-BR" ? "Título da Sala" : "Conversation Title"}
-                </label>
+                <label className="form-label" htmlFor="room-title">{tr.chat.roomTitle}</label>
                 <input
+                  id="room-title"
                   className="input"
                   required
                   value={roomTitle}
@@ -400,10 +738,9 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
               </div>
 
               <div className="form-group">
-                <label className="form-label">
-                  {locale === "pt-BR" ? "Modalidade" : "Room Mode"}
-                </label>
+                <label className="form-label" htmlFor="room-kind">{tr.chat.roomMode}</label>
                 <select
+                  id="room-kind"
                   className="select"
                   value={roomKind}
                   onChange={(e) => setRoomKind(e.target.value as "team" | "direct")}
@@ -414,10 +751,9 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
               </div>
 
               <div className="form-group">
-                <label className="form-label">
-                  {locale === "pt-BR" ? "Objetivo Compartilhado" : "Shared Team Goal"}
-                </label>
+                <label className="form-label" htmlFor="room-goal">{tr.chat.roomGoal}</label>
                 <input
+                  id="room-goal"
                   className="input"
                   value={roomGoal}
                   onChange={(e) => setRoomGoal(e.target.value)}
@@ -425,23 +761,32 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
               </div>
 
               <div className="form-group">
-                <label className="form-label">
-                  {locale === "pt-BR" ? "Agentes Participantes" : "Participating Agents"}
-                </label>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                <span className="form-label">{tr.chat.roomAgents}</span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="group" aria-label={tr.chat.roomAgents}>
                   {agents.map((ag) => {
                     const checked = selectedAgents.includes(ag.id);
                     return (
                       <button
                         type="button"
                         key={ag.id}
-                        className={`btn btn-sm ${checked ? "btn-soft" : ""}`}
+                        aria-pressed={checked}
+                        className={`mention-chip ${checked ? "btn-soft" : ""}`}
+                        style={checked ? { background: "var(--accent-lavender-soft)", color: "var(--accent-lavender-text)", borderColor: "transparent" } : undefined}
                         onClick={() =>
                           setSelectedAgents((prev) =>
                             checked ? prev.filter((x) => x !== ag.id) : [...prev, ag.id]
                           )
                         }
                       >
+                        <NubiMascot
+                          size={20}
+                          variant={ag.avatarVariant}
+                          accessory={ag.avatarAccessory}
+                          eyes={ag.avatarEyes}
+                          accentColor={ag.accentColor}
+                          animated={false}
+                          label=""
+                        />
                         {ag.name}
                       </button>
                     );
@@ -449,7 +794,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                 </div>
               </div>
 
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+              <div className="modal-actions">
                 <button type="button" className="btn" onClick={() => setNewRoomModal(false)}>
                   {tr.actions.cancel}
                 </button>
@@ -464,3 +809,5 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     </div>
   );
 };
+
+export default ChatRoomsPanel;

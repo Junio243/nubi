@@ -1,0 +1,461 @@
+/*
+ * Nubi mascot & avatar motion.
+ * Every rule animates only `transform` and `opacity`, and every element transforms around its
+ * own centre (`transform-box: fill-box`) so SVG groups stay in place. State is always also
+ * carried by static shapes (eye and mouth outlines, bubbles), so nothing depends on motion.
+ */
+
+.nubi-svg {
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.nubi-svg [class^="nubi-"],
+.nubi-svg [class*=" nubi-"] {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+/* --- idle: float, breathe, blink ------------------------------------------- */
+
+.nubi-float {
+  animation: nubiFloat 3.8s ease-in-out infinite;
+}
+
+.nubi-breathe {
+  animation: nubiBreathe 4.8s ease-in-out infinite;
+}
+
+.nubi-blink {
+  animation: nubiBlink 5.4s ease-in-out infinite;
+}
+
+.nubi-shadow {
+  animation: nubiShadow 3.8s ease-in-out infinite;
+  transform-origin: 50% 100%;
+}
+
+.nubi-antenna-orb {
+  animation: nubiGlow 2.6s ease-in-out infinite;
+}
+
+.nubi-eye-look {
+  animation: nubiLook 5.4s ease-in-out infinite;
+}
+
+@keyframes nubiFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes nubiBreathe {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  50% {
+    transform: scale(1.018, 0.984);
+  }
+}
+
+@keyframes nubiShadow {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.16;
+  }
+  50% {
+    transform: scale(0.9);
+    opacity: 0.1;
+  }
+}
+
+@keyframes nubiBlink {
+  0%,
+  91%,
+  100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes nubiGlow {
+  0%,
+  100% {
+    opacity: 0.8;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes nubiLook {
+  0%,
+  40%,
+  100% {
+    transform: translate(0, 0);
+  }
+  48%,
+  60% {
+    transform: translate(1.6px, 0.4px);
+  }
+  70%,
+  84% {
+    transform: translate(-1.4px, 0.4px);
+  }
+}
+
+/* --- thinking: thought bubble with bouncing dots --------------------------- */
+
+.nubi-think {
+  animation: nubiPop 280ms var(--ease-soft, ease-out) both;
+}
+
+.nubi-think-dot {
+  animation: nubiThinkDot 1.2s ease-in-out infinite;
+}
+
+.nubi-think-dot:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.nubi-think-dot:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+.nubi-think-bob {
+  animation: nubiThinkBob 1.6s ease-in-out infinite;
+}
+
+@keyframes nubiPop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes nubiThinkDot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.5;
+  }
+  30% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+@keyframes nubiThinkBob {
+  0%,
+  100% {
+    transform: rotate(-2deg) translateY(0);
+  }
+  50% {
+    transform: rotate(2deg) translateY(-1px);
+  }
+}
+
+/* --- working: typing arms and orbiting sparks ------------------------------ */
+
+.nubi-arm-l {
+  animation: nubiTypeLeft 0.42s ease-in-out infinite;
+  transform-origin: 100% 0%;
+}
+
+.nubi-arm-r {
+  animation: nubiTypeRight 0.42s ease-in-out infinite;
+  transform-origin: 0% 0%;
+}
+
+.nubi-spark {
+  animation: nubiSpark 1.5s ease-in-out infinite;
+}
+
+.nubi-spark:nth-child(2) {
+  animation-delay: -0.5s;
+}
+
+.nubi-spark:nth-child(3) {
+  animation-delay: -1s;
+}
+
+.nubi-focus {
+  animation: nubiFocus 1.2s ease-in-out infinite;
+}
+
+@keyframes nubiTypeLeft {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(14deg) translateY(1px);
+  }
+}
+
+@keyframes nubiTypeRight {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(-14deg) translateY(1px);
+  }
+}
+
+@keyframes nubiSpark {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.7) rotate(0);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1) rotate(30deg);
+  }
+}
+
+@keyframes nubiFocus {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(0.8px);
+  }
+}
+
+/* --- done: one-shot hop and sparkle burst ---------------------------------- */
+
+.nubi-hop {
+  animation: nubiHop 900ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) 1;
+}
+
+.nubi-burst {
+  animation: nubiBurst 900ms var(--ease-out, ease-out) 1 both;
+}
+
+.nubi-burst:nth-child(2) {
+  animation-delay: 60ms;
+}
+
+.nubi-burst:nth-child(3) {
+  animation-delay: 120ms;
+}
+
+.nubi-burst:nth-child(4) {
+  animation-delay: 180ms;
+}
+
+.nubi-burst:nth-child(5) {
+  animation-delay: 240ms;
+}
+
+.nubi-burst:nth-child(6) {
+  animation-delay: 300ms;
+}
+
+@keyframes nubiHop {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  30% {
+    transform: translateY(-7px) scale(1.04, 0.97);
+  }
+  55% {
+    transform: translateY(0) scale(0.98, 1.03);
+  }
+  75% {
+    transform: translateY(-3px);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nubiBurst {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.3);
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--burst-x, 0), var(--burst-y, -16px)) scale(1);
+  }
+}
+
+/* --- resting: slow breathing and drifting z's ------------------------------ */
+
+.nubi-rest {
+  animation: nubiRest 5.2s ease-in-out infinite;
+}
+
+.nubi-zzz {
+  animation: nubiZzz 2.8s ease-in-out infinite;
+  opacity: 0;
+}
+
+.nubi-zzz:nth-child(2) {
+  animation-delay: 0.9s;
+}
+
+.nubi-zzz:nth-child(3) {
+  animation-delay: 1.8s;
+}
+
+@keyframes nubiRest {
+  0%,
+  100% {
+    transform: translateY(1px) scale(1, 1);
+  }
+  50% {
+    transform: translateY(0) scale(1.015, 0.985);
+  }
+}
+
+@keyframes nubiZzz {
+  0% {
+    opacity: 0;
+    transform: translate(0, 2px) scale(0.7);
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(5px, -9px) scale(1.1);
+  }
+}
+
+/* --- alert: a single worried raindrop -------------------------------------- */
+
+.nubi-rain {
+  animation: nubiRain 1.8s ease-in infinite;
+  opacity: 0;
+}
+
+.nubi-worry {
+  animation: nubiWorry 0.9s ease-in-out 2;
+}
+
+@keyframes nubiRain {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.6);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(9px) scale(1);
+  }
+}
+
+@keyframes nubiWorry {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-1px);
+  }
+  75% {
+    transform: translateX(1px);
+  }
+}
+
+/* --- curious: a gentle head tilt ------------------------------------------- */
+
+.nubi-tilt {
+  animation: nubiTilt 3.2s ease-in-out infinite;
+}
+
+@keyframes nubiTilt {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  40%,
+  60% {
+    transform: rotate(4deg);
+  }
+}
+
+/* --- listening: quick attentive blink -------------------------------------- */
+
+.nubi-listen {
+  animation: nubiListen 1.1s ease-in-out infinite;
+}
+
+@keyframes nubiListen {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-1px);
+  }
+}
+
+/* --- reduced motion: keep a soft opacity cue, drop all movement ------------ */
+
+@media (prefers-reduced-motion: reduce) {
+  .nubi-float,
+  .nubi-breathe,
+  .nubi-shadow,
+  .nubi-hop,
+  .nubi-rest,
+  .nubi-tilt,
+  .nubi-listen,
+  .nubi-think-bob,
+  .nubi-worry,
+  .nubi-focus,
+  .nubi-eye-look,
+  .nubi-arm-l,
+  .nubi-arm-r,
+  .nubi-rain,
+  .nubi-zzz,
+  .nubi-burst {
+    animation: none !important;
+  }
+
+  .nubi-blink,
+  .nubi-antenna-orb,
+  .nubi-think-dot,
+  .nubi-spark {
+    animation: nubiSoftPulse 2s linear infinite !important;
+  }
+
+  .nubi-zzz,
+  .nubi-burst,
+  .nubi-rain {
+    opacity: 0.75 !important;
+    transform: none !important;
+  }
+}
+
+@keyframes nubiSoftPulse {
+  50% {
+    opacity: 0.4;
+    transform: none;
+  }
+}
