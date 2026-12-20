@@ -3,25 +3,33 @@ node_modules/
 dist/
 dist-ssr/
 target/
-src-tauri/target/
 
 # Tauri & OS generated
-.DS_Store
-Thumbs.db
+# src-tauri/gen/schemas is rewritten by tauri-build on every build
+src-tauri/gen/schemas/
 *.pdb
 *.wixobj
 *.wixpdb
+*.rs.bk
+.DS_Store
+Thumbs.db
 
 # Local environment & runtime data
+# Provider keys live in the app's encrypted vault, never in the repository
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 *.sqlite
+*.sqlite3
 *.sqlite-shm
 *.sqlite-wal
 *.db
 .nubi-data/
 nubi-workspaces/
+
+# Signing keys (an updater private key never belongs in the repository)
+*.key
+.tauri/
 
 # Testing & coverage
 coverage/
@@ -42,4 +50,3 @@ lerna-debug.log*
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
-src-tauri/gen/schemas/

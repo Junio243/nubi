@@ -75,7 +75,8 @@ async fn test_end_to_end_multi_agent_collaboration_and_parallel_execution() {
             "binaryCommand": "",
             "defaultModel": "nubi-test-llm-v1",
             "enabled": true,
-            "apiSecret": "sk-live-integration-secret"
+            // A made-up value: the test only checks that the key reaches the mock server.
+            "apiSecret": "test-key-not-a-secret"
         }),
     )
     .await

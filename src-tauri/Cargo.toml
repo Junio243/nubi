@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Nubi — Your little team of AI agents"
 authors = ["Nubi Contributors"]
 license = "Apache-2.0"
-repository = "https://github.com/nubi-ai/nubi"
+repository = "https://github.com/Junio243/nubi"
 edition = "2021"
 default-run = "nubi"
 
