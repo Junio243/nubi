@@ -159,6 +159,8 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 }),
                 Err(err) => json!({
                     "ok": false,
+                    // A test the user stopped is not a provider failure; the UI says so differently.
+                    "stopped": matches!(&err, NubiError::Cancelled),
                     "model": model.unwrap_or_else(|| provider.default_model.clone()),
                     "error": err.to_string(),
                     "latencyMs": latency_ms(),

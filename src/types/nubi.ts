@@ -58,6 +58,8 @@ export interface ProviderTurnTest {
   model: string;
   reply?: string;
   error?: string;
+  /** The user pressed Stop: not a failure of the provider. */
+  stopped?: boolean;
   transport?: string;
   latencyMs: number;
   firstTokenMs?: number;

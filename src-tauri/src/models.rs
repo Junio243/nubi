@@ -19,6 +19,9 @@ pub enum NubiError {
     PermissionDenied(String),
     #[error("Provider error: {0}")]
     Provider(String),
+    /// The user stopped the turn before any text arrived. Not a failure of the provider.
+    #[error("The reply was stopped before it finished.")]
+    Cancelled,
     #[error("Validation error: {0}")]
     Validation(String),
     #[error("Not found: {0}")]

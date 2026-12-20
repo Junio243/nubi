@@ -185,7 +185,7 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
     }
     const { result } = state;
     // A test the user stopped is not a failure of the provider: say so, and calmly.
-    const stopped = !result.ok && /\bstopped\b/i.test(result.error ?? "");
+    const stopped = !result.ok && result.stopped === true;
     const reason = (result.error ?? "").replace(/^Provider error:\s*/, "");
     const seconds = `${(result.latencyMs / 1000).toFixed(1)}s`;
     return (

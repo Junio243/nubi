@@ -94,7 +94,7 @@ impl CancelToken {
 }
 
 fn cancelled_error() -> NubiError {
-    NubiError::Provider("The reply was stopped before it finished.".into())
+    NubiError::Cancelled
 }
 
 fn check(cancel: &CancelToken) -> NubiResult<()> {
