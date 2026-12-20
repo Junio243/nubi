@@ -6,7 +6,7 @@
 <p align="center"><strong>Your little team of AI agents.</strong></p>
 
 <p align="center">
-  Open-source, lightweight cross-platform desktop workspace for managing, collaborating with, and autonomously running a team of AI agents — built with <strong>Tauri 2</strong>, <strong>Rust</strong>, <strong>React + TypeScript</strong>, and <strong>SQLite</strong>.
+  Lightweight cross-platform desktop workspace for chatting with, delegating to and running alongside a small team of AI agents — built with <strong>Tauri 2</strong>, <strong>Rust</strong>, <strong>React + TypeScript</strong>, and <strong>SQLite</strong>.
 </p>
 
 <p align="center">
@@ -20,89 +20,135 @@
 
 ## Why Nubi?
 
-- **Minimalist, Welcoming & Expressive:** Original animated robotic cloud mascot and distinct cloud-bot identities for every agent, crafted with a calming pastel lavender, soft sky blue, and cloud white palette in both **Light** and **Dark** themes (`pt-BR` and `en`).
-- **Featherweight Native Performance:** Built on **Tauri 2 + Rust + SQLite (WAL + FTS5)** instead of Electron. Consumes minimal RAM/CPU at idle and **requires zero dedicated GPU**.
-- **Bring Your Own Subscriptions, Accounts & Local Models:** Connects natively via official CLIs, **ACP (Agent Client Protocol)**, and official REST APIs—never locking you into a middleman subscription.
-- **Security & Isolation by Default:** Credentials are encrypted via the native OS Keychain + **AES-256-GCM** vault; every agent operates inside its own canonical isolated workspace folder with granular autonomy tiers (`supervised`, `balanced`, `autonomous`) and an immutable audit log.
+- **Welcoming and expressive:** an animated robotic cloud mascot that reacts to what the team is doing, and a customizable avatar for every agent (shape, accessory, eyes, color), in a calming pastel palette with **Light** and **Dark** themes. The interface speaks `pt-BR` and `en`.
+- **Featherweight native performance:** built on **Tauri 2 + Rust + SQLite (WAL + FTS5)** instead of Electron. Low RAM/CPU at idle and **no dedicated GPU required**.
+- **Bring your own subscriptions, accounts and local models:** connects through official CLIs, **ACP (Agent Client Protocol)** and official REST APIs — never through a middleman subscription.
+- **Security and isolation by default:** credentials are encrypted with the OS keychain and an **AES-256-GCM** vault; every agent works inside its own isolated workspace folder with autonomy tiers (`supervised`, `balanced`, `autonomous`) and an audit log.
 
 ---
 
 ## Supported AI Integrations (12 Official Adapters)
 
-| Provider | Official Interface | Supported Auth |
+| Provider | Official interface | Supported auth |
 | :--- | :--- | :--- |
-| **OpenAI Codex** | `@openai/codex` CLI (`codex exec`) & OpenAI API | ChatGPT Subscription (CLI) or `OPENAI_API_KEY` |
-| **Claude Code** | `claude` CLI (`claude -p`) / ACP & Anthropic Messages API | Claude Subscription (CLI) or `ANTHROPIC_API_KEY` |
-| **Google Gemini** | `@google/gemini-cli` (`gemini --acp` / `-p`) & Gemini REST v1beta | Google Account (CLI) or `GEMINI_API_KEY` |
-| **xAI Grok** | Official xAI REST API (`https://api.x.ai/v1`) | `XAI_API_KEY` |
-| **Hermes Agent** | Nous Research `hermes` CLI & OpenAI-compatible gateway | Local Hermes profile or API key |
-| **OpenCode** | `opencode` CLI (`opencode run`) & OpenCode HTTP daemon | OpenCode CLI account or API key |
-| **ZCode** | Z.ai `zcode` CLI & GLM BigModel REST API | ZCode CLI login or Z.ai API key |
-| **GitHub Copilot** | `gh copilot` / `github-copilot-cli` & GitHub Models API | GitHub Account (`gh auth`) or GitHub PAT |
-| **Cursor** | Official Cursor Agent CLI (`cursor-agent` / `agent -p`) | Cursor Account or `CURSOR_API_KEY` |
-| **Ollama** | Local Ollama HTTP API (`http://127.0.0.1:11434/api/chat`) | Local Zero-Auth |
-| **LM Studio** | Local LM Studio Server (`http://127.0.0.1:1234/v1`) | Local Zero-Auth |
-| **OpenAI-Compatible** | Standard `/v1/chat/completions` (OpenRouter, DeepSeek, Groq, vLLM) | Custom Base URL + Bearer Key |
+| **OpenAI Codex** | `@openai/codex` CLI (`codex exec`) and OpenAI API | ChatGPT subscription (CLI) or `OPENAI_API_KEY` |
+| **Claude Code** | `claude` CLI (`claude -p`) and Anthropic Messages API | Claude subscription (CLI) or `ANTHROPIC_API_KEY` |
+| **Google Gemini** | `@google/gemini-cli` (`gemini -p`) and Gemini REST v1beta | Google account (CLI) or `GEMINI_API_KEY` |
+| **xAI Grok** | xAI REST API (`https://api.x.ai/v1`) | `XAI_API_KEY` |
+| **Hermes Agent** | Nous Research `hermes` CLI and OpenAI-compatible gateway | Local Hermes profile or API key |
+| **OpenCode** | `opencode` CLI (`opencode run`) and OpenCode HTTP daemon | OpenCode CLI account or API key |
+| **ZCode** | Z.ai `zcode` CLI and GLM REST API | ZCode CLI login or Z.ai API key |
+| **GitHub Copilot** | `gh copilot` / `github-copilot-cli` and GitHub Models API | GitHub account (`gh auth`) or GitHub token |
+| **Cursor** | Cursor Agent CLI (`cursor-agent`) | Cursor account or `CURSOR_API_KEY` |
+| **Ollama** | Local Ollama HTTP API (`http://127.0.0.1:11434/api/chat`) | None |
+| **LM Studio** | Local LM Studio server (`http://127.0.0.1:1234/v1`) | None |
+| **OpenAI-Compatible** | Standard `/v1/chat/completions` (NVIDIA NIM, OpenRouter, DeepSeek, Groq, vLLM, …) | Custom base URL and API key |
+
+Every HTTP adapter streams the answer as it is written. A turn ends when the model finishes, when the user presses **Stop**, or when the provider stays silent for longer than the wait limit configured for that provider — see [When an agent does not answer](#when-an-agent-does-not-answer).
 
 ---
 
 ## Key Capabilities
 
-- **Personalized Agent Team:** Create agents with custom names, roles, personalities, cloud-bot avatars, providers, autonomy policies, and allowed toolsets.
-- **1:1 & Group Team Rooms + Parallel Execution:** Mention `@AgentName` to route work, `@team` to collaborate concurrently, or fan out multi-agent batches on Nubi's async Tokio `JoinSet` runner.
-- **Persistent Contextual Memory (SQLite FTS5):** Full-text BM25 retrieval automatically injects relevant team facts, preferences, and architectural decisions into agent turns.
-- **ACP, MCP & WebSocket Protocols:** Connect stdio or HTTP **Model Context Protocol (MCP)** servers to discover and invoke external tools, speak **Agent Client Protocol (ACP)** over JSON-RPC 2.0, and access Nubi remotely over authenticated WebSockets.
-- **Integrated Desktop Workspace:**
-  - **Isolated File Manager** with path-traversal protection.
-  - **Integrated Terminal** scoped to each agent's workspace.
-  - **Integrated Browser** powered by Tauri 2 native child Webview + clean text context extractor for agents.
-  - **Authorized Computer Control** (screen capture, clipboard, host telemetry) strictly gated by user policy and audited.
-  - **Official GitHub Integration** (browse & create Issues/PRs).
-  - **Skills Catalog, Extensible Plugin Hooks & Proactive Cron Scheduler**.
-  - **Token Usage Telemetry, Permission Approval Queue & Security Audit Ledger**.
+- **Personalized agent team:** agents with their own name, role, personality, avatar, provider, model, autonomy tier and allowed tools.
+- **Live conversations, 1:1 and with the whole team:** replies stream into the chat as they are written; `@AgentName` routes work to one agent, `@team` asks everyone in the room at once, and any reply can be stopped halfway and kept as-is.
+- **Parallel tasks:** fan out independent subtasks to several agents and follow each one live in the task ledger.
+- **"Test conversation":** a real one-line chat with a provider and model, from the **AI Providers** screen — the only check that proves a model actually answers.
+- **Persistent contextual memory (SQLite FTS5):** relevant team facts, preferences and decisions are retrieved by full-text search and injected into agent turns.
+- **ACP, MCP and WebSocket protocols:** connect stdio or HTTP **Model Context Protocol (MCP)** servers to discover and invoke external tools, talk to agents over **Agent Client Protocol (ACP)**, and reach Nubi remotely through an authenticated HTTP and WebSocket gateway.
+- **Integrated desktop workspace:**
+  - **Isolated file manager** per agent workspace, with path-traversal protection.
+  - **Workspace terminal** that runs a command inside the selected agent's workspace.
+  - **Integrated browser** (a native Tauri child webview) and a URL text extractor for agents.
+  - **Authorized computer control** (screen capture, clipboard, system snapshot), which can be switched off entirely.
+  - **GitHub integration** (list open issues and pull requests, create issues).
+  - **Skills catalog, plugin hooks and interval-based schedules.**
+  - **Token usage, permission queue and audit log.**
 
 ---
 
 ## Quick Start
 
 ### 1. Prerequisites
-- **Rust** (stable via [rustup.rs](https://rustup.rs))
-- **Node.js** 20+ and `npm`
-- Tauri 2 OS dependencies ([Tauri Prerequisites Guide](https://v2.tauri.app/start/prerequisites/))
 
-### 2. Run in Development Mode
+- **Rust** (stable, via [rustup.rs](https://rustup.rs))
+- **Node.js** 20+ and `npm`
+- Tauri 2 OS dependencies ([Tauri prerequisites](https://v2.tauri.app/start/prerequisites/))
+
+### 2. Run in development mode
 
 ```bash
 npm install
 npm run tauri dev
 ```
 
-### 3. Build Production Desktop Installers
+### 3. Connect an AI provider
+
+Open **AI Providers**, pick an adapter, choose **Configure Account / Key** and save a key (or leave a local runtime such as Ollama running). Then:
+
+1. **Verify Connection** checks that the endpoint or CLI answers and lists the models it offers.
+2. **Test conversation** sends a real one-line chat to the configured model and shows the reply, or the reason it failed.
+
+The same screen holds the **max wait for a reply** of each provider (15 s to 1 h, 120 s by default).
+
+### 4. Build production desktop installers
 
 ```bash
 npm run tauri build
 ```
+
 Produces native installers under `src-tauri/target/release/bundle/` (`.msi` / `.exe` on Windows, `.dmg` / `.app` on macOS, `.deb` / `.rpm` / `.AppImage` on Linux).
 
-### 4. Run Headless / Remote Daemon Mode
+### 5. Run headless / remote daemon mode
 
 ```bash
 cargo run --manifest-path src-tauri/Cargo.toml --bin nubi-daemon
 ```
+
+The daemon runs the same Rust core as the desktop app and serves the authenticated gateway (`/api/rpc` and `/ws`). A browser can connect to it through `/?gateway=<url>&token=<token>`.
+
+| Variable | Meaning | Default |
+| :--- | :--- | :--- |
+| `NUBI_DATA_DIR` | Folder for the database, vault and workspaces | `<temp dir>/nubi-daemon-data` |
+| `NUBI_PORT` | Gateway port | `1425` |
+| `NUBI_REMOTE_TOKEN` | Gateway bearer token | generated on first start |
+| `NUBI_DEBUG_STREAM` | `1` traces every provider attempt and raw frame to stderr | off |
+| `NUBI_DISABLE_OS_KEYCHAIN` | `1` skips the OS keychain and uses the encrypted file vault only (for CI) | off |
+
+The gateway binds to `127.0.0.1` unless changed from the **Remote Access** screen, and the daemon prints its active token as `NUBI_ACTIVE_TOKEN=…` when it starts, so keep that output private.
+
+---
+
+## When an agent does not answer
+
+A failed reply always ends with a short explanation and two actions: **open the providers screen** and **try again**. These are the usual reasons:
+
+| What it says | What it means | What to do |
+| :--- | :--- | :--- |
+| *accepted the request but sent nothing back for Ns* | The provider took the request but the model produced nothing before the wait limit. | Try another model from the same provider, or raise the provider's wait limit if you know it is slow to start. |
+| *No reply arrived … for Ns* | The answer started but the stream went silent. | Try again, pick a faster model, or raise the wait limit. |
+| *The provider answered HTTP 401 / 403* | The key is missing or not allowed to use the model. | Check the key saved for the provider. |
+| *The provider answered HTTP 404* | The address or the model name is wrong. | Check the base URL and the model. |
+| *Nothing is listening at …* | A local runtime (Ollama, LM Studio) is not running. | Start it, then verify the connection. |
+| *Install … and log in, or add an API key* | The CLI of a CLI-based adapter was not found. | Install the CLI and log in, or switch the adapter to an API key. |
+
+A hosted model can be queued, overloaded or unavailable even when the key and the address are right. **Test conversation** with another model on the same provider tells the two cases apart in seconds.
+
+To see exactly what a provider sends back, start the daemon with `NUBI_DEBUG_STREAM=1`. The trace contains the provider's status lines and frames, never the request or its credentials.
 
 ---
 
 ## Verification & Testing
 
 ```bash
-# TypeScript static analysis & Vitest UI tests
+# TypeScript check & Vitest unit tests
 npm run lint
 npm test
 
-# Rust unit & full-stack multi-agent integration tests
+# Rust unit tests (provider protocols against local mock servers) & integration tests
 cd src-tauri && cargo test
 
-# End-to-End Playwright browser tests against live Rust daemon
+# End-to-end Playwright tests against a live daemon (see CONTRIBUTING.md for the setup)
 npm run test:e2e
 ```
 
@@ -119,4 +165,4 @@ npm run test:e2e
 
 ## License
 
- Original source code and visual assets of **Nubi** are licensed under the [Apache License, Version 2.0](LICENSE).
+Original source code and visual assets of **Nubi** are licensed under the [Apache License, Version 2.0](LICENSE).

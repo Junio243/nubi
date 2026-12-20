@@ -1,32 +1,46 @@
 # Nubi Product & Engineering Roadmap
 
-**Vision:** *Your little team of AI agents* — the lightest, warmest, and most trustworthy open-source desktop workspace for human + multi-agent collaboration.
+**Vision:** *Your little team of AI agents* — the lightest, warmest and most trustworthy desktop workspace for working alongside a team of AI agents.
 
 ---
 
-## v0.1 — Foundation Release (Completed ✅)
+## v0.1 — Foundation (Completed)
 
-- [x] **Original Brand & Design System:** Nubi expressive robotic cloud mascot, pastel lavender/sky/white aesthetic, fluid micro-animations, personalized agent avatars, Light & Dark themes, and bilingual `pt-BR` / `en` UI.
-- [x] **Ultralight Tauri 2 + Rust Core:** Zero dedicated GPU requirement, bundled SQLite WAL database, low idle memory footprint.
-- [x] **12 Official AI Provider Integrations:** OpenAI Codex, Claude Code, Google Gemini, xAI Grok, Hermes Agent, OpenCode, ZCode, GitHub Copilot, Cursor Agent, Ollama, LM Studio, and OpenAI-Compatible endpoints with live interface health probing.
-- [x] **Protocols:** Agent Client Protocol (ACP) JSON-RPC 2.0 `stdio` client, Model Context Protocol (MCP) `stdio` + `http` tool discovery & invocation, and authenticated WebSocket real-time gateway.
-- [x] **Multi-Agent Collaboration:** Custom agent creation, configurable personalities, 1:1 and group rooms, `@Agent` and `@team` parallel mentions, smart autonomous delegation (`nubi-action`), and `JoinSet` parallel task execution.
-- [x] **Persistent Contextual Memory:** SQLite FTS5 full-text BM25 memory store automatically injected into agent prompts.
-- [x] **Integrated Workspace Tools:** Isolated per-agent filesystem manager, workspace-scoped integrated terminal, native Tauri multi-webview integrated browser + context extractor, authorized & audited computer control, GitHub Issues/PRs integration, cron/proactive task scheduler, Skills catalog, Plugin hook runtime, token telemetry, permissions queue, and audit logs.
-- [x] **Quality & Distribution:** Rust unit & integration tests, Vitest component tests, Playwright E2E suite, and GitHub Actions cross-platform installer workflows (`.msi`, `.exe`, `.dmg`, `.deb`, `.rpm`, `.AppImage`).
-
----
-
-## v0.2 — Enhanced Sandboxing & Interactive Streaming
-
-- [ ] **Token-by-Token SSE & ACP Diff Streaming:** Render live streaming diffs and inline ACP permission approval cards directly inside chat bubbles.
-- [ ] **Containerized OS Sandboxes:** Optional rootless Docker / Podman / WSL2 / Apple Virtualization container isolation per agent workspace in addition to canonical directory confinement.
-- [ ] **Full Interactive PTY Multiplexer (`xterm.js` + `portable-pty`):** Persistent interactive TUI terminal tabs alongside oneshot workspace shell commands.
+- [x] **Original brand and design system:** the Nubi robotic cloud mascot, a pastel lavender, sky and white palette, Light and Dark themes, and a bilingual `pt-BR` / `en` interface.
+- [x] **Ultralight Tauri 2 + Rust core:** no dedicated GPU requirement, bundled SQLite in WAL mode, low idle memory footprint.
+- [x] **12 official AI provider integrations:** OpenAI Codex, Claude Code, Google Gemini, xAI Grok, Hermes Agent, OpenCode, ZCode, GitHub Copilot, Cursor Agent, Ollama, LM Studio and OpenAI-Compatible endpoints, with real connection checks.
+- [x] **Protocols:** an Agent Client Protocol (ACP) JSON-RPC 2.0 `stdio` client, a Model Context Protocol (MCP) client for `stdio` and `http` servers, and an authenticated HTTP and WebSocket gateway.
+- [x] **Multi-agent collaboration:** custom agents, 1:1 and team rooms, `@Agent` and `@team` mentions, `nubi-action` directives and parallel task execution.
+- [x] **Persistent contextual memory:** an SQLite FTS5 memory store injected into agent prompts.
+- [x] **Integrated workspace tools:** isolated per-agent file manager, workspace terminal, integrated browser and URL reader, authorized computer control, GitHub issues, interval-based schedules, skills, plugin hooks, token usage, permission queue and audit log.
+- [x] **Quality and distribution:** Rust unit and integration tests, Vitest tests, a Playwright end-to-end suite, and GitHub Actions workflows for CI and draft installers.
 
 ---
 
-## v0.3 — Team Workflows & Mobile Companion
+## v0.1.1 — Reliable Provider Conversations (Completed)
 
-- [ ] **Visual DAG Workflow Builder:** Drag-and-drop multi-stage pipelines with conditional branching and human-in-the-loop checkpoints.
-- [ ] **End-to-End Encrypted Relay Tunnel:** Zero-config QR-code pairing for iOS/Android mobile web clients over WireGuard/WebRTC without opening router ports.
-- [ ] **Signed Plugin Marketplace:** Cryptographically signed community skills and WASM-sandboxed plugins.
+- [x] **Streaming for every HTTP provider:** answers arrive as they are written, for the OpenAI-compatible, Anthropic, Gemini and Ollama protocols.
+- [x] **Bounded waits:** a wait limit per provider (120 s by default, 15 s to 1 h) that also covers the wait for the first response, a total limit per turn, and retries only for quick failures.
+- [x] **Stoppable turns:** Stop reaches room replies, parallel tasks and provider tests; the text written so far is kept.
+- [x] **Failures that explain themselves:** every failed reply says what happened and offers to open the providers screen or try again; agents are no longer left in "thinking".
+- [x] **"Test conversation":** a real one-line chat with a provider and model from the AI Providers screen.
+- [x] **Customizable avatars:** species, accessory, eyes and color for every agent, with an animation preview.
+- [x] **Live chat and task ledger:** typing and writing states, streamed text, and tasks that update as agents work.
+
+---
+
+## v0.2 — Sandboxing, Interactive Tools and Hardening
+
+- [ ] **Security hardening:** enable a Content Security Policy, compare gateway tokens in constant time, record permission decisions in the audit log, and tighten the gateway's CORS policy.
+- [ ] **ACP permission requests in chat:** show `session/request_permission` from agents as approval cards, together with streamed diffs.
+- [ ] **Containerized OS sandboxes:** optional rootless Docker / Podman / WSL2 / Apple Virtualization isolation per agent workspace, in addition to directory confinement.
+- [ ] **Full interactive terminal:** persistent terminal tabs (for example `xterm.js` with a PTY) alongside single workspace commands.
+- [ ] **GitHub pull requests:** create pull requests from Nubi, in addition to listing issues and creating issues.
+
+---
+
+## v0.3 — Team Workflows and Mobile Companion
+
+- [ ] **Visual DAG workflow builder:** drag-and-drop multi-stage pipelines with conditional branching and human-in-the-loop checkpoints.
+- [ ] **End-to-end encrypted relay tunnel:** zero-config QR-code pairing for iOS/Android mobile web clients over WireGuard/WebRTC without opening router ports.
+- [ ] **Signed plugin marketplace:** cryptographically signed community skills and WASM-sandboxed plugins.

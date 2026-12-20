@@ -1,130 +1,214 @@
-# Nubi — Architecture & Engineering Specification
+# Nubi — Architecture & Engineering Notes
 
-**Slogan:** *Your little team of AI agents.*  
-**License:** Apache-2.0  
-**Stack:** Tauri 2 · Rust (Tokio, Axum, Rusqlite, Keyring/AES-GCM, Portable-PTY) · React 19 · TypeScript · SQLite (WAL + FTS5) · ACP · MCP · WebSocket
+**Slogan:** *Your little team of AI agents.*
+**License:** Apache-2.0
+**Stack:** Tauri 2 · Rust (Tokio, Axum, Rusqlite, Keyring / AES-GCM) · React 19 · TypeScript · SQLite (WAL + FTS5) · ACP · MCP · WebSocket
 
----
-
-## 1. Design Philosophy & Resource Efficiency
-
-Nubi is engineered as a **local-first, zero-bloat desktop platform** for orchestrating an autonomous team of AI agents across Windows, Linux, and macOS:
-
-1. **Low Memory & CPU Footprint (No Dedicated GPU Required):**
-   - Native system WebView via **Tauri 2** (WebView2 on Windows, WebKitGTK on Linux, WKWebView on macOS) instead of bundling Chromium/Electron, saving ~250–400 MB RAM at idle.
-   - Core orchestration, database persistence, process isolation, PTY terminal multiplexers, ACP/MCP stdio transports, scheduler ticks, and remote WebSocket gateway run directly in asynchronous **Rust (`tokio`)** with zero GC pauses.
-   - Pure SVG + CSS GPU-friendly composited animations (`transform`/`opacity`) for the Nubi robotic cloud mascot and agent avatars—zero heavy 3D/WebGL dependencies.
-
-2. **No Simulated Features / No Decorative Dead Buttons:**
-   - Every capability in the UI connects to a real Rust command or WebSocket stream.
-   - When an external CLI binary (e.g., `claude`, `codex`, `gemini`) is not installed or an API key is missing, Nubi performs real binary/endpoint health probing (`probe_provider`) and presents actionable setup/auth diagnostics rather than returning fake canned AI responses.
+This document describes the code as it is. When the two disagree, the code wins and this file should be corrected.
 
 ---
 
-## 2. High-Level System Architecture
+## 1. Design Philosophy
+
+Nubi is a **local-first, lightweight desktop app** for working alongside a small team of AI agents on Windows, Linux and macOS.
+
+1. **Low memory and CPU footprint, no dedicated GPU:**
+   - The UI renders in the system WebView through **Tauri 2** (WebView2 on Windows, WebKitGTK on Linux, WKWebView on macOS) instead of a bundled Chromium.
+   - The core — orchestration, SQLite persistence, provider streaming, subprocess handling, the scheduler loop and the remote gateway — runs in asynchronous **Rust (`tokio`)**.
+   - The mascot and the avatars are inline SVG moved by CSS `transform`/`opacity` animations, with a `prefers-reduced-motion` fallback.
+
+2. **No simulated features, no decorative buttons:**
+   - Every control in the UI calls a real Rust command or reacts to a real backend event.
+   - When a CLI is missing or a key is absent, Nubi says so: `probe_provider` checks the real binary or endpoint and **Test conversation** runs a real one-line chat with the model.
+
+3. **Waits are bounded and explainable:**
+   - A provider call never hangs without a reason. It ends with the answer, with a Stop, or with a message that says what happened and what to do next.
+
+---
+
+## 2. High-Level Architecture
 
 ```mermaid
 flowchart TD
-    UI["React + TypeScript Desktop UI (Light/Dark Pastel Lavender & Sky)"]
-    Remote["Authenticated Remote Client (Browser / Mobile via Token)"]
+    UI["React + TypeScript desktop UI (light/dark pastel theme)"]
+    Remote["Remote client (browser) with the gateway token"]
 
-    subgraph Core["Nubi Core Engine (Rust / Tauri 2)"]
-        IPC["Tauri Commands & Event Bus + Axum WebSocket Gateway"]
-        Orch["Multi-Agent Orchestrator (1:1, Group Rooms, Parallel DAG Delegation)"]
-        Perm["Permission & Computer Control Guard (Scoped Policies + Approval Queue)"]
-        Adapters["Unified Provider Registry (12 Official Adapters: HTTP + ACP + CLI)"]
-        ACP["ACP JSON-RPC 2.0 Client (stdio initialize / session / prompt)"]
-        MCP["MCP Client Host (stdio & HTTP JSON-RPC tools/list & tools/call)"]
-        Term["Integrated PTY & Isolated Workspace Sandbox Manager"]
-        Browser["Integrated Browser Controller (Tauri Multi-Webview + Inspector)"]
-        Sched["Cron & Proactive Task Scheduler + Native Notifications"]
-        Plugins["Skills & Plugin Runtime (Manifest Loader + Hook Execution)"]
-        Vault["Credential Vault (OS Keychain + AES-256-GCM Fallback)"]
-        DB[("SQLite WAL + FTS5 Memory, Tokens & Audit Ledger")]
+    subgraph Core["Nubi core (Rust) — src-tauri/src"]
+        RPC["Command layer: Tauri commands + Axum HTTP/WebSocket gateway (gateway.rs, lib.rs)"]
+        Orch["Orchestrator (orchestrator.rs, orchestrator/turns.rs)"]
+        Prov["Providers (providers/): streaming HTTP adapters + CLI adapters"]
+        Proto["Protocols (protocols.rs): ACP and MCP clients"]
+        Tools["System tools (system_tools.rs): terminal, URL reader, computer control, GitHub, plugin hooks"]
+        WS["Workspace manager (workspace.rs)"]
+        Vault["Credential vault (security.rs)"]
+        DB[("Storage (storage.rs): SQLite WAL + FTS5")]
     end
 
-    UI <-->|"Tauri IPC & Events"| IPC
-    Remote <-->|"Bearer Auth + WebSocket"| IPC
-    IPC --> Orch
-    Orch --> Perm
-    Orch --> Adapters
-    Orch --> MCP
-    Adapters --> ACP
-    Orch --> Term
-    Orch --> Browser
-    Sched --> Orch
-    Plugins --> Orch
-    Adapters --> Vault
+    UI <-->|"Tauri IPC · events"| RPC
+    Remote <-->|"Bearer token · HTTP + WebSocket"| RPC
+    RPC --> Orch
+    RPC --> Tools
+    RPC --> Proto
+    Orch --> Prov
+    Orch --> Tools
+    Orch --> WS
+    Prov --> Vault
     Orch --> DB
-    Perm --> DB
+    Tools --> DB
+    RPC --> DB
 ```
 
----
-
-## 3. Core Subsystems
-
-### 3.1 Storage & Persistent Contextual Memory (`storage/`)
-- **SQLite with WAL mode & Foreign Keys** (`rusqlite` with `bundled` SQLite for deterministic cross-platform builds across Windows/Linux/macOS).
-- **Schema Tables:**
-  - `agents`: ID, name, role, personality prompt, avatar preset/expression, accent color, default provider, default model, isolated workspace path, autonomy level (`supervised`, `balanced`, `autonomous`), allowed tools, created/updated timestamps.
-  - `provider_configs`: Provider ID, auth mode (`api_key`, `cli_account`, `oauth_token`, `local_no_auth`), base URL, binary path, default model, enabled status, last health check JSON.
-  - `rooms`: Individual (`direct`) and group (`team`) conversation rooms, title, pinned goal, participating agent IDs.
-  - `messages`: Room ID, sender kind (`user`, `agent`, `system`, `tool`), sender agent ID, content, structured metadata (delegations, tool calls, diffs), reply-to ID, token usage, latency.
-  - `memories` + `memories_fts` (SQLite **FTS5** virtual table): Agent-scoped and shared team memories (`fact`, `preference`, `decision`, `episodic`), importance weight, tags, full-text BM25 retrieval injected automatically into agent context.
-  - `tasks`: Delegated & parallel tasks, parent task ID, assigned agent ID, room ID, status (`queued`, `running`, `awaiting_approval`, `completed`, `failed`), input payload, result artifact.
-  - `mcp_servers`: Name, transport (`stdio` or `http`), command/URL, args, env vars, enabled state, cached discovered tools.
-  - `skills` & `plugins`: Installed skills (prompt/tool bundles) and plugins (JSON manifest + script/webhook extensions), permissions, enabled status.
-  - `schedules`: Cron/interval expression, target agent/room, proactive prompt, enabled flag, last run, next run.
-  - `token_usage`: Granular ledger per provider, model, agent, room, prompt tokens, completion tokens, estimated cost USD, timestamp.
-  - `permission_requests` & `audit_logs`: Immutable trail of file writes, terminal executions, computer control actions, GitHub operations, and remote logins.
-
-### 3.2 Credential Security (`security/`)
-- Secrets (API keys, GitHub PATs, remote gateway tokens) are **never stored in plaintext in SQLite or localStorage**.
-- Primary backend: Native OS Credential Manager via `keyring` (Windows Credential Manager, macOS Keychain, Linux Secret Service / keyutils).
-- Hardened fallback for headless CI/Linux environments: Local encrypted vault using **AES-256-GCM** (`aes-gcm`) with machine-derived + installation salt key stored with `0600` permissions.
-
-### 3.3 Workspace Isolation (`workspace/`)
-- Every agent receives a dedicated, sandboxed workspace directory under `<app_data>/workspaces/<agent-slug>/` (or an explicitly authorized project folder).
-- Path canonicalization prevents path traversal (`..` escapes) outside an agent's permitted root unless the user approves an elevated `PermissionRequest`.
-
-### 3.4 Provider Adapters (`providers/`)
-Nubi verifies official interfaces and implements 12 first-class adapters supporting user accounts, CLI subscriptions, or API keys:
-
-| Provider | Official Interface Used | Auth Modes Supported |
-|---|---|---|
-| **OpenAI Codex** | Official `@openai/codex` CLI (`codex exec --json` / ACP bridge) + OpenAI Responses/Chat API | ChatGPT Subscription via Codex CLI login, or `OPENAI_API_KEY` |
-| **Claude Code** | Official `claude` CLI (`claude -p --output-format json` / `claude-agent-acp`) + Anthropic Messages API (`/v1/messages`) | Claude Pro/Max/Team CLI login, or `ANTHROPIC_API_KEY` |
-| **Gemini** | Official `@google/gemini-cli` (`gemini --acp` / `-p`) + Google Gemini REST API (`generativelanguage.googleapis.com/v1beta`) | Google Account CLI login, or `GEMINI_API_KEY` |
-| **Grok** | Official xAI REST API (`https://api.x.ai/v1/chat/completions`) | `XAI_API_KEY` |
-| **Hermes Agent** | Official Nous Research `hermes` CLI harness + configured OpenAI-compatible inference gateway | Local `~/.hermes` CLI profile or API key |
-| **OpenCode** | Official `opencode` CLI (`opencode run --format json`) & local OpenCode HTTP daemon API | OpenCode CLI account/providers or API key |
-| **ZCode** | Official Z.ai `zcode` CLI harness + BigModel/Z.ai GLM compatible endpoint (`https://open.bigmodel.cn/api/paas/v4` / `api.z.ai`) | ZCode CLI profile or Z.ai API key |
-| **GitHub Copilot** | Official GitHub Copilot CLI (`gh copilot` / `github-copilot-cli`) + GitHub Models / Copilot Chat compatible API with GitHub token | GitHub Account (`gh auth status`) or GitHub Token |
-| **Cursor** | Official Cursor Agent CLI (`agent -p --output-format json` / `cursor-agent`) | Cursor Subscription login or `CURSOR_API_KEY` |
-| **Ollama** | Official Ollama local HTTP API (`http://127.0.0.1:11434/api/chat` & `/api/tags`) | Local zero-auth or custom bearer token |
-| **LM Studio** | Official LM Studio local OpenAI-compatible API (`http://127.0.0.1:1234/v1/chat/completions` & `/v1/models`) | Local zero-auth or custom token |
-| **OpenAI-Compatible** | Standard `/v1/chat/completions` & `/v1/models` (OpenRouter, DeepSeek, Groq, vLLM, llama.cpp, Azure, Mistral) | Custom Base URL + Bearer API Key |
-
-### 3.5 ACP, MCP & WebSocket Protocols (`protocols/`)
-- **ACP (`protocols/acp.rs`):** Full JSON-RPC 2.0 over `stdio` client implementing `initialize`, `session/new`, `session/prompt`, streaming `session/update` notifications, and `session/request_permission` routed directly to Nubi's Permission Manager.
-- **MCP (`protocols/mcp.rs`):** JSON-RPC 2.0 client supporting `stdio` child servers and HTTP JSON-RPC endpoints (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`, `resources/list`). Discovered MCP tools are dynamically exposed to Nubi agents during tool-calling loops.
-- **WebSocket Gateway (`protocols/ws_gateway.rs`):** Embedded `axum` HTTP + WebSocket server (opt-in bind to `127.0.0.1` or `0.0.0.0` on configurable port) protected by cryptographic Bearer token (`HMAC`/`SHA-256` token verification), streaming real-time room events, agent status, terminal output, and remote task dispatch.
-
-### 3.6 Multi-Agent Collaboration & Parallel Delegation (`agents/`)
-- **Direct & Group Conversations:** Users can chat 1:1 with any agent or create multi-agent rooms where `@mentions` or an elected **Coordinator Agent** decomposes goals into subtasks.
-- **Smart Delegation & Parallel Execution:** Agents emit structured `<nubi_delegate>` / JSON tool calls (`delegate_task`, `broadcast_team`, `remember_fact`, `run_workspace_command`, `read_workspace_file`, `write_workspace_file`, `call_mcp_tool`, `github_action`, `computer_action`). Subtasks without data dependencies execute concurrently on `tokio::task::JoinSet` up to configurable concurrency limits.
-
-### 3.7 Integrated Tools: Browser, Terminal, Computer Control, Files, GitHub
-- **Integrated Browser:** Native Tauri 2 child `Webview` docking inside the browser workspace panel (so real websites render without `X-Frame-Options` iframe blocks), plus URL navigation, history, page text extraction/fetch inspector for agents, and open-in-external fallback.
-- **Integrated Terminal:** Real interactive shell sessions (`powershell.exe` / `cmd.exe` on Windows, `bash`/`zsh` on Linux/macOS) scoped to the active agent's isolated workspace, supporting streaming stdout/stderr, command execution, and process termination.
-- **Authorized Computer Control:** Strictly gated by user permission level (`deny`, `ask`, `allow`), providing screen capture (`screenshots` / native OS capture), clipboard read/write, active system metrics, and authorized input/open actions—every invocation recorded in `audit_logs`.
-- **GitHub Integration:** Native REST client via `reqwest` supporting repository status, issues list/create, pull requests list/create, and local `git` status/diff/commit operations inside workspaces.
+One command layer serves both front ends: the `nubi_rpc` Tauri command inside the desktop app, and `POST /api/rpc` plus `/ws` on the gateway. The React bridge (`src/api/bridge.ts`) picks the first inside Tauri and the second in a browser, so both run the same Rust code. Backend events reach the UI as `nubi-event` (Tauri event bus or WebSocket): `room.message`, `agent.turn`, `agent.delta`, `agent.status`, `task.updated`, `agents.changed`, `schedule.executed`.
 
 ---
 
-## 4. Technical Decisions & Known Constraints Log
+## 3. Repository Layout
 
-1. **Bundled SQLite (`rusqlite` with `bundled` feature):** Chosen over async `sqlx` to eliminate external `libsqlite3-dev` build friction across Windows MSVC, Ubuntu, and macOS while enabling FTS5 out-of-the-box. Accessed safely through a dedicated connection pool / mutex wrapper.
-2. **Dual-Mode Desktop + Headless/Remote Parity:** Because developers and automated E2E tests (Playwright) benefit from testing the exact Rust backend over HTTP/WebSocket as well as inside the Tauri desktop shell, the frontend API bridge transparently uses `@tauri-apps/api` when running inside Tauri WebView and falls back to the authenticated Rust Axum gateway when accessed via browser or remote mode. This guarantees 100% real Rust backend execution in both desktop and remote browser clients (zero mocks!).
-3. **CLI Harness Wrapping:** Some third-party CLIs (e.g., `claude`, `codex`, `cursor-agent`, `opencode`, `hermes`, `zcode`) evolve flags across versions; Nubi implements configurable command templates with automatic `--version` / `which` / `where.exe` binary discovery and live health verification so users can override flags if a vendor updates their CLI.
-4. **Modular Cargo Feature Flag (`desktop` default + core engine):** `src-tauri/Cargo.toml` isolates the core Rust engine (`NubiCore`, SQLite WAL/FTS5, AES-256-GCM/Keyring vault, 12 provider adapters, ACP/MCP JSON-RPC, Axum WebSocket gateway, and `nubi-daemon`) from the Tauri 2 WebView shell via the default `desktop` feature. This enables instant headless server builds (`cargo build --no-default-features --bin nubi-daemon`) and works cleanly even on Windows environments enforcing strict Smart App Control / WDAC policies against unsigned third-party HTML/CSS proc-macro DLLs.
+| Path | What lives there |
+| :--- | :--- |
+| `src/` | React app: `App.tsx` (shell, navigation, state, event subscription), `components/`, `hooks/`, `i18n/`, `styles/`, `types/`, `api/bridge.ts`, `test/` |
+| `src-tauri/src/lib.rs` | Tauri shell: `nubi_rpc`, the embedded browser commands, event forwarding, gateway start-up |
+| `src-tauri/src/main.rs`, `src-tauri/src/bin/daemon.rs` | Desktop entry point and the headless `nubi-daemon` binary |
+| `src-tauri/src/gateway.rs` | The RPC command table and the Axum HTTP/WebSocket gateway |
+| `src-tauri/src/orchestrator.rs` | `NubiCore`: agent prompts, room routing, scheduler, event bus |
+| `src-tauri/src/orchestrator/turns.rs` | Agent turns: streaming, cancellation, directives, parallel tasks |
+| `src-tauri/src/providers/` | Provider calls: `mod.rs` (entry point, limits, health probe), `stream.rs` (streaming driver), `wire.rs` (HTTP protocols), `cli.rs` (CLI adapters), `tests.rs` |
+| `src-tauri/src/protocols.rs` | ACP and MCP clients, Windows shim handling |
+| `src-tauri/src/storage.rs` | SQLite schema, migrations and queries |
+| `src-tauri/src/security.rs` | Credential vault |
+| `src-tauri/src/workspace.rs` | Per-agent workspace folders and path confinement |
+| `src-tauri/src/system_tools.rs` | Terminal, URL text extraction, computer control, GitHub, plugin hooks |
+| `src-tauri/src/models.rs` | Shared types and `NubiError` |
+| `e2e/`, `src/test/`, `src-tauri/tests/` | Playwright end-to-end test, Vitest unit tests, Rust integration test |
+| `.github/workflows/` | CI on every push to `main`; draft installers on `v*.*.*` tags |
+
+---
+
+## 4. The Rust Core
+
+### 4.1 Storage (`storage.rs`)
+
+SQLite in WAL mode with foreign keys, through `rusqlite` with the `bundled` feature. The schema is created on first start and extended by additive migrations (`add_column_if_missing`), so an existing database keeps working.
+
+| Table | Purpose |
+| :--- | :--- |
+| `agents` | Name, role, personality, avatar (variant, accessory, eyes), accent color, provider and model, workspace path, autonomy level, allowed tools, current status and mood |
+| `providers` | The 12 adapters: category, auth mode, base URL, CLI command, default model, enabled flag, last probe status, idle timeout in seconds |
+| `rooms`, `messages` | 1:1 and team rooms, and their messages with token counts and a JSON metadata column |
+| `memories`, `memories_fts` | Team memory with an FTS5 full-text index |
+| `tasks` | Delegated and parallel tasks with status, output and parallel group |
+| `mcp_servers`, `skills`, `plugins` | Connected MCP servers, the skills catalog and registered plugins |
+| `schedules` | Interval-based scheduled prompts |
+| `permission_requests` | Approvals waiting for the user |
+| `token_usage`, `audit_logs`, `notifications`, `app_settings` | Usage ledger, audit trail, notifications and key/value settings |
+
+On start-up, `reset_transient_agent_statuses` returns every agent that was left `thinking` or `working` by a previous run to `idle`.
+
+### 4.2 Credential Vault (`security.rs`)
+
+Secrets (provider keys, the GitHub token, the gateway token) are never written in plaintext to SQLite or `localStorage`. Each one is stored under a name such as `provider:<id>` in the operating system's credential manager through `keyring` (Windows Credential Manager, macOS Keychain, Linux Secret Service). When the OS keychain is unavailable — headless CI sets `NUBI_DISABLE_OS_KEYCHAIN=1` — the vault falls back to a file encrypted with **AES-256-GCM** using a per-installation salt.
+
+### 4.3 Workspace Isolation (`workspace.rs`)
+
+Every agent gets a folder under `<app_data>/workspaces/<agent-id>/`. `resolve_confined_path` canonicalizes every path used by the file manager and rejects anything that leaves the workspace root (`..` traversal, absolute paths, symlink escapes).
+
+### 4.4 Providers (`providers/`)
+
+`execute_provider_turn` is the single entry point for every model call:
+
+```rust
+execute_provider_turn(provider, model, turns, workspace_dir, vault, cancel, on_delta)
+    -> InferenceOutput { content, prompt_tokens, completion_tokens, transport_used,
+                         truncated, stopped, first_token_ms }
+```
+
+It reads the key from the vault, builds `TurnLimits` for the provider and picks the transport by adapter id: Ollama speaks its NDJSON API, LM Studio and OpenAI-compatible endpoints (including Grok) speak the OpenAI-compatible protocol, Gemini and Claude Code use their REST APIs or their CLIs, and the remaining CLI adapters use their binary when it is installed and fall back to the configured base URL.
+
+**HTTP protocols (`wire.rs`).** OpenAI-compatible `/chat/completions` with `stream: true` and `stream_options.include_usage`; Anthropic Messages (`message_start`, `content_block_delta`, `message_delta`, `message_stop`) with strict user/assistant alternation; Gemini `generateContent` with `alt=sse`, sending the key in the `x-goog-api-key` header and never in the URL; Ollama NDJSON. Gemini `thought` parts and OpenAI-style `reasoning_content` deltas are not shown as answer text.
+
+**The streaming driver (`stream.rs`).** All HTTP adapters share one loop:
+
+| Rule | Value |
+| :--- | :--- |
+| Connect timeout | 10 s |
+| Idle timeout — the longest silence allowed, including the wait for the response headers | 120 s by default, 15 s to 1 h per provider |
+| Total limit for one turn | 10 min |
+| Limit for one CLI process | 5 min |
+| Largest reply | 300,000 characters (the reply is kept and flagged as truncated) |
+| Automatic retry | Up to 3 attempts, only for connect failures and for 408/429/500/502/503/504/529 that arrive within 20 s |
+| Compatibility fallback | On 400/415/422/501 the request is resent without optional extras, then without streaming |
+
+Silence is measured with the clock, not with polling: frames that carry model output restart the idle timer, while keep-alive comments and empty pings do not. A 504 that follows minutes of silence is reported immediately instead of being retried, because repeating the attempt would repeat the wait. Every failure becomes a plain sentence with a next step (see the README table), and error bodies are stripped of the key before they are shown.
+
+**Cancellation.** Each turn holds a `CancelToken` that the loop checks every 250 ms. Stopping keeps the text written so far: a room reply is saved with `stopped: true`, and a turn stopped before any text fails with `NubiError::Cancelled`, which is not reported as a provider failure.
+
+**CLI adapters (`cli.rs`).** Each CLI has a small spec (argument flags, stdin flags and environment variable for the key). The conversation is flattened into one prompt, capped at 28,000 characters keeping the head and the tail. On Windows, `npm` `.cmd` shims are routed through `cmd.exe` and receive the prompt on stdin; child processes are killed when the turn is dropped or stopped.
+
+**Diagnostics.** `NUBI_DEBUG_STREAM=1` prints each attempt, HTTP status, redacted error body and raw frame to stderr. It never prints the request or the key.
+
+**Tests (`tests.rs`).** Twenty-two tests run against local Axum servers that speak each wire protocol: retries after a rate limit, the compatibility fallbacks, JSON replies from servers that ignore streaming, stalls, partial replies, stopping, authentication errors that must not echo the key, and the Windows shim path.
+
+### 4.5 Protocols (`protocols.rs`)
+
+- **ACP:** a JSON-RPC 2.0 client over `stdio` that runs `initialize` → `session/new` → `session/prompt` and collects the agent's text from `session/update` notifications.
+- **MCP:** a JSON-RPC 2.0 client for `stdio` child servers and HTTP endpoints (`initialize`, `tools/list`, `tools/call`).
+
+### 4.6 Command Layer and Gateway (`gateway.rs`, `lib.rs`)
+
+Sixty-two RPC commands cover agents, providers, rooms and messages, memory, tasks, workspace files, the terminal, MCP servers, skills, plugins, schedules, computer control, GitHub, permissions, usage, audit logs, notifications and remote access. Each command is a match arm on the command name, shared by the Tauri command and the HTTP route.
+
+The gateway is an Axum server with `POST /api/rpc`, `GET /api/health` and `/ws`. It is enabled by default on `127.0.0.1:1425` with a 192-bit token (`nubi_…`) generated on first start and kept in the vault; the bind address, port and on/off state are changed from the **Remote Access** screen. A request must present the token as a bearer header (or, for the WebSocket, a query parameter), and rejected attempts are written to the audit log.
+
+### 4.7 Orchestrator (`orchestrator.rs`, `orchestrator/turns.rs`)
+
+- **Routing.** `@AgentName` mentions pick the agents that answer, `@team`, `@all` or `@equipe` ask everyone in the room, and a message without a mention goes to the room's first agent. The responders run concurrently.
+- **Context.** The system prompt carries the agent's identity, personality and autonomy level, its workspace path, its teammates in the room, up to six memories found by FTS5 for the current message, and the installed skills. The last 14 room messages follow, each prefixed with its author.
+- **Turns.** One turn at a time per agent per scope: a message that arrives meanwhile waits and is answered after. Text is forwarded to the UI as batched `agent.delta` events (at least 48 characters or 90 ms apart), and the turn registry lets the UI show what is running and stop it.
+- **Directives.** An answer may contain ```` ```nubi-action ```` blocks with a JSON directive. They are removed from the visible text and executed: `remember_fact`, `write_file`, `run_command` and `delegate_task`. Under `supervised` autonomy a file write queues a permission request unless that path was approved before; a shell command queues one unless the agent is `autonomous`.
+- **Failures.** A failed turn saves a system message with the provider, model, reason and duration in its metadata, so the UI can offer *open the providers screen* and *try again*.
+- **Scheduler.** A loop wakes every 20 seconds and runs enabled schedules whose interval has elapsed.
+
+### 4.8 System Tools (`system_tools.rs`)
+
+- **Terminal:** `run_workspace_terminal` runs one command inside an agent's workspace and returns its output and exit code.
+- **URL reader:** `inspect_web_url` fetches a page and extracts its title and readable text.
+- **Computer control:** screen capture, clipboard read and write, opening a URL or application, and a system snapshot. The `computer_control_policy` setting is `authorized` (default) or `disabled`, and every run is audited.
+- **GitHub:** lists the open issues and pull requests of a repository and creates issues, with the token stored in the vault.
+- **Plugin hooks:** a plugin's `entrypoint_command` runs in a shell (`powershell.exe -NoProfile -Command` on Windows, `sh -c` elsewhere) with a 10-second limit when its `hook_event` matches.
+
+### 4.9 Desktop Shell (`lib.rs`, `main.rs`)
+
+`nubi_rpc` forwards a command to the same match arms as the gateway and emits backend events on the Tauri event bus. `nubi_browser_dock` and `nubi_browser_close` attach a native child webview to the integrated browser panel.
+
+---
+
+## 5. The Frontend (`src/`)
+
+- **`App.tsx`** owns navigation and shared state. It subscribes to `nubi-event` and refreshes with a 180 ms debounce, ignoring the high-frequency `agent.delta` and `agent.status` topics.
+- **`api/bridge.ts`** wraps `nubi_rpc` for Tauri and the gateway for browsers, and subscribes to events over the Tauri event bus or a WebSocket.
+- **`components/`** — `ChatRoomsPanel` (rooms, live replies, memory), `AgentsPanel` (team and the avatar customizer), `ProvidersPanel` (keys, health, **Test conversation**), `TasksAndEcosystemPanels`, `WorkspaceToolsPanels`, `AutomationAndGovernancePanels`, `NubiMascot`, `MascotWidgets`, `MessageContent`.
+- **Chat replies.** `ChatRoomsPanel` keeps a draft per running turn, fed by `agent.delta`, and replaces it when the saved `room.message` arrives. Only saved messages are inside the `role="log"` region, so streamed text is not announced piece by piece.
+- **`MessageContent`** renders the markdown agents write (headings, lists, quotes, code fences, emphasis, http(s) links) as text nodes, so model output can never inject markup.
+- **`NubiMascot`** draws an avatar from a species (cloud, star, ghost, cat, bunny, sprout), an accessory, an eye style and an accent color, and animates it by activity (idle, thinking, working, done, resting, curious, alert, listening). `useAppMood` derives that state from the team's status, the user typing and the last turn result.
+- **`i18n/translations.ts`** holds the `pt-BR` table; the `en` table is typed against it, so a missing key fails the type check. The default language follows the browser.
+- **`styles/theme.css`** defines the light and dark palettes as custom properties; **`styles/mascot.css`** holds the mascot animations. Both respect `prefers-reduced-motion`.
+- **Tests (`src/test/`)** cover the mascot and mood hook, `MessageContent`, chat streaming against a hand-cranked event bus, the avatar customizer and the provider test panel.
+
+---
+
+## 6. Technical Decisions and Known Constraints
+
+1. **Bundled SQLite (`rusqlite` with `bundled`).** No system SQLite dependency and FTS5 available on every platform. The database is behind a mutex rather than an async pool.
+2. **One command layer for desktop and browser.** The same RPC arms serve Tauri IPC and the HTTP gateway, which is also what the Playwright end-to-end test drives.
+3. **No total request timeout for HTTP providers.** A slow model may answer for as long as it keeps producing output; only silence, a limit or a Stop ends the wait. This replaced a single 120-second timeout that made slow hosted models look like broken connections.
+4. **Failures carry a next step.** Provider errors are written for the person reading them, and the UI pairs them with actions instead of raw error codes.
+5. **A `desktop` Cargo feature** separates the core from the Tauri shell, so `cargo build --no-default-features --bin nubi-daemon` builds the headless daemon alone.
+
+Known constraints, to be honest about the current state:
+
+- The Tauri Content Security Policy is disabled (`"csp": null` in `tauri.conf.json`).
+- The gateway compares tokens with a plain equality check rather than a constant-time comparison, and its CORS policy is permissive (the token is still required).
+- The terminal runs single commands; there is no interactive PTY session yet.
+- The ACP client does not surface `session/request_permission` requests, and the UI-initiated terminal and file actions run as the user without the approval queue.
+- Audit records exist for agent, provider, GitHub, remote-access, terminal, workspace, memory, plugin and computer-control actions, but not for permission decisions.
+- The GitHub integration lists issues and pull requests and creates issues; it does not create pull requests or run local `git` operations.
