@@ -49,6 +49,8 @@ pub struct AgentProfile {
     pub autonomy_level: String, // "supervised" | "balanced" | "autonomous"
     pub allowed_tools: Vec<String>,
     pub status: String, // "idle" | "thinking" | "working" | "waiting_approval"
+    pub avatar_accessory: String,
+    pub avatar_eyes: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -65,6 +67,11 @@ pub struct CreateAgentInput {
     pub model: String,
     pub autonomy_level: String,
     pub allowed_tools: Vec<String>,
+    /// Optional avatar customization; empty means "use the variant's default look".
+    #[serde(default)]
+    pub avatar_accessory: String,
+    #[serde(default)]
+    pub avatar_eyes: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +89,8 @@ pub struct ProviderConfig {
     pub official_docs_url: String,
     pub last_status: String,
     pub last_checked_at: Option<String>,
+    /// Max seconds Nubi waits for the next chunk of a reply before giving up on a stalled model.
+    pub idle_timeout_secs: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +103,9 @@ pub struct UpdateProviderInput {
     pub default_model: String,
     pub enabled: bool,
     pub api_secret: Option<String>,
+    /// `None` keeps the stored idle timeout.
+    #[serde(default)]
+    pub idle_timeout_secs: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

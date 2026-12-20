@@ -2,21 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::models::*;
-use crate::providers::{execute_provider_turn, ChatTurn};
 use crate::security::{generate_remote_token, CredentialVault};
 use crate::storage::Database;
-use crate::system_tools::{run_plugin_hooks, run_workspace_terminal};
+use crate::system_tools::run_plugin_hooks;
 use crate::workspace::WorkspaceManager;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::future::Future;
-use std::path::{Path, PathBuf};
-use std::pin::Pin;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, RwLock};
 use tokio::task::JoinSet;
-use uuid::Uuid;
+
+mod turns;
 
 #[derive(Clone)]
 pub struct NubiCore {
@@ -25,6 +24,8 @@ pub struct NubiCore {
     pub vault: Arc<CredentialVault>,
     pub workspaces: WorkspaceManager,
     pub event_tx: broadcast::Sender<Value>,
+    active_turns: Arc<Mutex<HashMap<String, Vec<turns::ActiveTurn>>>>,
+    turn_gates: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     pub remote_clients: Arc<AtomicUsize>,
     pub remote_config: Arc<RwLock<RemoteGatewayState>>,
 }
@@ -93,6 +94,8 @@ impl NubiCore {
             vault,
             workspaces,
             event_tx,
+            active_turns: Arc::new(Mutex::new(HashMap::new())),
+            turn_gates: Arc::new(Mutex::new(HashMap::new())),
             remote_clients: Arc::new(AtomicUsize::new(0)),
             remote_config: Arc::new(RwLock::new(RemoteGatewayState {
                 enabled,
@@ -268,431 +271,6 @@ impl NubiCore {
         prompt
     }
 
-    fn run_single_agent_in_room<'a>(
-        &'a self,
-        room_id: &'a str,
-        agent: &'a AgentProfile,
-        teammates: &'a [AgentProfile],
-        trigger_query: &'a str,
-        delegation_depth: u8,
-    ) -> Pin<Box<dyn Future<Output = NubiResult<Vec<RoomMessage>>> + Send + 'a>> {
-        Box::pin(async move {
-            let _ = self.db.set_agent_status(&agent.id, "thinking", "thinking");
-            self.emit_event(
-                "agent.status",
-                json!({ "agentId": agent.id, "status": "thinking" }),
-            );
-
-            let history = self.db.list_messages(room_id)?;
-            let sys_prompt = self.build_agent_system_prompt(agent, teammates, trigger_query);
-            let mut turns = vec![ChatTurn {
-                role: "system".into(),
-                content: sys_prompt,
-            }];
-
-            // Include recent 14 room messages for multi-agent shared context
-            let start_idx = history.len().saturating_sub(14);
-            for m in &history[start_idx..] {
-                let role = if m.sender_kind == "agent" && m.sender_id.as_deref() == Some(&agent.id) {
-                    "assistant"
-                } else {
-                    "user"
-                };
-                let prefix = if m.sender_kind == "user" {
-                    String::new()
-                } else {
-                    format!("[{}]: ", m.sender_name)
-                };
-                turns.push(ChatTurn {
-                    role: role.into(),
-                    content: format!("{prefix}{}", m.content),
-                });
-            }
-
-            let provider = self
-                .db
-                .get_provider(&agent.provider_id, |k| self.vault.has_secret(k))?;
-            let ws_path = PathBuf::from(&agent.workspace_path);
-
-            let mut emitted_messages = Vec::new();
-
-            match execute_provider_turn(&provider, &agent.model, &turns, &ws_path, &self.vault).await {
-                Ok(out) => {
-                    let _ = self.db.record_token_usage(
-                        &provider.id,
-                        &agent.model,
-                        &agent.id,
-                        &agent.name,
-                        Some(room_id),
-                        out.prompt_tokens,
-                        out.completion_tokens,
-                    );
-                    let meta = json!({
-                        "providerId": provider.id,
-                        "model": agent.model,
-                        "transport": out.transport_used
-                    })
-                    .to_string();
-
-                    let msg = self.db.append_message(
-                        room_id,
-                        "agent",
-                        Some(&agent.id),
-                        &agent.name,
-                        &out.content,
-                        &meta,
-                        out.prompt_tokens,
-                        out.completion_tokens,
-                    )?;
-                    self.emit_event("room.message", serde_json::to_value(&msg)?);
-                    emitted_messages.push(msg);
-
-                    // Process any embedded `nubi-action` autonomous tool / delegation blocks
-                    if delegation_depth < 2 {
-                        let followups = self
-                            .process_agent_directives(
-                                room_id,
-                                agent,
-                                teammates,
-                                &out.content,
-                                delegation_depth,
-                            )
-                            .await;
-                        emitted_messages.extend(followups);
-                    }
-                    let _ = self.db.set_agent_status(&agent.id, "idle", "happy");
-                }
-                Err(err) => {
-                    // Real diagnostic report — never fake/mock an AI answer when unconfigured!
-                    let diagnostic = format!(
-                        "⚠️ **{}** could not reach provider **{}** (`{}`).\n\n**Reason:** {}\n\nConfigure your account, CLI login, or API key in **AI Providers**, or assign this agent to a running local runtime (Ollama / LM Studio).",
-                        agent.name, provider.display_name, agent.model, err
-                    );
-                    let msg = self.db.append_message(
-                        room_id,
-                        "system",
-                        Some(&agent.id),
-                        &agent.name,
-                        &diagnostic,
-                        &json!({ "error": true, "providerId": provider.id }).to_string(),
-                        0,
-                        0,
-                    )?;
-                    self.emit_event("room.message", serde_json::to_value(&msg)?);
-                    emitted_messages.push(msg);
-                    let _ = self.db.set_agent_status(&agent.id, "idle", "alert");
-                }
-            }
-
-            self.emit_event(
-                "agent.status",
-                json!({ "agentId": agent.id, "status": "idle" }),
-            );
-            Ok(emitted_messages)
-        })
-    }
-
-    async fn process_agent_directives(
-        &self,
-        room_id: &str,
-        agent: &AgentProfile,
-        teammates: &[AgentProfile],
-        text: &str,
-        depth: u8,
-    ) -> Vec<RoomMessage> {
-        let mut results = Vec::new();
-        let directives = parse_action_blocks(text);
-        if directives.is_empty() {
-            return results;
-        }
-
-        let mut delegated_tasks = Vec::new();
-        let ws_root = Path::new(&agent.workspace_path);
-
-        for dir in directives {
-            match dir.action.as_str() {
-                "remember_fact" => {
-                    if let Some(content) = dir.content {
-                        let cat = dir.category.unwrap_or_else(|| "fact".into());
-                        let _ = self.db.store_memory(
-                            Some(&agent.id),
-                            &cat,
-                            &content,
-                            vec!["auto-memory".into()],
-                            4,
-                        );
-                        let _ = self.db.record_audit(
-                            &agent.name,
-                            "memory.store",
-                            &cat,
-                            &content,
-                            "info",
-                        );
-                    }
-                }
-                "write_file" => {
-                    if let (Some(rel_path), Some(file_content)) = (dir.path, dir.content) {
-                        if agent.autonomy_level == "supervised"
-                            && !self.db.is_scope_approved_for_agent(
-                                &agent.id,
-                                "filesystem_write",
-                                &rel_path,
-                            )
-                        {
-                            let _ = self.db.create_permission_request(
-                                &agent.id,
-                                &agent.name,
-                                "filesystem_write",
-                                &rel_path,
-                                "Agent requested writing file in supervised mode",
-                            );
-                        } else if let Ok(written) =
-                            self.workspaces.write_text_file(ws_root, &rel_path, &file_content)
-                        {
-                            let _ = self.db.record_audit(
-                                &agent.name,
-                                "workspace.write_file",
-                                &rel_path,
-                                &written,
-                                "info",
-                            );
-                        }
-                    }
-                }
-                "run_command" => {
-                    if let Some(cmd) = dir.command {
-                        if agent.autonomy_level != "autonomous"
-                            && !self.db.is_scope_approved_for_agent(
-                                &agent.id,
-                                "terminal_exec",
-                                &cmd,
-                            )
-                        {
-                            let _ = self.db.create_permission_request(
-                                &agent.id,
-                                &agent.name,
-                                "terminal_exec",
-                                &cmd,
-                                "Agent requested shell command execution",
-                            );
-                        } else if let Ok(exec) = run_workspace_terminal(ws_root, &cmd).await {
-                            let _ = self.db.record_audit(
-                                &agent.name,
-                                "terminal.exec",
-                                &cmd,
-                                &format!("Exit {}", exec.exit_code),
-                                "info",
-                            );
-                        }
-                    }
-                }
-                "delegate_task" => {
-                    if let (Some(target_name), Some(instructions)) =
-                        (dir.target_agent, dir.instructions)
-                    {
-                        if let Some(target) = teammates
-                            .iter()
-                            .find(|t| t.name.eq_ignore_ascii_case(target_name.trim()))
-                        {
-                            let title = dir
-                                .title
-                                .unwrap_or_else(|| format!("Delegated from {}", agent.name));
-                            delegated_tasks.push((target.clone(), title, instructions));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        // Run all delegated subtasks concurrently!
-        if !delegated_tasks.is_empty() {
-            let group_id = format!("pg-{}", &Uuid::new_v4().to_string()[..6]);
-            let mut join_set = JoinSet::new();
-            for (target_agent, title, instructions) in delegated_tasks {
-                let task_rec = self
-                    .db
-                    .create_task(
-                        None,
-                        Some(room_id),
-                        &target_agent.id,
-                        &target_agent.name,
-                        &title,
-                        &instructions,
-                        Some(&group_id),
-                    )
-                    .ok();
-                let core = self.clone();
-                let r_id = room_id.to_string();
-                let team = teammates.to_vec();
-                let from_name = agent.name.clone();
-                join_set.spawn(async move {
-                    if let Some(ref t) = task_rec {
-                        let _ = core.db.update_task_state(&t.id, "running", None);
-                    }
-                    let delegation_prompt = format!(
-                        "Teammate {} delegated task '{}' to you:\n{}",
-                        from_name, title, instructions
-                    );
-                    let res = core
-                        .run_single_agent_in_room(
-                            &r_id,
-                            &target_agent,
-                            &team,
-                            &delegation_prompt,
-                            depth + 1,
-                        )
-                        .await;
-                    if let Some(ref t) = task_rec {
-                        match &res {
-                            Ok(msgs) => {
-                                let combined = msgs
-                                    .iter()
-                                    .map(|m| m.content.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                let _ =
-                                    core.db.update_task_state(&t.id, "completed", Some(&combined));
-                            }
-                            Err(e) => {
-                                let _ = core
-                                    .db
-                                    .update_task_state(&t.id, "failed", Some(&e.to_string()));
-                            }
-                        }
-                    }
-                    res
-                });
-            }
-
-            while let Some(joined) = join_set.join_next().await {
-                if let Ok(Ok(mut sub_msgs)) = joined {
-                    results.append(&mut sub_msgs);
-                }
-            }
-        }
-
-        results
-    }
-
-    /// Executes a batch of tasks across multiple agents in true parallel (`tokio::task::JoinSet`).
-    pub async fn dispatch_parallel_tasks(
-        &self,
-        room_id: Option<String>,
-        items: Vec<ParallelTaskItemInput>,
-    ) -> NubiResult<Vec<AgentTask>> {
-        if items.is_empty() {
-            return Err(NubiError::Validation("At least one task is required".into()));
-        }
-
-        let group_id = format!("parallel-{}", &Uuid::new_v4().to_string()[..8]);
-        let mut created_ids = Vec::with_capacity(items.len());
-        let mut join_set = JoinSet::new();
-
-        for item in items {
-            let agent = self.db.get_agent(&item.agent_id)?;
-            let task = self.db.create_task(
-                None,
-                room_id.as_deref(),
-                &agent.id,
-                &agent.name,
-                &item.title,
-                &item.instructions,
-                Some(&group_id),
-            )?;
-            created_ids.push(task.id.clone());
-
-            let core = self.clone();
-            let r_opt = room_id.clone();
-            join_set.spawn(async move {
-                let _ = core.db.update_task_state(&task.id, "running", None);
-                let _ = core.db.set_agent_status(&agent.id, "working", "working");
-                core.emit_event(
-                    "task.updated",
-                    json!({ "taskId": task.id, "status": "running" }),
-                );
-
-                let provider = core
-                    .db
-                    .get_provider(&agent.provider_id, |k| core.vault.has_secret(k));
-                match provider {
-                    Ok(prov) => {
-                        let sys = core.build_agent_system_prompt(&agent, &[], &task.instructions);
-                        let turns = vec![
-                            ChatTurn {
-                                role: "system".into(),
-                                content: sys,
-                            },
-                            ChatTurn {
-                                role: "user".into(),
-                                content: format!(
-                                    "Task: {}\n\nInstructions:\n{}",
-                                    task.title, task.instructions
-                                ),
-                            },
-                        ];
-                        let ws = PathBuf::from(&agent.workspace_path);
-                        match execute_provider_turn(&prov, &agent.model, &turns, &ws, &core.vault)
-                            .await
-                        {
-                            Ok(out) => {
-                                let _ = core.db.record_token_usage(
-                                    &prov.id,
-                                    &agent.model,
-                                    &agent.id,
-                                    &agent.name,
-                                    r_opt.as_deref(),
-                                    out.prompt_tokens,
-                                    out.completion_tokens,
-                                );
-                                let _ = core.db.update_task_state(
-                                    &task.id,
-                                    "completed",
-                                    Some(&out.content),
-                                );
-                                if let Some(ref rid) = r_opt {
-                                    let _ = core.db.append_message(
-                                        rid,
-                                        "agent",
-                                        Some(&agent.id),
-                                        &agent.name,
-                                        &format!(
-                                            "✅ **Parallel Task Completed — {}**\n\n{}",
-                                            task.title, out.content
-                                        ),
-                                        "{}",
-                                        out.prompt_tokens,
-                                        out.completion_tokens,
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                let err_msg = e.to_string();
-                                let _ =
-                                    core.db.update_task_state(&task.id, "failed", Some(&err_msg));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let _ =
-                            core.db
-                                .update_task_state(&task.id, "failed", Some(&e.to_string()));
-                    }
-                }
-                let _ = core.db.set_agent_status(&agent.id, "idle", "happy");
-                core.emit_event("task.updated", json!({ "taskId": task.id }));
-            });
-        }
-
-        while join_set.join_next().await.is_some() {}
-
-        let all = self.db.list_tasks()?;
-        Ok(all
-            .into_iter()
-            .filter(|t| created_ids.contains(&t.id))
-            .collect())
-    }
-
     /// Starts the background proactive & cron task scheduler loop.
     pub fn spawn_scheduler_loop(&self) {
         let core = self.clone();
@@ -772,21 +350,3 @@ impl NubiCore {
     }
 }
 
-fn parse_action_blocks(text: &str) -> Vec<AgentActionDirective> {
-    let mut out = Vec::new();
-    let marker = "```nubi-action";
-    let mut rest = text;
-    while let Some(idx) = rest.find(marker) {
-        let after = &rest[idx + marker.len()..];
-        if let Some(end_idx) = after.find("```") {
-            let block = after[..end_idx].trim();
-            if let Ok(parsed) = serde_json::from_str::<AgentActionDirective>(block) {
-                out.push(parsed);
-            }
-            rest = &after[end_idx + 3..];
-        } else {
-            break;
-        }
-    }
-    out
-}

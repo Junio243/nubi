@@ -97,7 +97,11 @@ mod desktop_shell {
                     }
                 });
 
-                core.spawn_scheduler_loop();
+                let core_sched = core.clone();
+                tauri::async_runtime::spawn(async move {
+                    // Must run inside a Tokio context: Tauri's setup hook has no active reactor.
+                    core_sched.spawn_scheduler_loop();
+                });
                 let core_gw = core.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Ok(addr) = start_remote_gateway(core_gw.clone()).await {

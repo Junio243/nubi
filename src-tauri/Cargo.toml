@@ -52,7 +52,28 @@ screenshots = "0.8"
 png = "0.17"
 thiserror = "2"
 which = "7"
-cron = "0.13"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Build only cssparser-macros & serde_with_macros with opt-level overrides while keeping
+# all other proc-macros at default opt-level=0 so Windows Smart App Control approves every DLL cleanly.
+[profile.dev.package.cssparser-macros]
+opt-level = 2
+
+[profile.test.package.cssparser-macros]
+opt-level = 2
+
+[profile.dev.package.serde_with_macros]
+opt-level = 1
+
+[profile.test.package.serde_with_macros]
+opt-level = 1
+
+[profile.dev.package.serde_repr]
+opt-level = 2
+
+[profile.test.package.serde_repr]
+opt-level = 2
+
+

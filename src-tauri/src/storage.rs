@@ -30,6 +30,8 @@ impl Database {
         };
         db.init_schema()?;
         db.seed_defaults(workspaces)?;
+        // No turn survives a restart, so nobody can still be "thinking" when the app opens.
+        db.reset_transient_agent_statuses()?;
         Ok(db)
     }
 
@@ -222,6 +224,43 @@ impl Database {
                 value TEXT NOT NULL
             );
             ",
+        )?;
+
+        // Additive migrations for databases created by earlier Nubi versions.
+        Self::add_column_if_missing(&conn, "providers", "idle_timeout_secs", "INTEGER NOT NULL DEFAULT 120")?;
+        Self::add_column_if_missing(&conn, "agents", "avatar_accessory", "TEXT NOT NULL DEFAULT 'none'")?;
+        Self::add_column_if_missing(&conn, "agents", "avatar_eyes", "TEXT NOT NULL DEFAULT 'round'")?;
+        Ok(())
+    }
+
+    fn add_column_if_missing(
+        conn: &Connection,
+        table: &str,
+        column: &str,
+        declaration: &str,
+    ) -> NubiResult<()> {
+        let exists = {
+            let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+            let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let found = names
+                .filter_map(Result::ok)
+                .any(|name| name.eq_ignore_ascii_case(column));
+            found
+        };
+        if !exists {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {column} {declaration}"
+            ))?;
+        }
+        Ok(())
+    }
+
+    /// Agents mid-turn when the app last closed cannot still be working: clear the leftover state.
+    pub fn reset_transient_agent_statuses(&self) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE agents SET status = 'idle', mood = 'calm' WHERE status IN ('thinking', 'working')",
+            [],
         )?;
         Ok(())
     }
@@ -524,7 +563,8 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model,
-                    workspace_path, autonomy_level, allowed_tools_json, status, created_at, updated_at
+                    workspace_path, autonomy_level, allowed_tools_json, status, created_at, updated_at,
+                    avatar_accessory, avatar_eyes
              FROM agents ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -544,6 +584,8 @@ impl Database {
                 autonomy_level: row.get(10)?,
                 allowed_tools,
                 status: row.get(12)?,
+                avatar_accessory: row.get(15)?,
+                avatar_eyes: row.get(16)?,
                 created_at: row.get(13)?,
                 updated_at: row.get(14)?,
             })
@@ -570,13 +612,15 @@ impl Database {
         let ws = workspaces.provision_agent_workspace(&id, input.name.trim())?;
         let now = Utc::now().to_rfc3339();
         let tools_json = serde_json::to_string(&input.allowed_tools)?;
+        let accessory = avatar_choice(&input.avatar_accessory, "none");
+        let eyes = avatar_choice(&input.avatar_eyes, "round");
 
         {
             let conn = self.conn.lock().unwrap();
             conn.execute(
                 "INSERT INTO agents
-                 (id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model, workspace_path, autonomy_level, allowed_tools_json, status, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'happy', ?7, ?8, ?9, ?10, ?11, 'idle', ?12, ?12)",
+                 (id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model, workspace_path, autonomy_level, allowed_tools_json, status, avatar_accessory, avatar_eyes, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'happy', ?7, ?8, ?9, ?10, ?11, 'idle', ?12, ?13, ?14, ?14)",
                 params![
                     id,
                     input.name.trim(),
@@ -589,6 +633,8 @@ impl Database {
                     ws.to_string_lossy().to_string(),
                     input.autonomy_level,
                     tools_json,
+                    accessory,
+                    eyes,
                     now
                 ],
             )?;
@@ -604,13 +650,19 @@ impl Database {
     }
 
     pub fn update_agent(&self, id: &str, input: CreateAgentInput) -> NubiResult<AgentProfile> {
+        if input.name.trim().is_empty() {
+            return Err(NubiError::Validation("Agent name is required".into()));
+        }
         let now = Utc::now().to_rfc3339();
         let tools_json = serde_json::to_string(&input.allowed_tools)?;
+        let accessory = avatar_choice(&input.avatar_accessory, "none");
+        let eyes = avatar_choice(&input.avatar_eyes, "round");
         {
             let conn = self.conn.lock().unwrap();
             conn.execute(
                 "UPDATE agents SET name=?2, role=?3, personality=?4, avatar_variant=?5, accent_color=?6,
-                 provider_id=?7, model=?8, autonomy_level=?9, allowed_tools_json=?10, updated_at=?11
+                 provider_id=?7, model=?8, autonomy_level=?9, allowed_tools_json=?10, avatar_accessory=?11,
+                 avatar_eyes=?12, updated_at=?13
                  WHERE id=?1",
                 params![
                     id,
@@ -623,6 +675,8 @@ impl Database {
                     input.model.trim(),
                     input.autonomy_level,
                     tools_json,
+                    accessory,
+                    eyes,
                     now
                 ],
             )?;
@@ -653,7 +707,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, display_name, category, auth_mode, base_url, binary_command, default_model,
-                    enabled, official_docs_url, last_status, last_checked_at
+                    enabled, official_docs_url, last_status, last_checked_at, idle_timeout_secs
              FROM providers ORDER BY category ASC, display_name ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -671,6 +725,7 @@ impl Database {
                 official_docs_url: row.get(8)?,
                 last_status: row.get(9)?,
                 last_checked_at: row.get(10)?,
+                idle_timeout_secs: row.get::<_, i64>(11)?.clamp(15, 3600),
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -688,6 +743,12 @@ impl Database {
 
     pub fn update_provider(&self, input: &UpdateProviderInput) -> NubiResult<()> {
         let conn = self.conn.lock().unwrap();
+        if let Some(idle_timeout) = input.idle_timeout_secs {
+            conn.execute(
+                "UPDATE providers SET idle_timeout_secs=?2 WHERE id=?1",
+                params![input.id, idle_timeout.clamp(15, 3600)],
+            )?;
+        }
         conn.execute(
             "UPDATE providers SET auth_mode=?2, base_url=?3, binary_command=?4, default_model=?5, enabled=?6
              WHERE id=?1",
@@ -1640,6 +1701,16 @@ impl Database {
             params![key, value],
         )?;
         Ok(())
+    }
+}
+
+/// Empty avatar picks fall back to the default so older clients keep working.
+fn avatar_choice(value: &str, fallback: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        fallback.to_string()
+    } else {
+        value.to_string()
     }
 }
 

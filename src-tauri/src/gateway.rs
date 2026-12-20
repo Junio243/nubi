@@ -4,7 +4,7 @@
 use crate::models::*;
 use crate::orchestrator::NubiCore;
 use crate::protocols::{discover_mcp_tools, invoke_mcp_tool};
-use crate::providers::probe_provider_health;
+use crate::providers::{execute_provider_turn, probe_provider_health, ChatTurn};
 use crate::security::generate_remote_token;
 use crate::system_tools::{
     execute_authorized_computer_action, github_create_issue, github_list_repo_items,
@@ -110,6 +110,69 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             };
             core.db.update_provider_health(&id, status_tag)?;
             Ok(serde_json::to_value(report)?)
+        }
+        "test_provider_turn" => {
+            // A real one-line conversation with the provider: the only check that proves chat works.
+            let id = req_str(&args, "id")?;
+            let model = opt_str(&args, "model");
+            let provider = core.db.get_provider(&id, |k| core.vault.has_secret(k))?;
+            let scratch = core.app_data_dir.join("tmp").join("provider-tests");
+            std::fs::create_dir_all(&scratch)?;
+            let turns = vec![
+                ChatTurn {
+                    role: "system".into(),
+                    content: "You are a friendly assistant. Answer in one short sentence.".into(),
+                },
+                ChatTurn {
+                    role: "user".into(),
+                    content: "To prove you are listening, reply with exactly one word: pong".into(),
+                },
+            ];
+            let started = std::time::Instant::now();
+            let latency_ms = || started.elapsed().as_millis() as u64;
+            // A test can take as long as any turn (a slow model, a long wait), so it is a
+            // stoppable turn like the others: AI Providers offers Stop while it runs.
+            let key = format!("provider-test:{id}");
+            let turn = core.register_turn(&key);
+            let outcome = execute_provider_turn(
+                &provider,
+                model.as_deref().unwrap_or_default(),
+                &turns,
+                &scratch,
+                &core.vault,
+                turn.cancel_token(),
+                &|_| {},
+            )
+            .await;
+            core.release_turn(&key, turn.cancel_token());
+            Ok(match outcome {
+                Ok(out) => json!({
+                    "ok": true,
+                    "reply": out.content,
+                    "model": model.unwrap_or_else(|| provider.default_model.clone()),
+                    "transport": out.transport_used,
+                    "latencyMs": latency_ms(),
+                    "firstTokenMs": out.first_token_ms,
+                    "promptTokens": out.prompt_tokens,
+                    "completionTokens": out.completion_tokens,
+                    "idleTimeoutSecs": provider.idle_timeout_secs,
+                }),
+                Err(err) => json!({
+                    "ok": false,
+                    "model": model.unwrap_or_else(|| provider.default_model.clone()),
+                    "error": err.to_string(),
+                    "latencyMs": latency_ms(),
+                    "idleTimeoutSecs": provider.idle_timeout_secs,
+                }),
+            })
+        }
+        "cancel_turns" => {
+            let room_id = opt_str(&args, "roomId");
+            Ok(json!({ "cancelled": core.cancel_turns(room_id.as_deref()) }))
+        }
+        "list_active_turns" => {
+            let room_id = opt_str(&args, "roomId");
+            Ok(serde_json::to_value(core.active_turn_views(room_id.as_deref()))?)
         }
         "list_rooms" => Ok(serde_json::to_value(core.db.list_rooms()?)?),
         "create_room" => {
