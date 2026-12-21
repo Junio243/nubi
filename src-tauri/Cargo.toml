@@ -56,6 +56,12 @@ which = "7"
 [dev-dependencies]
 tempfile = "3"
 
+# `screenshots` 0.8.10 is the last release of a crate its author retired ("Move to XCap"), so the
+# Linux build break below cannot be fixed upstream. `vendor/screenshots` is that exact release
+# (sha256 038df874…1620, Apache-2.0) plus one local change; see vendor/screenshots/NUBI-PATCH.md.
+[patch.crates-io]
+screenshots = { path = "vendor/screenshots" }
+
 # Build only cssparser-macros & serde_with_macros with opt-level overrides while keeping
 # all other proc-macros at default opt-level=0 so Windows Smart App Control approves every DLL cleanly.
 [profile.dev.package.cssparser-macros]
