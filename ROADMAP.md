@@ -29,9 +29,14 @@
 
 ---
 
-## v0.2 — Sandboxing, Interactive Tools and Hardening
+## v0.2 — Next Evolution: Creator, No-Code Automations & Smart Setup
 
-- [ ] **Security hardening:** enable a Content Security Policy, compare gateway tokens in constant time, record permission decisions in the audit log, and tighten the gateway's CORS policy.
+- [x] **Expanded character family & themes:** 10 adorable species, 15 accessories, 6 eye styles, `birth` & `collaborating` animations, 6 one-click presets, and 4 light/dark pastel palettes.
+- [x] **Nubi Agent Creator:** natural-language team builder (AI + honest local `smart_template` fallback) creating isolated workspaces, rooms, FTS5 memories, skills, and schedules.
+- [x] **Nubi Launcher:** quick natural-language launch bar, onboarding banner, starter templates, live collaborating status, and recent rooms/tasks.
+- [x] **Nubi Automations (No-Code):** visual step builder with natural-language synthesis, triggers (manual/schedule/event), conditional branching, retries, fallback-agent recovery, permission gating, proactive notifications, execution history, and reusable templates.
+- [x] **Smart Setup & Diagnostics:** automatic CLI/runtime detection, 4-purpose model recommendations, 1-click MCP/Skill discovery, confirmation-gated allowlisted CLI installer, and in-app error diagnostics with 1-click fixes.
+- [ ] **Security hardening:** enable a Content Security Policy, compare gateway tokens in constant time, and tighten the gateway's CORS policy.
 - [ ] **ACP permission requests in chat:** show `session/request_permission` from agents as approval cards, together with streamed diffs.
 - [ ] **Containerized OS sandboxes:** optional rootless Docker / Podman / WSL2 / Apple Virtualization isolation per agent workspace, in addition to directory confinement.
 - [ ] **Full interactive terminal:** persistent terminal tabs (for example `xterm.js` with a PTY) alongside single workspace commands.

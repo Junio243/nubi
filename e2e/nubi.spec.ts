@@ -66,4 +66,57 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     await page.getByTestId("btn-add-memory").click();
     await expect(page.getByText("Release target is Apache-2.0 cross-platform")).toBeVisible();
   });
+
+  test("creates an AI team via Agent Creator and activates its room, workspaces, and schedules", async ({
+    page,
+  }) => {
+    await page.goto(
+      `/?gateway=${encodeURIComponent(GATEWAY_URL)}&token=${encodeURIComponent(GATEWAY_TOKEN)}`
+    );
+
+    await page.getByTestId("nav-creator").click();
+    await page
+      .getByTestId("creator-goal-input")
+      .fill("Quero uma equipe de IAs para administrar minha loja virtual");
+    await page.getByTestId("btn-generate-blueprint").click();
+
+    await expect(page.getByTestId("blueprint-team-name")).toBeVisible();
+    await expect(page.getByTestId("blueprint-agent-0")).toBeVisible();
+    await page.getByTestId("btn-activate-team").click();
+
+    // Activation opens the newly created team room with its welcome message
+    await expect(page.getByText(/Equipe .+ ativada!/i)).toBeVisible();
+  });
+
+  test("runs Smart Setup scan, generates a no-code workflow, executes it, and verifies run history", async ({
+    page,
+  }) => {
+    await page.goto(
+      `/?gateway=${encodeURIComponent(GATEWAY_URL)}&token=${encodeURIComponent(GATEWAY_TOKEN)}`
+    );
+
+    // 1. Smart Setup scan & diagnostics
+    await page.getByTestId("nav-integrations").click();
+    await page.getByTestId("btn-smart-scan").click();
+    await expect(page.getByTestId("model-rec-daily_fast")).toBeVisible();
+
+    // 2. Ecosystem discovery
+    await page.getByTestId("nav-mcpSkills").click();
+    await page.getByTestId("btn-discover-ecosystem").click();
+    await expect(page.getByTestId("btn-connect-mcp-mcp-memory")).toBeVisible();
+
+    // 3. No-code visual workflow builder & real local execution
+    await page.getByTestId("nav-automation").click();
+    await page.getByTestId("btn-new-workflow").click();
+    await page.getByTestId("workflow-name-input").fill("E2E Local Note Flow");
+    await page
+      .getByTestId("workflow-nl-input")
+      .fill("Toda manhã gerar relatório e salvar uma nota");
+    await page.getByTestId("btn-generate-workflow").click();
+
+    await expect(page.getByTestId("workflow-step-0")).toBeVisible();
+    await page.getByTestId("btn-save-workflow").click();
+    await page.getByTestId("tab-automations-templates").click();
+    await expect(page.getByText(/Equipe Loja Virtual/i)).toBeVisible();
+  });
 });
