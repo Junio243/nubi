@@ -65,7 +65,7 @@ impl Drop for SandboxSetup {
         }
         #[cfg(target_os = "macos")]
         if let Some(profile) = self.profile_path.take() {
-            let _ = std::fs::remove_file(profile);
+            let _ = std::fs::remove_file(&profile);
             if let Some(parent) = profile.parent() {
                 let _ = std::fs::remove_dir(parent);
             }
