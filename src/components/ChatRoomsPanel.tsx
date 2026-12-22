@@ -4,6 +4,7 @@ import {
   AgentProfile,
   ChatRoom,
   MemoryEntry,
+  PermissionRequest,
   RoomMessage,
   parseMessageMeta,
 } from "../types/nubi";
@@ -80,6 +81,16 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   onTypingChange,
 }) => {
   const tr = t(locale);
+  const [pending, setPending] = useState<string[]>([]);
+  const refreshApprovals = () => nubiRpc<PermissionRequest[]>("list_permission_requests")
+    .then(items => setPending(items.filter(item => item.status === "pending" && item.scope.startsWith("goal.")).map(item => item.id)));
+  const decide = (id: string, approved: boolean) => {
+    setPending(ids => ids.filter(x => x !== id));
+    nubiRpc("resolve_permission_request", {id, approved}).then(refreshApprovals).catch(err => onNotify(String(err)));
+  };
+  const labels = locale === "pt-BR"
+    ? { running:"Executando", approval:"Revisão", verified:"Verificado", failed:"Falhou" }
+    : { running:"Running", approval:"Review", verified:"Verified", failed:"Failed" };
   const activeRoom = rooms.find((r) => r.id === activeRoomId) || rooms[0];
   const roomId = activeRoom?.id;
   const roomIdRef = useRef(roomId);
@@ -126,6 +137,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   // Loading a room: its history plus whatever turns are still running in it.
   useEffect(() => {
     if (!roomId) return;
+    void refreshApprovals().catch(() => {});
     let cancelled = false;
     loadedRoom.current = null;
     earlyMessages.current = [];
@@ -170,7 +182,10 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           setAwaitingEcho(false);
           stickToBottom.current = true;
         }
-        if (message.senderId) setDrafts((prev) => withoutDraft(prev, message.senderId as string));
+        if (message.senderKind === "tool") {
+          if (parseMessageMeta(message.metadataJson).phase === "approval") void refreshApprovals().catch(() => {});
+          if (message.senderId) setDrafts(prev => ({...prev, [message.senderId!]: {text:"",startedAt:Date.now()}}));
+        } else if (message.senderId) setDrafts((prev) => withoutDraft(prev, message.senderId as string));
         if (loadedRoom.current !== current) {
           earlyMessages.current.push(message);
           return;
@@ -452,6 +467,17 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
 
           {messages.map((message) => {
             const meta = parseMessageMeta(message.metadataJson);
+            if (message.senderKind === "tool" && meta.phase) {
+              return <div className="goal-step" key={message.id} data-phase={meta.phase}>
+                <small>{message.senderName} · <strong>{labels[meta.phase]}</strong> · {meta.tool}</small>
+                <div dir="auto">{message.content}</div>
+                {meta.approval && pending.includes(meta.approval) && <div>
+                  <p>{locale === "pt-BR" ? "Uma execução. O provedor de IA poderá receber o resultado." : "One execution. Your AI provider may receive the result."}</p>
+                  <button type="button" className="btn btn-sm btn-soft" onClick={() => decide(meta.approval!, false)}>{tr.actions.deny}</button>
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => decide(meta.approval!, true)}>{tr.actions.approve}</button>
+                </div>}
+              </div>;
+            }
             if (message.senderKind === "user") {
               return (
                 <div key={message.id} className="msg-row user" data-testid="chat-message-user">
@@ -607,14 +633,21 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             ))}
           </div>
           <div className="composer-row">
+            <button type="button" className="btn btn-sm btn-soft" aria-pressed={input.startsWith("/goal ")}
+              onClick={() => setInput(prev => prev.startsWith("/goal ") ? prev.slice(6) : "/goal " + prev)}>
+              {locale === "pt-BR" ? "Executar" : "Execute"}
+            </button>
             {liveAgentIds.length > 0 && (
               <button type="button" className="stop-btn" onClick={handleStop} data-testid="btn-stop-replies">
                 <Square size={11} fill="currentColor" aria-hidden="true" />
                 {tr.actions.stop}
               </button>
             )}
-            <input
+            <textarea rows={input.includes("\n") ? 3 : 1}
               className="input"
+              onKeyDown={e => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) handleSend(e);
+              }}
               data-testid="chat-composer-input"
               value={input}
               onChange={(e) => {

@@ -474,7 +474,12 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     root.scale.y = 1 + breath * 0.017;
     head.rotation.y = turn + 0.096 * Math.sin(time * 1.12);
     head.rotation.z = 0.035 * Math.sin(time * 1.57);
-    if (a === "thinking") head.rotation.z += 0.165;
+    if (a === "thinking") head.rotation.z += 0.165 + 0.045 * Math.sin(time * 2);
+    if (a === "listening" || a === "curious") {
+      head.rotation.x = -0.09 + 0.08 * Math.sin(time * 3);
+      head.rotation.z += turn * 0.35;
+    }
+    if (a === "alert") head.rotation.y += 0.075 * Math.sin(time * 7);
     if (a === "resting") {
       root.position.y -= 0.146;
       root.scale.y *= 0.86;
@@ -485,7 +490,7 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     const joy = a === "done" || a === "birth";
     if (joy) root.position.y += 0.123 * Math.abs(Math.sin(time * 5));
     arms.forEach((arm, i) => {
-      arm.rotation.z = (i ? 1 : -1) * (joy ? -0.88 : 0.48);
+      arm.rotation.z = (i ? 1 : -1) * (joy ? -0.88 : a === "collaborating" && i === 1 ? -0.62 + Math.sin(time * 6) * 0.23 : 0.48);
       arm.position.y =
         (joy ? 0.08 : -0.359) +
         (a === "working" ? 0.06 * Math.sin(time * 12 + i * 3) : breath * 0.026);

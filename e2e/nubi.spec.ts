@@ -59,7 +59,7 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   for (const [i,name] of ["Aurora","Nova","Lyra","Orbit"].entries()) {
     const agent = await rpc("create_agent",{name, role:"Tester",personality:"Curious",
       avatarVariant:["cloud","fox","plant","star"][i],accentColor:"#8B76F6",
-      providerId:"ollama",model:"test",autonomyLevel:"supervised",allowedTools:[]});
+      providerId:"ollama",model:"test",autonomyLevel:"supervised",allowedTools:["write_file"]});
     agentIds.push(agent.id);
   }
   await rpc("create_room",{title:"Orbit",kind:"team",goal:"Test",agentIds});
@@ -165,6 +165,18 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
 
     // 6. Verify persistent FTS5 memory creation in Chat Room
     await page.getByTestId("nav-rooms").click();
+    await page.getByTestId("chat-composer-input").fill("/note delivery.md\nVerified on disk");
+    await page.getByTestId("chat-send-btn").click();
+    await page.getByRole("button",{name:"Approve",exact:true}).click();
+    await expect(page.locator('.goal-step[data-phase="verified"]')).toContainText("delivery.md");
+    const headers = { Authorization: "Bearer " + GATEWAY_TOKEN };
+    const agents = await (await page.request.post(GATEWAY_URL+"/api/rpc",{headers,data:{command:"list_agents"}})).json();
+    const awaitedName = (await page.locator(".goal-step small").first().innerText()).split(" · ")[0];
+    const first = agents.data.find((a:{name:string})=>a.name===awaitedName);
+    const file = await page.request.post(GATEWAY_URL+"/api/rpc",{headers,data:{
+      command:"read_workspace_file",args:{agentId:first.id,relativePath:"delivery.md"}
+    }});
+    expect((await file.json()).data.content).toBe("Verified on disk");
     await page.getByTestId("input-new-memory").fill("Release target is Apache-2.0 cross-platform");
     await page.getByTestId("btn-add-memory").click();
     await expect(page.getByText("Release target is Apache-2.0 cross-platform")).toBeVisible();
