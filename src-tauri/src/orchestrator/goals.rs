@@ -32,6 +32,15 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "target_agent,instructions,title",
     ),
     ("list_workflows", "automation", ""),
+    ("gmail_labels", "gmail_labels", ""),
+    ("calendar_next", "calendar_next", ""),
+    ("telegram_identity", "telegram_identity", ""),
+    ("discord_identity", "discord_identity", ""),
+    (
+        "create_schedule",
+        "automation",
+        "title, instructions, arguments {interval_seconds: number}",
+    ),
     ("list_schedules", "automation", ""),
 ];
 
@@ -326,17 +335,22 @@ impl NubiCore {
         if cancel.is_cancelled() {
             return Err(NubiError::Cancelled);
         }
-        let review = matches!(
-            name,
-            "run_command" | "browser_inspect" | "github_list" | "mcp_call" | "delegate_task"
-        ) || (name == "write_file"
-            && (current.autonomy_level == "supervised"
-                || self
-                    .workspaces
-                    .resolve_confined_path(Path::new(&a.workspace_path), required(&d.path)?)?
-                    .exists()));
+        let review = crate::connectors::SERVICES.contains(&name)
+            || name == "create_schedule"
+            || matches!(
+                name,
+                "run_command" | "browser_inspect" | "github_list" | "mcp_call" | "delegate_task"
+            )
+            || (name == "write_file"
+                && (current.autonomy_level == "supervised"
+                    || self
+                        .workspaces
+                        .resolve_confined_path(Path::new(&a.workspace_path), required(&d.path)?)?
+                        .exists()));
         if review {
             let target = match name {
+                "create_schedule" => json!([d.title, d.instructions, d.arguments]).to_string(),
+                op if crate::connectors::SERVICES.contains(&op) => format!("Read {op}"),
                 "run_command" => required(&d.command)?.to_owned(),
                 "mcp_call" => json!([d.server, d.tool, d.arguments]).to_string(),
                 "delegate_task" => json!([d.target_agent, d.instructions]).to_string(),
@@ -534,6 +548,27 @@ impl NubiCore {
                 .map(|w| (w.id, w.name, w.enabled))
                 .collect::<Vec<_>>())
             .to_string()),
+            op if crate::connectors::SERVICES.contains(&op) => {
+                Ok(crate::connectors::read(self, op).await?.to_string())
+            }
+            "create_schedule" => {
+                let seconds = d
+                    .arguments
+                    .as_ref()
+                    .and_then(|v| v["interval_seconds"].as_i64())
+                    .filter(|s| *s >= 60 && *s <= 31536000)
+                    .ok_or_else(failed)?;
+                let job = self.db.create_schedule(
+                    required(&d.title)?,
+                    "",
+                    seconds,
+                    &a.id,
+                    room,
+                    required(&d.instructions)?,
+                    true,
+                )?;
+                Ok(job.id)
+            }
             "list_schedules" => Ok(json!(self
                 .db
                 .list_schedules()?
