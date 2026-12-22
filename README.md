@@ -185,6 +185,12 @@ npm run test:e2e
 
 ---
 
+## Contact
+
+Nubi is developed by [Alxia](https://alxia.me/). For general inquiries, feedback and partnerships, email [contato@alxia.me](mailto:contato@alxia.me). For security reports, follow the [security policy](SECURITY.md).
+
+---
+
 ## License
 
 Original source code and visual assets of **Nubi** are licensed under the [Apache License, Version 2.0](LICENSE).
