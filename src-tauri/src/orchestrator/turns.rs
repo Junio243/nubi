@@ -407,6 +407,17 @@ impl NubiCore {
         let workspace = Path::new(&agent.workspace_path);
 
         for directive in directives {
+            let required = match directive.action.as_str() {
+                "run_command" => "terminal_exec",
+                action => action,
+            };
+            if !agent.allowed_tools.iter().any(|tool| tool == required) {
+                let _ = self.db.record_audit(
+                    &agent.name, "agent.tool_denied", "allowlist",
+                    "Action outside agent permissions", "warning",
+                );
+                continue;
+            }
             match directive.action.as_str() {
                 "remember_fact" => {
                     if let Some(content) = directive.content {

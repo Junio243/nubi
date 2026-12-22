@@ -4,17 +4,19 @@ const GATEWAY_URL = process.env.NUBI_E2E_GATEWAY || "http://127.0.0.1:1429";
 const GATEWAY_TOKEN = process.env.NUBI_E2E_TOKEN || "nubi_e2e_test_secret_token";
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(([url, token]) => {
-    sessionStorage.setItem("nubi_remote_url", url);
-    sessionStorage.setItem("nubi_remote_token", token);
-  }, [GATEWAY_URL, GATEWAY_TOKEN]);
+  await page.goto("/");
+  await page.locator("#gateway-url").fill(GATEWAY_URL);
+  await page.getByTestId("remote-token-input").fill(GATEWAY_TOKEN);
+  const connected = page.waitForEvent("websocket");
+  await page.getByRole("button", { name: "Connect Securely" }).click();
+  expect((await connected).url()).toBe(GATEWAY_URL.replace(/^http/, "ws") + "/ws");
 });
 
 test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React UI)", () => {
   test("authenticates via remote gateway, creates custom agent, edits isolated workspace file, and runs workspace terminal", async ({
     page,
   }) => {
-    await page.goto("/");
+
 
     // 1. Verify brand slogan and seeded team load from real Rust SQLite database
     await expect(page.locator("h1.brand-title")).toHaveText("Nubi");
@@ -79,7 +81,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
   test("creates an AI team via Agent Creator and activates its room, workspaces, and schedules", async ({
     page,
   }) => {
-    await page.goto("/");
+
 
     await page.getByTestId("nav-creator").click();
     await page
@@ -101,7 +103,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
   test("runs Smart Setup scan, generates a no-code workflow, executes it, and verifies run history", async ({
     page,
   }) => {
-    await page.goto("/");
+
 
     // 1. Smart Setup scan & diagnostics
     await page.getByTestId("nav-integrations").click();

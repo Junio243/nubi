@@ -459,9 +459,8 @@ pub fn parse_blueprint_json(
     };
 
     let mut parsed: serde_json::Value = serde_json::from_str(candidate).ok()?;
-    if parsed.get("goal").and_then(|v| v.as_str()).is_none() {
-        parsed["goal"] = serde_json::Value::String(goal.to_string());
-    }
+    parsed.as_object_mut()?;
+    parsed["goal"] = serde_json::Value::String(goal.to_string());
     if parsed.get("generatedBy").is_none() {
         parsed["generatedBy"] = serde_json::Value::String("ai".into());
     }
@@ -1143,7 +1142,8 @@ mod tests {
 
     #[test]
     fn builds_domain_aware_ecommerce_blueprint_in_portuguese() {
-        let mut bp = build_smart_blueprint("Quero uma equipe de IAs para administrar minha loja virtual semanalmente",
+        let mut bp = build_smart_blueprint(
+            "Quero uma equipe de IAs para administrar minha loja virtual semanalmente",
             true,
             "ollama",
             "llama3.2",
@@ -1165,7 +1165,8 @@ mod tests {
         let before_agents = core.db.list_agents().unwrap().len();
         let skills = core.db.list_skills().unwrap();
 
-        let mut bp = build_smart_blueprint("Quero uma equipe de IAs para administrar minha loja virtual semanalmente",
+        let bp = build_smart_blueprint(
+            "Quero uma equipe de IAs para administrar minha loja virtual",
             true,
             "ollama",
             "llama3.2",

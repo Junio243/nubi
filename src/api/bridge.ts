@@ -125,12 +125,15 @@ export function subscribeNubiEvents(
 ): () => void {
   if (isTauriDesktop()) {
     let unlistenFn: (() => void) | null = null;
+    let disposed = false;
     listen<NubiRealtimeEvent>("nubi-event", (event) => {
       onEvent(event.payload);
     }).then((fn) => {
-      unlistenFn = fn;
+      if (disposed) fn();
+      else unlistenFn = fn;
     });
     return () => {
+      disposed = true;
       if (unlistenFn) unlistenFn();
     };
   }

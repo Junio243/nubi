@@ -267,7 +267,7 @@ impl NubiCore {
 
         let mut prompt = format!(
             "You are {}, role: {}.\nPersonality: {}\nIsolated Workspace: {}\nAutonomy Mode: {}\n",
-            agent.name, agent.role, agent.personality, agent.workspace_path, agent.autonomy_level
+            agent.name, agent.role, agent.personality, ".", agent.autonomy_level
         );
 
         if teammates.len() > 1 {

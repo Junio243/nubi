@@ -245,12 +245,14 @@ fn keychain_master_key() -> Option<[u8; 32]> {
     let entry = keyring::Entry::new(SERVICE_NAME, MASTER_KEY_ACCOUNT).ok()?;
     match entry.get_password() {
         Ok(stored) => {
-        let decoded = base64::engine::general_purpose::STANDARD.decode(stored.trim()).ok()?;
-        if decoded.len() == 32 {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&decoded);
-            return Some(key);
-        }
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(stored.trim())
+                .ok()?;
+            if decoded.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&decoded);
+                return Some(key);
+            }
             return None;
         }
         Err(keyring::Error::NoEntry) => {}
@@ -358,10 +360,7 @@ mod tests {
         // ...and it still reads back through the current key only.
         let vault_again = CredentialVault::new(dir.path()).expect("reopen");
         assert_eq!(
-            vault_again
-                .get_secret("provider:legacy")
-                .unwrap()
-                .unwrap(),
+            vault_again.get_secret("provider:legacy").unwrap().unwrap(),
             "sk-old-secret"
         );
     }

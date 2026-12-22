@@ -916,10 +916,15 @@ async fn ws_handler(
         .max_frame_size(64 * 1024)
         .max_message_size(256 * 1024)
         .max_write_buffer_size(1024 * 1024)
-        .on_upgrade(move |socket| handle_ws_client(socket, core))
+        .on_upgrade(move |socket| handle_ws_client(socket, core, headers, decoded))
 }
 
-async fn handle_ws_client(socket: WebSocket, core: NubiCore) {
+async fn handle_ws_client(
+    socket: WebSocket,
+    core: NubiCore,
+    headers: HeaderMap,
+    credential: Option<String>,
+) {
     core.remote_clients.fetch_add(1, Ordering::Relaxed);
     let _ = core.db.record_audit(
         "remote",
@@ -933,10 +938,12 @@ async fn handle_ws_client(socket: WebSocket, core: NubiCore) {
     let mut rx_events = core.event_tx.subscribe();
     let (replies_tx, mut replies_rx) = tokio::sync::mpsc::channel::<Message>(32);
 
+    let session = (core.clone(), headers.clone(), credential.clone());
     let send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
                 event = rx_events.recv() => match event {
+                    Ok(_) if !token_matches(&session.0, &session.1, session.2.as_deref()).await => break,
                     Ok(ev) => match serde_json::to_string(&ev) {
                         Ok(txt) => {
                             if sender.send(Message::Text(txt.into())).await.is_err() {
@@ -961,6 +968,9 @@ async fn handle_ws_client(socket: WebSocket, core: NubiCore) {
     });
 
     while let Some(Ok(Message::Text(txt))) = receiver.next().await {
+        if !token_matches(&core, &headers, credential.as_deref()).await {
+            break;
+        }
         if txt.len() > MAX_WS_RPC_BYTES {
             let _ = replies_tx
                 .send(Message::Text(
