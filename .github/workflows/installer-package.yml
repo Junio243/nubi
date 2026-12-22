@@ -13,6 +13,20 @@ permissions:
   packages: write
 
 jobs:
+  inspect:
+    if: github.event.repository.private
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Inspect visibility, repository and version tags
+        run: |
+          api="users/$GITHUB_REPOSITORY_OWNER/packages/container/nubi-desktop-installers"
+          gh api "$api" --jq '{name,visibility,repository:.repository.full_name,html_url,version_count}'
+          gh api "$api/versions" --jq '.[] | {name,tags:.metadata.container.tags}'
+
   package:
     if: github.ref == 'refs/heads/main' && github.event.repository.private
     runs-on: ubuntu-latest
