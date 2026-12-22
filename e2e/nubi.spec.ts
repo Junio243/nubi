@@ -42,6 +42,7 @@ test("browser WebSocket accepts session auth and rejects a query-only client", a
 test("reorders companions by pointer and keyboard and saves a new expression", async ({page}) => {
   const friends = page.locator(".room-friend");
   await expect(friends).toHaveCount(4);
+  await expect(friends.locator('canvas[data-ready="true"]')).toHaveCount(4, {timeout:15000});
   await page.screenshot({path:"test-results/room.png",animations:"disabled"});
   const name = await friends.first().locator(".agent-tile-name").innerText();
   const first = friends.first();
@@ -52,6 +53,7 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   await friends.nth(1).press("Alt+ArrowLeft");
   await expect(first).toContainText(name);
   await page.getByTestId("btn-toggle-theme").click();
+  await expect(friends.locator('canvas[data-ready="true"]')).toHaveCount(4);
   await page.screenshot({path:"test-results/night.png",animations:"disabled"});
   await page.getByRole("button",{name:"Customize",exact:true}).click();
   await expect(page.getByTestId("input-agent-name")).toHaveValue(name);

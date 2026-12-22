@@ -740,9 +740,29 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
     }
   };
 
+  const canvas = React.useRef<HTMLCanvasElement>(null);
+  React.useEffect(() => {
+    const target=canvas.current;
+    if (!target || typeof WebGL2RenderingContext === "undefined") return;
+    let disposed = false;
+    let release: (() => void) | undefined;
+    const observer = new IntersectionObserver(([entry])=>{
+      if(!entry.isIntersecting)return;
+      observer.disconnect();
+      void import("./companion3d").then(({mountPortrait})=>{
+      if (disposed || !canvas.current) return;
+      release=mountPortrait(canvas.current,{species,color:accentColor,eyes,mouth:expression,
+        activity:look.activity,accessory:worn,animated});
+    }).catch(()=>{ /* Retain the accessible vector portrait if WebGL is unavailable. */ });
+    });
+    observer.observe(target);
+    return ()=>{disposed=true;observer.disconnect();release?.()};
+  }, [species,accentColor,eyes,expression,look.activity,worn,animated,size]);
   const typing = animated && (look.activity === "working" || look.activity === "collaborating");
 
   return (
+    <span className="portrait" style={{width:size,height:size}}>
+    <canvas ref={canvas} className="portrait-depth" width={Math.min(320,size*2)} height={Math.min(320,size*2)} aria-hidden="true"/>
     <svg
       width={size}
       height={size}
@@ -787,6 +807,7 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
 
       {renderEffects()}
     </svg>
+    </span>
   );
 };
 
