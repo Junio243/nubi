@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Notify, ProviderConfig, ProviderHealthReport, ProviderTurnTest } from "../types/nubi";
 import { Locale, t } from "../i18n/translations";
 import { nubiRpc } from "../api/bridge";
+import { SmartSetupBanner } from "./SmartSetupBanner";
 import {
   AlertCircle,
   CheckCircle2,
@@ -230,6 +231,17 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
           {tr.providers.verifyAll}
         </button>
       </div>
+
+      <SmartSetupBanner
+        mode="providers"
+        locale={locale}
+        onRefresh={onRefresh}
+        onSelectProvider={(providerId) => {
+          const prov = providers.find((p) => p.id === providerId);
+          if (prov) void openEditor(prov);
+        }}
+        onNotify={onNotify}
+      />
 
       <div className="grid-2">
         {providers.map((prov) => {

@@ -43,6 +43,7 @@ interface LauncherPanelProps {
   onOpenRooms: (roomId?: string) => void;
   onOpenProviders: () => void;
   onOpenTasks: () => void;
+  onOpenAutomations: () => void;
   onOpenCreatorWithPrompt: (prompt: string) => void;
   onOpenChatWithAgent: (agent: AgentProfile) => void;
 }
@@ -60,6 +61,7 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
   onOpenRooms,
   onOpenProviders,
   onOpenTasks,
+  onOpenAutomations,
   onOpenCreatorWithPrompt,
   onOpenChatWithAgent,
 }) => {
@@ -154,6 +156,10 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
           placeholder={tr.launcher.quickPlaceholder}
           aria-label={tr.launcher.quickPlaceholder}
         />
+        <button type="button" className="btn btn-soft" onClick={onOpenAutomations} data-testid="btn-launcher-automations">
+          <Wand2 size={14} aria-hidden="true" />
+          {tr.automations.quickFromLauncher}
+        </button>
         <button type="submit" className="btn btn-primary" data-testid="btn-launcher-create">
           <Sparkles size={15} aria-hidden="true" />
           {tr.launcher.quickButton}

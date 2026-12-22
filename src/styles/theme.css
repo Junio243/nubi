@@ -2309,6 +2309,184 @@ a {
   text-align: center;
 }
 
+/* ------------------------------------------------------------------ visual automations & smart setup */
+
+.seg-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.seg-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.seg-tab:hover {
+  color: var(--text-primary);
+}
+
+.seg-tab.active {
+  background: var(--bg-surface);
+  color: var(--accent-lavender-text);
+  box-shadow: var(--shadow-xs);
+}
+
+.workflow-layout {
+  display: grid;
+  grid-template-columns: 270px 1fr;
+  gap: 18px;
+  align-items: start;
+}
+
+.workflow-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.workflow-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 12px 14px;
+  text-align: left;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.workflow-list-item:hover {
+  border-color: var(--border-strong);
+}
+
+.workflow-list-item.active {
+  border-color: var(--accent-lavender-strong);
+  background: var(--accent-lavender-soft);
+}
+
+.workflow-canvas {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+.workflow-node {
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workflow-node.is-trigger {
+  background:
+    linear-gradient(135deg, var(--accent-lavender-soft), var(--bg-surface) 60%);
+  border-color: var(--border-strong);
+}
+
+.workflow-node.is-running {
+  border-color: var(--accent-lavender-strong);
+  box-shadow: 0 0 0 3px var(--accent-lavender-soft);
+}
+
+.workflow-node.is-done {
+  border-color: var(--accent-mint);
+}
+
+.workflow-node.is-fail {
+  border-color: var(--accent-rose);
+}
+
+.workflow-connector {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  color: var(--text-muted);
+}
+
+.workflow-connector-line {
+  width: 2px;
+  height: 14px;
+  background: var(--border-strong);
+  border-radius: 2px;
+}
+
+.smart-setup-card {
+  margin-bottom: 20px;
+  padding: 18px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background:
+    radial-gradient(500px 240px at 0% 0%, var(--wash-b), transparent 65%),
+    var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cli-pill-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.diag-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+}
+
+.diag-item.is-critical {
+  border-color: var(--accent-rose);
+  background: var(--accent-rose-soft);
+}
+
+.diag-item.is-warning {
+  border-color: var(--accent-amber);
+  background: var(--accent-amber-soft);
+}
+
+@media (max-width: 960px) {
+  .workflow-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ------------------------------------------------------------------ responsive */
 
 @media (max-width: 1100px) {

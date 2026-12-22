@@ -379,3 +379,218 @@ export interface ActivateBlueprintResult {
   schedulesCreated: number;
   skillsEnabled: number;
 }
+
+// --- Nubi No-Code Automations & Reusable Templates ---
+
+export type WorkflowTriggerKind = "manual" | "schedule" | "event";
+export type WorkflowStepKind =
+  | "agent_task"
+  | "delegate_handoff"
+  | "write_note"
+  | "memory_save"
+  | "notify";
+export type WorkflowConditionKind =
+  | "always"
+  | "previous_succeeded"
+  | "previous_failed"
+  | "previous_contains"
+  | "previous_not_contains";
+export type WorkflowOnError = "stop" | "continue" | "fallback_agent";
+
+export interface WorkflowTriggerConfig {
+  intervalSeconds?: number | null;
+  eventTopic?: string | null;
+  filterKeyword?: string | null;
+}
+
+export interface WorkflowStep {
+  id: string;
+  name: string;
+  kind: WorkflowStepKind;
+  agentId: string;
+  instructions: string;
+  conditionKind: WorkflowConditionKind;
+  conditionValue: string;
+  maxRetries: number;
+  onError: WorkflowOnError;
+  fallbackAgentId?: string | null;
+  requireApproval: boolean;
+  notePath?: string | null;
+}
+
+export interface AutomationWorkflow {
+  id: string;
+  name: string;
+  description: string;
+  goal: string;
+  triggerKind: WorkflowTriggerKind;
+  triggerConfig: WorkflowTriggerConfig;
+  roomId?: string | null;
+  steps: WorkflowStep[];
+  enabled: boolean;
+  proactive: boolean;
+  generatedBy: string;
+  lastRunAt?: string | null;
+  lastStatus: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateWorkflowInput {
+  name: string;
+  description: string;
+  goal: string;
+  triggerKind: WorkflowTriggerKind;
+  triggerConfig: WorkflowTriggerConfig;
+  roomId?: string | null;
+  steps: WorkflowStep[];
+  enabled: boolean;
+  proactive: boolean;
+  generatedBy: string;
+}
+
+export interface WorkflowStepResult {
+  stepId: string;
+  stepName: string;
+  kind: string;
+  agentId: string;
+  agentName: string;
+  status: "completed" | "recovered" | "failed" | "skipped" | "awaiting_approval" | string;
+  conditionPassed: boolean;
+  attempts: number;
+  output: string;
+  error?: string | null;
+  durationMs: number;
+}
+
+export interface WorkflowRunRecord {
+  id: string;
+  workflowId: string;
+  workflowName: string;
+  triggerReason: string;
+  status: "running" | "completed" | "recovered" | "failed" | "awaiting_approval" | string;
+  stepResults: WorkflowStepResult[];
+  summary: string;
+  startedAt: string;
+  finishedAt?: string | null;
+}
+
+export interface WorkflowBlueprintResponse {
+  workflow: CreateWorkflowInput;
+  suggestedAgents: BlueprintAgentSpec[];
+  recommendedSkills: string[];
+  explanation: string;
+  generatedBy: "ai" | "smart_template" | string;
+  modelUsed?: string | null;
+}
+
+export interface ReusableTemplate {
+  id: string;
+  kind: "agent" | "team" | "workflow" | string;
+  name: string;
+  description: string;
+  category: string;
+  iconSpecies: AvatarVariant;
+  accentColor: string;
+  payloadJson: string;
+  builtin: boolean;
+  createdAt: string;
+}
+
+// --- Smart Setup, Discovery & Diagnostics ---
+
+export interface DetectedCliTool {
+  id: string;
+  label: string;
+  binary: string;
+  installed: boolean;
+  resolvedPath?: string | null;
+  category: "ai_cli" | "mcp_runtime" | string;
+}
+
+export interface LocalRuntimeProbe {
+  providerId: string;
+  name: string;
+  baseUrl: string;
+  running: boolean;
+  models: string[];
+}
+
+export interface ModelRecommendation {
+  purpose: "daily_fast" | "creative" | "coding_tools" | "private_local" | string;
+  title: string;
+  providerId: string;
+  providerName: string;
+  recommendedModel: string;
+  costTier: "free_local" | "cli_subscription" | "low_cost_api" | "premium_api" | string;
+  availability: "ready_now" | "needs_setup" | string;
+  reason: string;
+}
+
+export interface EnvironmentScanReport {
+  os: string;
+  arch: string;
+  clis: DetectedCliTool[];
+  localRuntimes: LocalRuntimeProbe[];
+  recommendations: ModelRecommendation[];
+  readyProviderCount: number;
+  scannedAt: string;
+}
+
+export interface DiscoverableMcpRecipe {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  transport: "stdio" | "http" | string;
+  commandOrUrl: string;
+  args: string[];
+  requiredRuntime: string;
+  runtimeAvailable: boolean;
+  alreadyAdded: boolean;
+}
+
+export interface DiscoverableSkillPack {
+  slug: string;
+  name: string;
+  description: string;
+  instructions: string;
+  tags: string[];
+  alreadyInstalled: boolean;
+}
+
+export interface DependencyPlaybook {
+  id: string;
+  title: string;
+  binary: string;
+  installed: boolean;
+  summary: string;
+  manualCommand: string;
+  docsUrl: string;
+  canAutoInstall: boolean;
+  autoInstallPackage?: string | null;
+}
+
+export interface EcosystemDiscoveryReport {
+  mcpRecipes: DiscoverableMcpRecipe[];
+  skillPacks: DiscoverableSkillPack[];
+  dependencyPlaybooks: DependencyPlaybook[];
+}
+
+export interface DiagnosticIssue {
+  id: string;
+  severity: "critical" | "warning" | "tip" | string;
+  category: string;
+  title: string;
+  explanation: string;
+  suggestedFix: string;
+  fixAction?: string | null;
+  fixTarget?: string | null;
+}
+
+export interface SystemDiagnosticReport {
+  healthy: boolean;
+  summary: string;
+  issues: DiagnosticIssue[];
+  checkedAt: string;
+}

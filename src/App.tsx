@@ -28,10 +28,10 @@ import {
   WorkspaceAndGitHubPanel,
 } from "./components/WorkspaceToolsPanels";
 import {
-  AutomationAndComputerPanel,
   GovernanceAndAuditPanel,
   RemoteAccessPanel,
 } from "./components/AutomationAndGovernancePanels";
+import { AutomationsPanel } from "./components/AutomationsPanel";
 import {
   AlertCircle,
   Bell,
@@ -482,6 +482,7 @@ export const App: React.FC = () => {
                 }}
                 onOpenProviders={() => setNav("integrations")}
                 onOpenTasks={() => setNav("tasks")}
+                onOpenAutomations={() => setNav("automation")}
                 onOpenCreatorWithPrompt={openCreatorWithPrompt}
                 onOpenChatWithAgent={openChatWith}
               />
@@ -562,10 +563,13 @@ export const App: React.FC = () => {
             )}
 
             {nav === "automation" && (
-              <AutomationAndComputerPanel
+              <AutomationsPanel
                 locale={locale}
                 agents={agents}
                 rooms={rooms}
+                providers={providers}
+                onRefreshCore={refreshCoreState}
+                onOpenCreatorWithPrompt={openCreatorWithPrompt}
                 onNotify={pushToast}
               />
             )}
