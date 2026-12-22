@@ -1,0 +1,8 @@
+# Changelog
+
+## 0.1.0-beta.1 (draft)
+
+- Browser sign-in replaces gateway links. Configure allowed origins before upgrading remote clients. Rotate tokens exposed in old URLs or daemon logs.
+- Windows terminal jobs have process and memory limits. Agent directives check tool grants and shell approval. Unreadable encrypted vaults reject updates.
+- Team previews use supervised agents and keep the selected model. Weekly, daily and hourly phrases in English and Portuguese suggest intervals. Review and opt in to scheduling before activation.
+- New desktop icons, mascot charms, a launcher interaction and live group chat reactions. The launcher supports keyboard activation and reduced motion.

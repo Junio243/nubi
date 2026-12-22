@@ -12,6 +12,33 @@ test.beforeEach(async ({ page }) => {
   expect((await connected).url()).toBe(GATEWAY_URL.replace(/^http/, "ws") + "/ws");
 });
 
+test("browser WebSocket accepts session auth and rejects a query-only client", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const url = sessionStorage.getItem("nubi_remote_url")!.replace(/^http/, "ws") + "/ws";
+    const token = sessionStorage.getItem("nubi_remote_token")!;
+    const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(token)))
+      .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    const probe = (valid: boolean) => new Promise<boolean>((resolve, reject) => {
+      const ws = valid ? new WebSocket(url, ["nubi", "auth." + encoded])
+        : new WebSocket(url + "?token=invalid");
+      ws.onerror = () => valid ? reject(new Error("WebSocket authentication failed")) : resolve(false);
+      ws.onopen = () => {
+        if (!valid) { ws.close(); resolve(true); return; }
+        ws.send(JSON.stringify({command: "list_agents"}));
+      };
+      ws.onmessage = ({data}) => {
+        const reply = JSON.parse(data);
+        if ("ok" in reply) {
+          resolve(reply.ok && Array.isArray(reply.data) && ws.protocol === "nubi");
+          ws.close();
+        }
+      };
+    });
+    return [await probe(true), await probe(false)];
+  });
+  expect(result).toEqual([true, false]);
+});
+
 test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React UI)", () => {
   test("authenticates via remote gateway, creates custom agent, edits isolated workspace file, and runs workspace terminal", async ({
     page,

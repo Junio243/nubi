@@ -18,12 +18,20 @@
 
 ---
 
+## Beta 1 preview
+
+![Launcher connected to a fresh Rust daemon](docs/screens/home.png)
+
+Try “Prepare a weekly report for my online store”. Review the suggested agents, model, tools and interval. Scheduling is opt-in. With no AI connected, Nubi uses a local template for the proposal. A provider is needed for live model replies.
+
+[Review a team](docs/screens/team.png) · [Open its room](docs/screens/chat.png) · [Build a workflow](docs/screens/workflow.png) · [Validation and limitations](docs/BETA.md)
+
 ## Why Nubi?
 
 - **Welcoming and expressive:** an animated robotic cloud mascot that reacts to what the team is doing, and a customizable avatar for every agent (shape, accessory, eyes, color), in a calming pastel palette with **Light** and **Dark** themes. The interface speaks `pt-BR` and `en`.
 - **Featherweight native performance:** built on **Tauri 2 + Rust + SQLite (WAL + FTS5)** instead of Electron. Low RAM/CPU at idle and **no dedicated GPU required**.
 - **Bring your own subscriptions, accounts and local models:** connects through official CLIs, **ACP (Agent Client Protocol)** and official REST APIs — never through a middleman subscription.
-- **Security and isolation by default:** credentials are sealed with the OS keychain (AES-256-GCM + PBKDF2 fallback); every agent works inside its own isolated workspace folder; terminal commands run inside a **real OS sandbox** — Landlock on Linux, Seatbelt on macOS, a Job Object on Windows — with a sanitized environment and tree kill on timeout; autonomy tiers (`supervised`, `balanced`, `autonomous`) and an audit log complete the picture.
+- **Security and isolation:** credentials use an OS keychain with an encrypted fallback. Agents have separate workspaces. Terminal protections vary by platform. Windows limits processes and memory through Job Objects but retains the user's file and network access. Read [the security model](SECURITY.md) before granting tools.
 
 ---
 
@@ -105,18 +113,19 @@ Produces native installers under `src-tauri/target/release/bundle/` (`.msi` / `.
 cargo run --manifest-path src-tauri/Cargo.toml --bin nubi-daemon
 ```
 
-The daemon runs the same Rust core as the desktop app and serves the authenticated gateway (`/api/rpc` and `/ws`). A browser can connect to it through `/?gateway=<url>&token=<token>`.
+For browser access, set a random bearer token through `NUBI_REMOTE_TOKEN` in the daemon environment. Set `NUBI_ALLOWED_ORIGINS` to the exact UI origin, for example `http://127.0.0.1:1420` for local preview. Run the daemon, open the UI and enter the gateway address and token in the sign-in form. Use HTTPS for non-local connections. Credentials last for the browser tab session.
 
 | Variable | Meaning | Default |
 | :--- | :--- | :--- |
 | `NUBI_DATA_DIR` | Folder for the database, vault and workspaces | `<temp dir>/nubi-daemon-data` |
 | `NUBI_PORT` | Gateway port | `1425` |
+| `NUBI_ALLOWED_ORIGINS` | Comma-separated UI origins, saved to the daemon database on startup | No origins on first install |
 | `NUBI_REMOTE_TOKEN` | Gateway bearer token | generated on first start |
 | `NUBI_DEBUG_STREAM` | `1` traces every provider attempt and raw frame to stderr | off |
 | `NUBI_DISABLE_OS_KEYCHAIN` | `1` skips the OS keychain and uses the encrypted file vault only (for CI) | off |
 | `NUBI_TERMINAL_NO_SANDBOX` | `1` runs agent terminal commands without the OS sandbox layer (audit log says so); only for systems the sandbox cannot support (e.g. WSL1) | off |
 
-The gateway binds to `127.0.0.1` unless changed from the **Remote Access** screen, and the daemon prints its active token as `NUBI_ACTIVE_TOKEN=…` when it starts, so keep that output private.
+The gateway binds to `127.0.0.1` by default. The daemon no longer prints secrets. Remove old credential links and rotate any tokens shared through URLs. See [security notes](SECURITY.md) before enabling remote access.
 
 ---
 

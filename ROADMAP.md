@@ -1,5 +1,13 @@
 # Nubi Product & Engineering Roadmap
 
+## Beta 1 verification
+
+- [x] Require browser origins, remove credential links and limit Windows terminal jobs.
+- [x] Add opt-in team schedules, custom desktop artwork and interactive mascot feedback.
+- [ ] Validate signed installs, upgrades and uninstalls on clean machines.
+- [ ] Close the Windows post-spawn assignment window and evaluate per-agent filesystem and network restrictions.
+- [ ] Exercise authenticated provider accounts, external MCP servers and multi-agent tasks with approved test data.
+
 **Vision:** *Your little team of AI agents* — the lightest, warmest and most trustworthy desktop workspace for working alongside a team of AI agents.
 
 ---
