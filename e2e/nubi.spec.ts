@@ -116,6 +116,9 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
 
     await expect(page.getByTestId("workflow-step-0")).toBeVisible();
     await page.getByTestId("btn-save-workflow").click();
+    await page.getByTestId("btn-run-workflow").click();
+    await page.getByTestId("tab-automations-runs").click();
+    await expect(page.locator('[data-testid^="workflow-run-"]').first()).toBeVisible();
     await page.getByTestId("tab-automations-templates").click();
     await expect(page.getByText(/Equipe Loja Virtual/i)).toBeVisible();
   });
