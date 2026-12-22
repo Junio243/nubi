@@ -39,6 +39,34 @@ test("browser WebSocket accepts session auth and rejects a query-only client", a
   expect(result).toEqual([true, false]);
 });
 
+test("reorders companions by pointer and keyboard and saves a new expression", async ({page}) => {
+  const friends = page.locator(".room-friend");
+  await expect(friends).toHaveCount(4);
+  await page.screenshot({path:"test-results/room.png",animations:"disabled"});
+  const name = await friends.first().locator(".agent-tile-name").innerText();
+  const first = friends.first();
+  await first.dragTo(friends.nth(1));
+  await expect(friends.nth(1)).toContainText(name);
+  await page.reload();
+  await expect(friends.nth(1)).toContainText(name);
+  await friends.nth(1).press("Alt+ArrowLeft");
+  await expect(first).toContainText(name);
+  await page.getByTestId("btn-toggle-theme").click();
+  await page.screenshot({path:"test-results/night.png",animations:"disabled"});
+  await page.getByRole("button",{name:"Customize",exact:true}).click();
+  await expect(page.getByTestId("input-agent-name")).toHaveValue(name);
+  await page.getByRole("button",{name:"Joy",exact:true}).click();
+  await page.getByTestId("btn-save-agent").click();
+  await expect(page.getByTestId("btn-save-agent")).toBeHidden();
+  await page.getByTestId("nav-overview").click();
+  await page.reload();
+  await expect(first.locator("svg")).toHaveAttribute("data-expression","joy");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({width:960, height:640});
+  await expect(first.locator(".nubi-breathe")).toHaveCSS("animation-name", "none");
+  await page.screenshot({path:"test-results/compact.png",animations:"disabled"});
+});
+
 test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React UI)", () => {
   test("authenticates via remote gateway, creates custom agent, edits isolated workspace file, and runs workspace terminal", async ({
     page,

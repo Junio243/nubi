@@ -123,7 +123,7 @@ const ptBR = {
     berry: "Framboesa",
   },
   launcher: {
-    quickPlaceholder: "Descreva a equipe que você quer criar (ex: administrar minha loja virtual)...",
+    quickPlaceholder: "Que equipe você quer criar?",
     quickButton: "Criar equipe com IA",
     onboardingTitle: "Vamos acordar sua primeira equipe de IA!",
     onboardingBody:
@@ -540,7 +540,7 @@ const en: typeof ptBR = {
     berry: "Berry",
   },
   launcher: {
-    quickPlaceholder: "Describe the team you want to build (e.g. run my online store)...",
+    quickPlaceholder: "What team do you need?",
     quickButton: "Create team with AI",
     onboardingTitle: "Let's wake up your first AI team!",
     onboardingBody:

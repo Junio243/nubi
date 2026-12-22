@@ -6,6 +6,7 @@ import {
   NubiMascot,
   SPECIES_OPTIONS,
 } from "../components/NubiMascot";
+import { CompanionRoom } from "../components/CompanionRoom";
 import { AgentAvatar } from "../components/MascotWidgets";
 import { TurnPulse, useAppMood } from "../hooks/useAppMood";
 import { t } from "../i18n/translations";
@@ -32,6 +33,21 @@ const ZEPHYR: AgentProfile = {
 };
 
 const svgMarkup = (container: HTMLElement) => container.querySelector("svg")?.innerHTML ?? "";
+
+describe("CompanionRoom", () => {
+  it("only signals collaboration for active agents in the same room", () => {
+    const agents: AgentProfile[] = [
+      {...ZEPHYR, id:"a", status:"working"},
+      {...ZEPHYR, id:"b", status:"thinking"},
+      {...ZEPHYR, id:"c"},
+    ];
+    const room = (b:string) => <CompanionRoom agents={agents} liveRooms={{a:"same",b}} locale="en" tr={t("en")} pulse={null} onChat={vi.fn()} onEdit={vi.fn()}/>;
+    const {container, rerender} = render(room("other"));
+    expect(container.querySelectorAll('[data-activity="collaborating"]')).toHaveLength(0);
+    rerender(room("same"));
+    expect(container.querySelectorAll('[data-activity="collaborating"]')).toHaveLength(2);
+  });
+});
 
 describe("NubiMascot", () => {
   it("has a preset per species and preserves independent expressions and accessories", () => {

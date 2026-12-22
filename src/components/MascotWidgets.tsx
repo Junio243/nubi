@@ -26,7 +26,7 @@ export const AgentAvatar: React.FC<{
   const live = activity ?? (busy === "idle" && agent.mood === "alert" ? "alert" : busy);
   const expression =
     mood ??
-    (live === "idle"
+    (live === "resting" ? "sleepy" : live === "done" ? "excited" : live === "idle"
       ? "happy"
       : live === "alert"
         ? "alert"
@@ -86,36 +86,24 @@ export const HeroCard: React.FC<{
 }> = React.memo(({ locale, tr, agents, providers, pulse, typing, onOpenRooms, onOpenProviders }) => {
   const busy = teamBusy(agents);
   const look = useAppMood(busy, typing, pulse);
-  const anyReady = providers.some((p) => p.lastStatus === "ready" || p.hasSecret);
-  const now = Date.now();
-
   const [hearts, pet] = React.useReducer((count: number) => count + 1, 0);
-  let tip = tr.overview.tipReady;
-  if (!anyReady) tip = tr.overview.tipNoProvider;
-  else if (busy !== "none" && agents.length > 0 && agents.every((a) => a.status !== "idle")) {
-    tip = tr.overview.tipAllBusy;
-  } else if (busy !== "none") tip = tr.overview.tipSomeBusy;
-  else if (pulse?.phase === "failed" && now - pulse.at < 9_000) tip = tr.overview.tipAfterError;
-
   return (
-    <section className="card card-static hero-card" aria-labelledby="nubi-hero-title">
+    <section className="home-welcome" aria-labelledby="nubi-hero-title">
       <button type="button" className="mascot-stage" aria-label={locale.startsWith("pt") ? "Fazer carinho no Nubi" : "Pet Nubi"} onClick={pet}>
         <span className="mascot-halo" />
         <span className="mascot-puff puff-a" />
         <span className="mascot-puff puff-b" />
         <span className="mascot-puff puff-c" />
-        <NubiMascot size={148} mood={look.mood} activity={look.activity} label={tr.mascot.label} />
+        <NubiMascot size={84} mood={look.mood} activity={look.activity} label={tr.mascot.label} />
         {hearts > 0 && <span key={hearts} className="nubi-hearts" aria-hidden="true">{hearts % 3 ? "♡ ♥ ♡" : "✦ ★ ✦"}</span>}
       </button>
       <div className="hero-copy">
         <h2 id="nubi-hero-title">
-          {greeting(locale)}! {tr.overview.headline}
+          {greeting(locale)}! {locale === "en" ? "Welcome home" : "Boas-vindas ao Nubi"}
         </h2>
-        <p>{tr.overview.intro}</p>
-        <p className="speech-bubble" style={{ marginTop: 14, display: "inline-block" }}>
-          <strong>Nubi:</strong> {tip}
-        </p>
-        <div className="hero-actions" style={{ marginTop: 16 }}>
+        <p>{providers.some(p=>p.lastStatus==="ready" || p.hasSecret) ? tr.overview.tipReady : tr.overview.tipNoProvider}</p>
+      </div>
+      <div className="welcome-actions">
           <button className="btn btn-primary" onClick={onOpenRooms} data-testid="btn-open-team-room">
             <MessageSquare size={15} />
             {tr.overview.openRoom}
@@ -124,7 +112,6 @@ export const HeroCard: React.FC<{
             <Plug size={15} />
             {tr.overview.connectAi}
           </button>
-        </div>
       </div>
     </section>
   );
