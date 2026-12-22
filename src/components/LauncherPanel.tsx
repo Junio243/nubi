@@ -40,6 +40,7 @@ interface LauncherPanelProps {
   onOpenProviders: () => void;
   onOpenTasks: () => void;
   onOpenAutomations: () => void;
+  onPersonal: (text:string)=>void;
   onOpenCreatorWithPrompt: (prompt: string) => void;
   onOpenChatWithAgent: (agent: AgentProfile) => void;
 }
@@ -58,6 +59,7 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
   onOpenProviders,
   onOpenTasks,
   onOpenAutomations,
+  onPersonal,
   onOpenCreatorWithPrompt,
   onOpenChatWithAgent,
   onEdit,
@@ -120,6 +122,10 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
 
   const submitQuickPrompt = (e: React.FormEvent) => {
     e.preventDefault();
+    onPersonal(quickPrompt.trim());
+    setQuickPrompt("");
+  };
+  const designTeam = () => {
     if (!quickPrompt.trim()) {
       onOpenCreatorWithPrompt("");
       return;
@@ -158,17 +164,18 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
           data-testid="launcher-quick-input"
           value={quickPrompt}
           onChange={(e) => setQuickPrompt(e.target.value)}
-          placeholder={tr.launcher.quickPlaceholder}
+          placeholder={locale==="pt-BR"?"O que posso fazer por você?":"What can I do for you?"}
           aria-label={tr.launcher.quickPlaceholder}
         />
         <button type="button" className="btn btn-soft" onClick={onOpenAutomations} data-testid="btn-launcher-automations">
           <Wand2 size={14} aria-hidden="true" />
           {tr.automations.quickFromLauncher}
         </button>
-        <button type="submit" className="btn btn-primary" data-testid="btn-launcher-create">
+        <button type="button" onClick={designTeam} className="btn btn-soft" data-testid="btn-launcher-create">
           <Sparkles size={15} aria-hidden="true" />
           {tr.launcher.quickButton}
         </button>
+        <button className="btn btn-primary" data-testid="ask-nubi" type="submit"><MessageSquare size={15}/>{locale==="pt-BR"?"Falar com Nubi":"Ask Nubi"}</button>
       </form>
 
       {!!agents.length && <CompanionRoom liveRooms={liveRooms} agents={agents} locale={locale} tr={tr} pulse={pulse} onEdit={onEdit} onChat={onOpenChatWithAgent}/> }

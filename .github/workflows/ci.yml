@@ -60,6 +60,13 @@ jobs:
           NUBI_DISABLE_OS_KEYCHAIN: "1"
         run: cargo test --locked --all-targets
 
+      - name: Verify real public GitHub repository read
+        if: matrix.os == 'ubuntu-24.04' && github.repository == 'Junio243/nubi' && github.event_name == 'push'
+        working-directory: src-tauri
+        env:
+          NUBI_CI_PUBLIC_READ: ${{ github.token }}
+        run: cargo test --locked --lib actions::tests::public_github -- --ignored --exact
+
       - name: End-to-End Playwright verification (Ubuntu)
         if: matrix.os == 'ubuntu-24.04'
         env:
@@ -77,6 +84,24 @@ jobs:
           sleep 2
           npm run test:e2e
           kill $DAEMON_PID || true
+
+      # Exercises the agent's own browser worker (src-tauri/browser/worker.cjs) against a
+      # local page only: dynamic DOM, form, tabs, upload, download, screenshot and PDF.
+      - name: Agent browser tool acceptance (bundled Chromium, local page)
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          # Ubuntu 24.04 restricts unprivileged user namespaces, which Chromium's own sandbox
+          # relies on. The worker keeps chromiumSandbox=true; relax only this ephemeral runner.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          node --test e2e/browser-acceptance.cjs
+
+      - name: Install and start the desktop in an empty profile
+        if: matrix.os == 'ubuntu-24.04' && github.event_name == 'push'
+        run: |
+          npm run tauri -- build --debug --bundles deb
+          bash e2e/installed-linux.sh
 
       - uses: actions/upload-artifact@v4
         if: always() && matrix.os == 'ubuntu-24.04'

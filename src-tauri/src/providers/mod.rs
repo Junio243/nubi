@@ -76,9 +76,12 @@ impl InferenceOutput {
 /// Cooperative "stop" flag shared between the UI and an in-flight provider turn.
 /// The default token is never cancelled.
 #[derive(Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<AtomicBool>,Arc<AtomicBool>,pub(crate) Option<String>);
 
 impl CancelToken {
+    pub fn pause(&self){self.1.store(true,Ordering::SeqCst);self.cancel();}
+    pub fn paused(&self)->bool{self.1.load(Ordering::SeqCst)}
+    pub fn resume_id(&self)->Option<&str>{self.2.as_deref()}
     pub fn cancel(&self) {
         self.0.store(true, Ordering::SeqCst);
     }

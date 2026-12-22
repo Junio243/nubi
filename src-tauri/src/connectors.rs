@@ -8,6 +8,7 @@ use std::time::Duration;
 pub const SERVICES: &[&str] = &[
     "gmail_labels",
     "calendar_next",
+    "drive",
     "telegram_identity",
     "discord_identity",
 ];
@@ -20,10 +21,7 @@ pub fn key(service: &str) -> NubiResult<String> {
 }
 
 pub async fn read(core: &NubiCore, service: &str) -> NubiResult<Value> {
-    let secret = core
-        .vault
-        .get_secret(&key(service)?)?
-        .ok_or_else(|| NubiError::Validation("Configure the connector in Workspace".into()))?;
+    let secret = crate::google::access(core, service).await?;
     let fail = || NubiError::Provider(format!("{service} unavailable or invalid response"));
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(12))
@@ -35,6 +33,9 @@ pub async fn read(core: &NubiCore, service: &str) -> NubiResult<Value> {
             .get("https://gmail.googleapis.com/gmail/v1/users/me/labels")
             .bearer_auth(&secret)
             .query(&[("fields", "labels(name)")]),
+        "drive" => client
+            .get("https://www.googleapis.com/drive/v3/files?pageSize=1&fields=files(id)")
+            .bearer_auth(&secret),
         "calendar_next" => client
             .get("https://www.googleapis.com/calendar/v3/calendars/primary/events")
             .bearer_auth(&secret)
@@ -67,6 +68,7 @@ pub async fn read(core: &NubiCore, service: &str) -> NubiResult<Value> {
     }
     let v: Value = response.json().await.map_err(|_| fail())?;
     match service {
+        "drive" if v["files"].is_array() => Ok(json!(v["files"])),
         "gmail_labels" if v["labels"].is_array() => Ok(json!(v["labels"])),
         "calendar_next" if v["items"].is_array() => Ok(json!(v["items"])),
         "telegram_identity" if v["ok"] == true && v["result"]["username"].is_string() => {

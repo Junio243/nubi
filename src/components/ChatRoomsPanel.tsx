@@ -17,6 +17,7 @@ import {
   subscribeNubiEvents,
 } from "../api/bridge";
 import { AgentAvatar } from "./MascotWidgets";
+import { GoalControls } from "./GoalControls";
 import { MessageContent } from "./MessageContent";
 import { NubiMascot } from "./NubiMascot";
 import { Brain, MessageCircle, Plug, Plus, Repeat2, Send, Square, Trash2, Users } from "lucide-react";
@@ -81,6 +82,11 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   onTypingChange,
 }) => {
   const tr = t(locale);
+  const [temporary,setTemporary]=useState(false);
+  const [ephemeral,setEphemeral]=useState("");
+  const [memoryOff,setMemoryOff]=useState(false);
+  const [editing,setEditing]=useState<MemoryEntry>();
+  useEffect(()=>{nubiRpc<boolean>("memory_privacy").then(v=>setMemoryOff(v===true)).catch(()=>{});},[]);
   const [pending, setPending] = useState<string[]>([]);
   const refreshApprovals = () => nubiRpc<PermissionRequest[]>("list_permission_requests")
     .then(items => setPending(items.filter(item => item.status === "pending" && item.scope.startsWith("goal.")).map(item => item.id)));
@@ -94,6 +100,8 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const activeRoom = rooms.find((r) => r.id === activeRoomId) || rooms[0];
   const roomId = activeRoom?.id;
   const roomIdRef = useRef(roomId);
+  const ephemeralId=useRef(0);
+  useEffect(()=>{ephemeralId.current++;setTemporary(false);setEphemeral("");},[roomId]);
   roomIdRef.current = roomId;
 
   const [messages, setMessages] = useState<RoomMessage[]>([]);
@@ -184,7 +192,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         }
         if (message.senderKind === "tool") {
           if (parseMessageMeta(message.metadataJson).phase === "approval") void refreshApprovals().catch(() => {});
-          if (message.senderId) setDrafts(prev => ({...prev, [message.senderId!]: {text:"",startedAt:Date.now()}}));
+          if (message.senderId) setDrafts(prev => prev[message.senderId!] ? {...prev, [message.senderId!]: {text:"",startedAt:Date.now()}} : prev);
         } else if (message.senderId) setDrafts((prev) => withoutDraft(prev, message.senderId as string));
         if (loadedRoom.current !== current) {
           earlyMessages.current.push(message);
@@ -298,6 +306,14 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     if (!text || awaitingEcho) return;
     setInput("");
     onTypingChange(false);
+    if(temporary && roomAgents[0]){
+      const id=++ephemeralId.current;
+      setEphemeral("…");
+      nubiRpc<string>("temporary_message",{agentId:roomAgents[0].id,content:text})
+        .then(reply=>{if(id===ephemeralId.current)setEphemeral(reply)})
+        .catch(e=>{if(id===ephemeralId.current)setEphemeral(String(e))});
+      return;
+    }
     send(text);
   };
 
@@ -471,6 +487,15 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
               return <div className="goal-step" key={message.id} data-phase={meta.phase}>
                 <small>{message.senderName} · <strong>{labels[meta.phase]}</strong> · {meta.tool}</small>
                 <div dir="auto">{message.content}</div>
+                {meta.phase==="verified" && meta.tool==="create_pdf" && <button type="button" className="btn btn-soft" onClick={async()=>{
+                  const file=message.content.split(" · ")[0];
+                  try{
+                    const bytes=await nubiRpc<string>("download_pdf",{agentId:message.senderId,file});
+                    const url=URL.createObjectURL(new Blob([Uint8Array.from(atob(bytes),c=>c.charCodeAt(0))],{type:"application/pdf"}));
+                    const link=document.createElement("a"); link.download=file;link.href=url;link.click();
+                    setTimeout(()=>URL.revokeObjectURL(url),30000);
+                  }catch(e){onNotify(String(e));}
+                }}>{locale==="pt-BR"?"Baixar PDF":"Download PDF"}</button>}
                 {meta.approval && pending.includes(meta.approval) && <div>
                   <p>{locale === "pt-BR" ? "Uma execução. O provedor de IA poderá receber o resultado." : "One execution. Your AI provider may receive the result."}</p>
                   <button type="button" className="btn btn-sm btn-soft" onClick={() => decide(meta.approval!, false)}>{tr.actions.deny}</button>
@@ -606,6 +631,10 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         </div>
 
         <form className="composer-bar" onSubmit={handleSend}>
+          <label className="mention-chip"><input type="checkbox" checked={temporary} onChange={e=>{ephemeralId.current++;setTemporary(e.target.checked);setEphemeral("")}}/>
+            {locale==="pt-BR"?"Temporário · sem ferramentas":"Temporary · no tools"}</label>
+          {temporary && <div role="status" style={{maxHeight:160,overflow:"auto",whiteSpace:"pre-wrap"}}>{ephemeral || (locale==="pt-BR"?"Uma resposta sem histórico local. O provedor recebe a pergunta.":"One response without local history. Your provider receives the question.")}</div>}
+          {roomId && <GoalControls key={roomId} room={roomId} pt={locale==="pt-BR"} onError={onNotify}/>}
           <div className="composer-mentions">
             <span className="composer-mentions-label">{tr.chat.mention}</span>
             <button type="button" className="mention-chip" onClick={() => insertMention("team")}>
@@ -633,10 +662,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             ))}
           </div>
           <div className="composer-row">
-            <button type="button" className="btn btn-sm btn-soft" aria-pressed={input.startsWith("/goal ")}
-              onClick={() => setInput(prev => prev.startsWith("/goal ") ? prev.slice(6) : "/goal " + prev)}>
-              {locale === "pt-BR" ? "Executar" : "Execute"}
-            </button>
+
             {liveAgentIds.length > 0 && (
               <button type="button" className="stop-btn" onClick={handleStop} data-testid="btn-stop-replies">
                 <Square size={11} fill="currentColor" aria-hidden="true" />
@@ -732,11 +758,14 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             </button>
           </form>
 
+          <label><input type="checkbox" checked={memoryOff} onChange={e=>nubiRpc<boolean>("memory_privacy",{disabled:e.target.checked}).then(setMemoryOff).catch(e=>onNotify(String(e)))}/>
+            {locale==="pt-BR"?"Pausar memória dos agentes":"Pause memory for all agents"}</label>
           <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
             {memories.slice(0, 12).map((mem) => (
               <div key={mem.id} className="memory-card">
                 <div className="memory-card-head">
                   <span className="badge badge-lavender">{mem.category}</span>
+                  <button type="button" className="btn btn-sm" onClick={()=>setEditing(mem)}>{locale==="pt-BR"?"Editar":"Edit"}</button>
                   <button
                     className="btn btn-sm btn-icon btn-plain"
                     onClick={() => handleDeleteMemory(mem.id)}
@@ -746,7 +775,14 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                     <Trash2 size={12} />
                   </button>
                 </div>
-                <div style={{ color: "var(--text-primary)", lineHeight: 1.45 }}>{mem.content}</div>
+                {editing?.id===mem.id ? <form onSubmit={e=>{
+                  e.preventDefault();
+                  nubiRpc("edit_memory",{id:mem.id,content:editing.content}).then(()=>{setEditing(undefined);loadMemories()}).catch(e=>onNotify(String(e)));
+                }}>
+                  <textarea className="input" aria-label={tr.chat.newMemory} value={editing.content} onChange={e=>setEditing({...editing,content:e.target.value})}/>
+                  <button className="btn btn-sm" type="submit">{tr.actions.save}</button>
+                  <button className="btn btn-sm" type="button" onClick={()=>setEditing(undefined)}>{tr.actions.cancel}</button>
+                </form>: <div style={{ color: "var(--text-primary)", lineHeight: 1.45 }}>{mem.content}</div>}
               </div>
             ))}
           </div>

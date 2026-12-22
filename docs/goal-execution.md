@@ -41,7 +41,7 @@ Em Workspace, abra as conexões de leitura. Guarde a credencial, teste a consult
 | telegram_identity | Token do bot | Nome de usuário do bot |
 | discord_identity | Token do bot | Nome de usuário do bot |
 
-Não há fluxo de renovação OAuth nem envio de mensagens por esses conectores. Tokens expirados precisam ser substituídos. O cofre e o gateway autenticado existentes protegem o acesso. Use apenas clientes de confiança.
+Não há fluxo de renovação OAuth nem envio de mensagens por esses conectores de leitura. Tokens expirados precisam ser substituídos. As ações revisadas de API (`gmail_api`, `calendar_api`, `drive_api`, `github_write`, `telegram_api`, `discord_api`) são permissões distintas: o Google usa o fluxo de app instalado com PKCE e renovação no cofre, e todo envio exige pedido explícito e recibo específico. O cofre e o gateway autenticado existentes protegem o acesso. Use apenas clientes de confiança.
 
 ## Validação
 

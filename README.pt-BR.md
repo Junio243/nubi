@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-8B76F6.svg" alt="Licença: Apache 2.0" /></a>
-  <img src="https://img.shields.io/badge/Status-Beta_Experimental_(v0.1.0--beta.3)-F59E0B.svg" alt="Status: Beta Experimental" />
+  <img src="https://img.shields.io/badge/Status-Beta_Experimental_(v0.1.0--beta.4)-F59E0B.svg" alt="Status: Beta Experimental" />
   <img src="https://img.shields.io/badge/Tauri-2.x-66B2FF.svg" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-Stable-4BC29F.svg" alt="Rust" />
   <img src="https://img.shields.io/badge/Plataforma-Windows%20%7C%20macOS%20%7C%20Linux-EDE8FF.svg" alt="Plataformas" />
@@ -29,13 +29,13 @@
   <a href="CONTRIBUTING.md">Contribuir</a>
 </p>
 
-> **Aviso de beta experimental:** O Nubi está atualmente na versão `v0.1.0-beta.3` (pré-lançamento experimental). **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
+> **Aviso de beta experimental:** O Nubi está atualmente na versão `v0.1.0-beta.4` (pré-lançamento experimental). **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
 
 ---
 
 ## Execução de objetivos na main
 
-Novos espaços começam vazios. Descreva o objetivo na tela inicial, revise a equipe e conecte um provedor. No chat, use **Executar** para exigir evidência. Experimente `/note relatorio.md`, pressione Shift+Enter e digite o texto para gravar e conferir o arquivo localmente. Veja [ferramentas, credenciais e limites](docs/goal-execution.md).
+Conecte um provedor e converse com o Nubi na tela inicial. Você pode criar uma equipe depois. Experimente “Crie o arquivo relatorio.md com o texto Pronto”. Confira caminho e conteúdo antes de aprovar. O chat exibe a gravação e a releitura. Em **Autonomia**, ajuste os limites de execução. As ações de navegador e PDF precisam de Node.js 22 e Chrome ou Chromium do Playwright. Veja [permissões e limites](docs/goal-execution.md).
 
 ## Mascotes e Agentes 3D Vivos
 

@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.4
 
-- Start empty and design the first team from a goal. Existing data stays in place.
-- Run bounded tool turns with chat approvals, workspace verification and an activity history. Add opt-in connectors, team creation, workflow drafts and scheduling.
-- Reject incomplete tool blocks, surface failed tasks and start interval jobs without a manual first run.
+- Start empty and design the first team from a goal. Existing data stays in place. A personal room opens on demand and executable requests in English and Portuguese run without `/goal`.
+- Run bounded tool turns with chat approvals, workspace verification and an activity history. The round budget adapts to the goal; checkpoints persist in SQLite and interrupted goals are recovered after a restart. Add opt-in connectors, team creation, workflow drafts and scheduling.
+- Reject incomplete tool blocks, surface failed tasks and start interval jobs without a manual first run. Explicit requests require specific receipts (branch and pull request, Gmail draft/reply/send, Telegram and Discord messages, calendar events).
+- Add approved Playwright sessions for dynamic pages: forms, tabs, upload, download, screenshots and verified PDF delivery in an isolated same-origin session with manual sign-in. Node.js and Chrome/Chromium are runtime dependencies.
+- Add reviewed provider actions for Gmail, Calendar, Drive, GitHub, Telegram and Discord, and Google Installed App OAuth with PKCE on a loopback listener and vault refresh.
+- Schedule daily work from chat, pause, resume and delete by name. Persist interval start times, add an authorized GitHub Actions monitor with de-duplicated alerts, and derive weekly reports from real task counts.
+- Add tray controls, a global memory pause that also blocks automatic lookup, per-call approvals and private turns without local history.
+- CI installs the `.deb` on Ubuntu, starts the desktop in an empty profile, loads the packaged browser worker and runs the agent browser against a local page. A real public GitHub read-only query runs on push.
 
 ## 0.1.0-beta.3
 

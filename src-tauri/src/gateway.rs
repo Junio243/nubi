@@ -184,6 +184,49 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 }),
             })
         }
+        "personal_room"=>{
+            if let Some(id)=core.db.get_setting("personal_room")?{
+                if let Ok(r)=core.db.get_room(&id){
+                    if r.agent_ids.first().is_some_and(|id|core.db.get_agent(id).is_ok()){return Ok(json!(r))}
+                }
+            }
+            let providers=core.db.list_providers(|k|core.vault.has_secret(k))?;
+            let p=providers.iter().filter(|p|p.enabled).find(|p|p.last_status=="ready"||p.has_secret)
+                .or_else(||providers.iter().find(|p|p.enabled && p.id=="ollama")).ok_or_else(||NubiError::Validation("Connect a provider".into()))?;
+            let a=core.db.create_agent(serde_json::from_value(json!({
+                "name":"Nubi","role":"Personal assistant","personality":"Warm, precise, proactive. Ask for clarification when details are missing.",
+                "avatarVariant":"nubi-core","accentColor":"#8B76F6","providerId":p.id,"model":p.default_model,
+                "autonomyLevel":"supervised","allowedTools":["remember_fact","read_file","write_file","browser_inspect","github_action","github_api","automation","create_team","delegate_task"]
+            }))?,&core.workspaces)?;
+            let r=core.db.create_room(CreateRoomInput{title:"Nubi".into(),kind:"direct".into(),goal:String::new(),agent_ids:vec![a.id]})?;
+            core.db.set_setting("personal_room",&r.id)?;
+            core.emit_event("agents.changed",json!({}));
+            Ok(json!(r))
+        }
+        "temporary_message"=>{
+            let agent=core.db.get_agent(&req_str(&args,"agentId")?)?;
+            let p=core.db.get_provider(&agent.provider_id,|k|core.vault.has_secret(k))?;
+            if !matches!(p.id.as_str(),"ollama"|"openai-compatible"|"lm-studio"|"grok"){
+                return Err(NubiError::Validation("Temporary chat needs an HTTP provider".into()))
+            }
+            let input=req_str(&args,"content")?;
+            crate::storage::reject_secret(&input)?;
+            let turns=[ChatTurn{role:"system".into(),content:"Temporary single-turn chat. No tools or memory available. Never claim actions.".into()},ChatTurn{role:"user".into(),content:input}];
+            let key=format!("temporary:{}",agent.id);
+            let active=core.register_turn(&key);
+            let result=execute_provider_turn(&p,&agent.model,&turns,std::path::Path::new(&agent.workspace_path),&core.vault,active.cancel_token(),&|_|{}).await;
+            core.release_turn(&key,active.cancel_token());
+            Ok(json!(result?.content))
+        }
+        "goal_budget"=>Ok(json!(core.budget()?)),
+        "set_goal_budget"=>{
+            let b=serde_json::from_value::<crate::orchestrator::session::Budget>(args)?.validated()?;
+            core.db.set_setting("goal_budget",&serde_json::to_string(&b)?)?;
+            Ok(json!(b))
+        }
+        "goal_runs"=>Ok(json!(core.db.checkpoints(&req_str(&args,"roomId")?)?)),
+        "pause_goal"=>Ok(json!(core.pause_room(&req_str(&args,"roomId")?))),
+        "resume_goal"=>Ok(json!(core.resume_run(&req_str(&args,"id")?).await?)),
         "cancel_turns" => {
             let room_id = opt_str(&args, "roomId");
             Ok(json!({ "cancelled": core.cancel_turns(room_id.as_deref()) }))
@@ -238,6 +281,11 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                     .store_memory(agent_id.as_deref(), &category, &content, tags, importance)?;
             Ok(serde_json::to_value(mem)?)
         }
+        "edit_memory"=>{core.db.edit_memory(&req_str(&args,"id")?,&req_str(&args,"content")?)?; Ok(json!(true))}
+        "memory_privacy"=>{
+            if let Some(off)=args["disabled"].as_bool(){core.db.set_setting("memory_off",if off{"true"}else{"false"})?}
+            Ok(json!(core.db.get_setting("memory_off")?.as_deref()==Some("true")))
+        }
         "delete_memory" => {
             let id = req_str(&args, "id")?;
             core.db.delete_memory(&id)?;
@@ -259,6 +307,16 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .workspaces
                 .list_files(&PathBuf::from(&agent.workspace_path), &rel_dir)?;
             Ok(serde_json::to_value(files)?)
+        }
+        "download_pdf"=>{
+            use base64::Engine;
+            let a=core.db.get_agent(&req_str(&args,"agentId")?)?;
+            let file=req_str(&args,"file")?;
+            let path=core.workspaces.resolve_confined_path(std::path::Path::new(&a.workspace_path),&file)?;
+            if !file.ends_with(".pdf")||path.metadata()?.len()>8*1024*1024{return Err(NubiError::Validation("Invalid PDF".into()))}
+            let bytes=std::fs::read(path)?;
+            if !bytes.starts_with(b"%PDF-"){return Err(NubiError::Validation("Invalid PDF".into()))}
+            Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)))
         }
         "read_workspace_file" => {
             let agent_id = req_str(&args, "agentId")?;
@@ -517,12 +575,17 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             )?;
             Ok(json!({ "saved": true }))
         }
+        "google_oauth"=>{
+            let url=crate::google::begin(core.clone(),req_str(&args,"name")?,req_str(&args,"clientId")?,req_str(&args,"clientSecret")?).await?;
+            Ok(json!(url))
+        }
         "connector_catalog" => Ok(json!(crate::connectors::SERVICES.iter().map(|name| {
             json!({"name":name,"configured":core.vault.has_secret(&format!("connector:{name}"))})
         }).collect::<Vec<_>>())),
         "connector_token" => {
             let name=req_str(&args,"name")?;
             let key=crate::connectors::key(&name)?;
+            core.vault.delete_secret(&format!("oauth:{name}"))?;
             if args["remove"]==true {core.vault.delete_secret(&key)?;}
             else {
                 let token=req_str(&args,"token")?;

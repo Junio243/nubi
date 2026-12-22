@@ -169,7 +169,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
 
     // 6. Verify persistent FTS5 memory creation in Chat Room
     await page.getByTestId("nav-rooms").click();
-    await page.getByTestId("chat-composer-input").fill("/note delivery.md\nVerified on disk");
+    await page.getByTestId("chat-composer-input").fill("Crie o arquivo delivery.md com o texto Verified on disk");
     await page.getByTestId("chat-send-btn").click();
     await page.getByRole("button",{name:"Approve",exact:true}).click();
     await expect(page.locator('.goal-step[data-phase="verified"]')).toContainText("delivery.md");
@@ -180,7 +180,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     const file = await rpc("read_workspace_file",{agentId:first.id,relativePath:"delivery.md"});
     expect(file.content).toBe("Verified on disk");
     await page.screenshot({path:"test-results/verified.png",animations:"disabled"});
-    await page.getByTestId("chat-composer-input").fill("/note delivery.md\nNot approved");
+    await page.getByTestId("chat-composer-input").fill("Create file delivery.md with text Not approved");
     await page.getByTestId("chat-send-btn").click();
     await page.getByRole("button",{name:"Deny",exact:true}).click();
     await expect(page.getByTestId("chat-message-error")).toBeVisible();
@@ -263,4 +263,22 @@ test("executes a real no-model workflow and reads its output",async ({request})=
   expect(run.stepResults.map((step:{status:string})=>step.status)).toEqual(["completed","completed"]);
   expect((await rpc("read_workspace_file",{agentId,relativePath:"result.md"})).content).toBe("Verified workflow output");
   expect((await rpc("list_memories",{agentId,query:"workflowreceipt"}))[0].content).toContain("workflowreceipt");
+});
+
+test("personal coordinator creates, pauses and removes a daily schedule in chat",async ({page})=>{
+ const rpc=client(page.request);
+ await page.getByTestId("launcher-quick-input").fill("Todos os dias às 8h, prepare meu relatório");
+ await page.getByTestId("ask-nubi").click();
+ const approve=page.getByRole("button",{name:"Approve",exact:true});
+ await expect(page.locator('.goal-step[data-phase="approval"]').last()).toContainText("08:00");
+ await approve.click();
+ const own=async()=> (await rpc("list_schedules")).filter((j:{name:string})=>j.name==="prepare meu relatório");
+ await expect.poll(async()=> (await own())[0]?.cronExpr).toBe("daily@08:00");
+ for(const verb of ["Pause","Exclua"]){
+   await page.getByTestId("chat-composer-input").fill(verb+" a automação prepare meu relatório");
+   await page.getByTestId("chat-send-btn").click();
+   await approve.click();
+   if(verb==="Pause")await expect.poll(async()=> (await own())[0]?.enabled).toBe(false);
+   else await expect.poll(own).toEqual([]);
+ }
 });

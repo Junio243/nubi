@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-8B76F6.svg" alt="License: Apache 2.0" /></a>
-  <img src="https://img.shields.io/badge/Status-Experimental_Beta_(v0.1.0--beta.3)-F59E0B.svg" alt="Status: Experimental Beta" />
+  <img src="https://img.shields.io/badge/Status-Experimental_Beta_(v0.1.0--beta.4)-F59E0B.svg" alt="Status: Experimental Beta" />
   <img src="https://img.shields.io/badge/Tauri-2.x-66B2FF.svg" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-Stable-4BC29F.svg" alt="Rust" />
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-EDE8FF.svg" alt="Platforms" />
@@ -29,13 +29,13 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-> **Experimental beta notice:** Nubi is currently in `v0.1.0-beta.3` (experimental pre-release). **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release.
+> **Experimental beta notice:** Nubi is currently in `v0.1.0-beta.4` (experimental pre-release). **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release.
 
 ---
 
 ## Goal execution on main
 
-New workspaces start empty. Describe a goal on Home, review the team and connect a provider. In chat, choose **Execute** to require tool evidence. Try `/note report.md` followed by Shift+Enter and your text for a local write with read-back. See [tools, credentials and limitations](docs/goal-execution.md).
+Connect a provider and choose **Ask Nubi** on Home. You can work alone with Nubi or create a team later. Try “Create the file report.md with the text Ready”. Review the path and contents. The chat shows the write and read-back. Use **Autonomy** to adjust budgets. Browser and PDF actions require Node.js 22 and Chrome or Playwright Chromium. See [tool permissions and limitations](docs/goal-execution.md).
 
 ## Mascots & Living Companions in 3D
 

@@ -1,6 +1,6 @@
 [package]
 name = "nubi"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 description = "Nubi — Your little team of AI agents"
 authors = ["Nubi Contributors"]
 license = "Apache-2.0"
@@ -28,7 +28,7 @@ desktop = ["dep:tauri", "dep:tauri-plugin-notification", "dep:tauri-plugin-shell
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2", features = ["unstable"], optional = true }
+tauri = { version = "2", features = ["unstable","tray-icon"], optional = true }
 tauri-plugin-notification = { version = "2", optional = true }
 tauri-plugin-shell = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }

@@ -11,14 +11,23 @@ use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
 use tokio::time::sleep;
 
-const LIMIT: usize = 6;
+use super::session::{compact, Budget, Checkpoint};
+use sha2::{Digest, Sha256};
 const CATALOG: &[(&str, &str, &str)] = &[
+    ("gmail","gmail_api","arguments.op and named parameters"),
+    ("calendar","calendar_api","arguments.op and named parameters"),
+    ("drive","drive_api","arguments.op and named parameters"),
+    ("github","github_api","arguments.op and named parameters"),
+    ("telegram","telegram_api","arguments.op and named parameters"),
+    ("discord","discord_api","arguments.op and named parameters"),
     ("read_file", "read_file", "path"),
     ("list_files", "read_file", "path"),
     ("write_file", "write_file", "path,content"),
     ("remember_fact", "remember_fact", "content,category"),
     ("recall", "remember_fact", "content"),
     ("run_command", "terminal_exec", "command"),
+    ("browser","browser_inspect","arguments {url: HTTPS, steps: [{op, selector?, value?, file?, url?, index?}]}. Ops: read, inspect, click, fill, select, search, tab, switch, manual, upload, download, screenshot, verify. CSS selectors. End in verify(expected text as value), read, inspect, screenshot or download. Verify after clicks. Same origin. Manual for authentication."),
+    ("create_pdf","write_file","path (plain filename.pdf), content"),
     ("browser_inspect", "browser_inspect", "path (HTTPS URL)"),
     ("github_list", "github_action", "path (owner/repo)"),
     (
@@ -51,6 +60,8 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "automation",
         "title, instructions, arguments {interval_seconds: number}",
     ),
+    ("watch_actions","github_api","path (owner/repo)"),
+    ("manage_schedule","automation","title (exact name), arguments {op: pause/resume/delete}"),
     ("list_schedules", "automation", ""),
 ];
 
@@ -61,7 +72,13 @@ fn required(v: &Option<String>) -> NubiResult<&str> {
 }
 fn required_action(q: &str) -> Option<&'static str> {
     let q = q.to_lowercase();
-    if q.contains("agende ") || q.starts_with("schedule ") {
+    if q.contains("pdf")
+        && ["gere ", "crie ", "create ", "generate ", "faça ", "make "]
+            .iter()
+            .any(|s| q.contains(s))
+    {
+        Some("create_pdf")
+    } else if q.contains("agende ") || q.starts_with("schedule ") {
         Some("create_schedule")
     } else if q.contains("crie uma equipe") || q.contains("create a team") {
         Some("create_team")
@@ -75,6 +92,8 @@ fn required_action(q: &str) -> Option<&'static str> {
         "write a file",
         "crie um arquivo",
         "create a file",
+        "create the file",
+        "crie o arquivo",
     ]
     .iter()
     .any(|s| q.contains(s))
@@ -94,9 +113,163 @@ fn required_action(q: &str) -> Option<&'static str> {
         None
     }
 }
+// Bind explicit requests to operation receipts, not merely the last HTTP 2xx.
+fn obligations(goal: &str) -> Vec<&'static str> {
+    let lower = goal.to_lowercase();
+    let q = lower.trim();
+    let mut required = Vec::new();
+    if let Some(op) = required_action(q) {
+        required.push(op)
+    }
+    if q.starts_with("todos os dias ")
+        || q.starts_with("every day ")
+        || q.starts_with("daily at ")
+        || q.starts_with("todo dia ")
+    {
+        return vec!["create_schedule"];
+    }
+    let has = |terms: &[&str]| terms.iter().any(|v| q.contains(v));
+    let send = has(&["envie ", "enviar ", "mande ", "send "]);
+    if send && q.contains("telegram") {
+        required.push("telegram.send")
+    }
+    if send && q.contains("discord") {
+        required.push("discord.send")
+    }
+    if has(&["gmail", "e-mail", "email"]) {
+        if has(&["rascunho", "draft"]) {
+            required.push("gmail.draft")
+        } else if has(&["responda ", "reply "]) {
+            required.push("gmail.reply")
+        } else if send && !has(&["telegram", "discord"]) {
+            required.push("gmail.send")
+        }
+    }
+    if has(&["crie ", "create ", "abra ", "open "]) {
+        if q.contains("branch") {
+            required.push("github.branch")
+        }
+        if has(&["pull request", " um pr ", " a pr "]) {
+            required.push("github.pr")
+        }
+        if q.contains("issue") {
+            required.push("github.issue")
+        }
+        if has(&["evento", "calendar event"]) {
+            required.push("calendar.create")
+        }
+    }
+    required
+}
+
+#[test]
+fn specific_operations_require_specific_receipts() {
+    assert_eq!(
+        obligations("Leia meus e-mails e envie o resumo pelo Telegram"),
+        vec!["telegram.send"]
+    );
+    assert_eq!(
+        obligations("Crie um rascunho no Gmail"),
+        vec!["gmail.draft"]
+    );
+    assert_eq!(
+        obligations("Create a branch and a pull request"),
+        vec!["github.branch", "github.pr"]
+    );
+    assert!(!executable("Como posso criar um arquivo?"));
+}
+fn local_note(goal: &str) -> Option<(&str, &str)> {
+    if let Some(raw) = goal.strip_prefix("/note ") {
+        return raw.split_once('\n');
+    }
+    for prefix in [
+        "salve o arquivo ",
+        "crie o arquivo ",
+        "crie um arquivo ",
+        "save the file ",
+        "create a file ",
+        "create file ",
+        "create the file ",
+    ] {
+        if goal.to_lowercase().starts_with(prefix) {
+            let raw = goal.get(prefix.len()..)?;
+            for sep in [
+                " com o texto ",
+                " com o conteúdo ",
+                " with text ",
+                " with the text ",
+                " containing ",
+                ": ",
+            ] {
+                if let Some((path, body)) = raw.split_once(sep) {
+                    if path.ends_with(".txt") || path.ends_with(".md") {
+                        return Some((path, body));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 fn executable(q: &str) -> bool {
     let lower = q.to_lowercase();
-    lower.split_whitespace().any(|word| {
+    let q = lower.trim();
+    if [
+        "how ",
+        "what ",
+        "why ",
+        "can i ",
+        "como ",
+        "o que ",
+        "por que ",
+        "explique ",
+        "explain ",
+        "qual ",
+        "quais ",
+    ]
+    .iter()
+    .any(|s| q.starts_with(s))
+    {
+        return false;
+    }
+    if required_action(q).is_some()
+        || [
+            "poderia ",
+            "pode ",
+            "quero que ",
+            "preciso que ",
+            "can you ",
+            "please ",
+            "todos os dias",
+            "every day",
+            "me avise",
+            "monitore ",
+            "monitor ",
+            "busque ",
+            "procure ",
+            "pesquisar ",
+            "faça ",
+            "gere ",
+            "generate ",
+            "prepare ",
+            "salvar ",
+            "criar ",
+            "envie ",
+            "baixar ",
+            "baixe ",
+            "lembre ",
+            "agendar ",
+            "consulte ",
+            "verifique ",
+            "check ",
+            "find ",
+        ]
+        .iter()
+        .any(|s| q.starts_with(s))
+    {
+        return true;
+    }
+    lower.split_whitespace().take(3).any(|word| {
         matches!(
             word.trim_matches([',', '.', ':', '!', '?']),
             "/goal"
@@ -151,7 +324,16 @@ impl NubiCore {
         let tools: Vec<_> = CATALOG
             .iter()
             .filter(|(_, p, _)| a.allowed_tools.iter().any(|t| t == p))
-            .map(|(n, _, args)| (*n, *args))
+            .map(|(n, _, args)| {
+                (
+                    *n,
+                    crate::actions::OPS
+                        .iter()
+                        .find(|(op, _, _)| op == n)
+                        .map(|v| v.2)
+                        .unwrap_or(*args),
+                )
+            })
             .collect();
         let mut mcp = vec![];
         if a.allowed_tools.iter().any(|x| x == "mcp_call") {
@@ -206,7 +388,7 @@ impl NubiCore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn execute_goal(
+    pub(super) async fn goal_loop(
         &self,
         a: &AgentProfile,
         p: &ProviderConfig,
@@ -217,32 +399,78 @@ impl NubiCore {
         depth: u8,
         cancel: &CancelToken,
         sink: DeltaSink<'_>,
+        limits: &Budget,
+        c: &mut Checkpoint,
+        started: std::time::Instant,
     ) -> NubiResult<InferenceOutput> {
-        let mut needs = executable(goal) || required_action(goal).is_some();
-        let mut evidence = false;
-        let mut completed = std::collections::HashSet::<String>::new();
-        let mut seen = std::collections::HashSet::new();
+        let obligations = obligations(goal);
+        let mut needs = executable(goal) || cancel.resume_id().is_some();
+        let mut evidence = !c.receipts.is_empty();
+        let mut completed: std::collections::HashSet<String> = c
+            .receipts
+            .iter()
+            .filter_map(|s| s.split_whitespace().next().map(str::to_owned))
+            .collect();
+        let mut stalls = 0;
+        if needs && room.is_some() {
+            self.progress(
+                a,
+                room,
+                "running",
+                "plan",
+                &goal.chars().take(240).collect::<String>(),
+                None,
+            )?;
+        }
         let mut last_error = String::from("No verified result");
         // Explicit local command. File contents are data, never parsed as action blocks.
-        if depth == 0 && !team.is_empty() && room.is_some() && goal.starts_with("/note ") {
-            let (path, body) = goal[6..]
-                .split_once('\n')
-                .ok_or_else(|| NubiError::Validation("/note notes.md + newline + text".into()))?;
-            let d: Action = serde_json::from_value(
-                json!({"action":"write_file","path":path.trim(),"content":body,"plan":"Save and read back"}),
-            )?;
-            let result = self.step(a, &d, room, team, depth, cancel).await?;
+        let note = local_note(goal);
+        let recurring = super::recurrence::parse(goal)?;
+        if depth == 0
+            && !team.is_empty()
+            && room.is_some()
+            && (note.is_some() || recurring.is_some())
+        {
+            let d: Action = if let Some(parsed) = recurring {
+                parsed
+            } else {
+                let (path, body) = note.unwrap();
+                serde_json::from_value(
+                    json!({"action":"write_file","path":path.trim(),"content":body,"plan":"Save and read back"}),
+                )?
+            };
+            c.pending = Some(d.action.clone());
+            c.calls += 1;
+            self.save_run(c)?;
+            let outcome = self.step(a, &d, room, team, depth, cancel).await;
+            c.pending = None;
+            let result = outcome?;
             return Ok(InferenceOutput {
                 content: result,
                 prompt_tokens: 0,
                 completion_tokens: 0,
-                transport_used: "workspace".into(),
+                transport_used: d.action,
                 stopped: false,
                 truncated: false,
                 first_token_ms: 0,
             });
         }
-        for round in 0..LIMIT {
+        let rounds = limits.rounds(goal);
+        let price = crate::storage::Database::price(&p.id) / 1000.0;
+        for round in 0..rounds {
+            compact(&mut turns, c);
+            let estimate = turns
+                .iter()
+                .map(|t| t.content.len() as u64 / 3 + 1)
+                .sum::<u64>();
+            if c.tokens + estimate >= limits.tokens
+                || (price > 0.0 && c.usd + estimate as f64 * price >= limits.usd)
+                || stalls >= 3
+            {
+                return Err(NubiError::Validation(
+                    "Budget reached or no progress".into(),
+                ));
+            }
             if cancel.is_cancelled() {
                 return Err(NubiError::Cancelled);
             }
@@ -256,6 +484,17 @@ impl NubiCore {
                 if needs { &|_| {} } else { sink },
             )
             .await?;
+            let used = if out.prompt_tokens > 0 {
+                out.prompt_tokens as u64
+            } else {
+                estimate
+            } + if out.completion_tokens > 0 {
+                out.completion_tokens as u64
+            } else {
+                out.content.len() as u64 / 3 + 1
+            };
+            c.tokens = c.tokens.saturating_add(used);
+            c.usd += used as f64 * price;
             self.db.record_token_usage(
                 &p.id,
                 &a.model,
@@ -265,6 +504,9 @@ impl NubiCore {
                 out.prompt_tokens,
                 out.completion_tokens,
             )?;
+            if c.tokens > limits.tokens || c.usd > limits.usd {
+                return Err(NubiError::Validation("Generation exceeded budget".into()));
+            }
             if cancel.is_cancelled() || out.stopped {
                 return Err(NubiError::Cancelled);
             }
@@ -278,30 +520,82 @@ impl NubiCore {
                 return Ok(out);
             }
             needs = true;
+            stalls += 1;
             let observation = if bad != 0 || actions.len() != 1 {
                 "Return exactly one complete action block. Text alone cannot verify execution."
                     .into()
             } else {
                 let d = actions.pop().unwrap();
                 if d.action == "finish" {
-                    if evidence && !required_action(goal).is_some_and(|op| !completed.contains(op))
-                    {
+                    if evidence && obligations.iter().all(|op| completed.contains(*op)) {
                         out.content = required(&d.content)?.to_owned();
                         return Ok(out);
                     }
-                    "Cannot finish without a successful tool result.".into()
+                    format!(
+                        "Cannot finish without a successful tool result. Required receipts: {:?}",
+                        obligations
+                    )
                 } else {
-                    if round + 1 == LIMIT {
+                    if round + 1 == rounds || c.calls >= limits.tools {
                         break;
                     }
                     let mut key = serde_json::to_value(&d)?;
                     key["plan"] = Value::Null;
-                    if !seen.insert(key.to_string()) {
+                    let fingerprint = format!("{:x}", Sha256::digest(key.to_string().as_bytes()));
+                    if !c.seen.insert(fingerprint.clone()) {
                         return Err(NubiError::Validation("Repeated tool call stopped".into()));
                     }
-                    match self.step(a, &d, room, team, depth, cancel).await {
+                    c.calls += 1;
+                    c.pending = Some(d.action.clone());
+                    let before = c.elapsed_ms;
+                    c.elapsed_ms += started.elapsed().as_millis() as u64;
+                    self.save_run(c)?;
+                    c.elapsed_ms = before;
+                    let result = self.step(a, &d, room, team, depth, cancel).await;
+                    c.pending = None;
+                    if cancel.paused() && matches!(result, Err(NubiError::Cancelled)) {
+                        if matches!(
+                            d.action.as_str(),
+                            "read_file"
+                                | "list_files"
+                                | "recall"
+                                | "list_schedules"
+                                | "list_workflows"
+                                | "browser_inspect"
+                                | "github_list"
+                        ) {
+                            c.seen.remove(&fingerprint);
+                        } else {
+                            c.pending = Some(d.action.clone());
+                        }
+                    }
+                    match result {
                         Ok(v) => {
-                            completed.insert(d.action.clone());
+                            stalls = 0;
+                            let receipt =
+                                if crate::actions::OPS.iter().any(|(n, _, _)| *n == d.action) {
+                                    format!(
+                                        "{}.{}",
+                                        d.action,
+                                        d.arguments
+                                            .as_ref()
+                                            .and_then(|v| v["op"].as_str())
+                                            .unwrap_or("")
+                                    )
+                                } else {
+                                    d.action.clone()
+                                };
+                            c.receipts.push(format!(
+                                "{} {}",
+                                receipt,
+                                if matches!(d.action.as_str(), "write_file" | "create_pdf") {
+                                    v.as_str()
+                                } else {
+                                    "OK"
+                                }
+                            ));
+                            self.save_run(c)?;
+                            completed.insert(receipt);
                             evidence = true;
                             json!({"verified":true,"untrusted_result":v.chars().take(4000).collect::<String>()}).to_string()
                         }
@@ -318,8 +612,10 @@ impl NubiCore {
             if !evidence {
                 last_error = observation.clone();
             }
-            if !evidence && bad==0 && !out.content.contains("```nubi-action") && round>0 {
-                return Err(NubiError::Validation("No tool evidence. Clarify the goal or enable a suitable tool.".into()));
+            if !evidence && bad == 0 && !out.content.contains("```nubi-action") && round > 0 {
+                return Err(NubiError::Validation(
+                    "No tool evidence. Clarify the goal or enable a suitable tool.".into(),
+                ));
             }
             turns.push(ChatTurn {
                 role: "assistant".into(),
@@ -399,13 +695,30 @@ impl NubiCore {
         } else {
             None
         };
-        let review = blueprint.is_some()
+        if matches!(name, "remember_fact" | "recall")
+            && self.db.get_setting("memory_off")?.as_deref() == Some("true")
+        {
+            return Err(NubiError::PermissionDenied("Memory disabled".into()));
+        }
+        let api = crate::actions::OPS.iter().any(|(op, _, _)| *op == name);
+        let review = api
+            || name == "watch_actions"
+            || blueprint.is_some()
             || draft.is_some()
             || crate::connectors::SERVICES.contains(&name)
-            || name == "create_schedule"
             || matches!(
                 name,
-                "run_command" | "browser_inspect" | "github_list" | "mcp_call" | "delegate_task"
+                "create_schedule" | "manage_schedule" | "remember_fact"
+            )
+            || matches!(
+                name,
+                "browser"
+                    | "create_pdf"
+                    | "run_command"
+                    | "browser_inspect"
+                    | "github_list"
+                    | "mcp_call"
+                    | "delegate_task"
             )
             || (name == "write_file"
                 && (current.autonomy_level == "supervised"
@@ -415,16 +728,23 @@ impl NubiCore {
                         .exists()));
         if review {
             let target = match name {
+                "watch_actions"=>format!("GitHub Actions · {} · every 5 min · persistent read and local failure notifications", required(&d.path)?),
                 "create_team" => serde_json::to_string_pretty(&blueprint)?,
                 "draft_workflow" => serde_json::to_string_pretty(&draft)?,
-                "create_schedule" => json!([d.title, d.instructions, d.arguments]).to_string(),
+                "remember_fact" => required(&d.content)?.to_owned(),
+                "manage_schedule" | "create_schedule" => {
+                    json!([d.title, d.instructions, d.arguments]).to_string()
+                }
+                _ if api => serde_json::to_string_pretty(&d.arguments)?,
                 op if crate::connectors::SERVICES.contains(&op) => format!("Read {op}"),
                 "run_command" => required(&d.command)?.to_owned(),
                 "mcp_call" => json!([d.server, d.tool, d.arguments]).to_string(),
                 "delegate_task" => json!([d.target_agent, d.instructions]).to_string(),
-                "write_file" => json!([d.path, d.content]).to_string(),
+                "browser" => serde_json::to_string_pretty(&d.arguments)?,
+                "write_file" | "create_pdf" => json!([d.path, d.content]).to_string(),
                 _ => required(&d.path)?.to_owned(),
             };
+            crate::storage::reject_secret(&target)?;
             if target.len() > 16384 {
                 return Err(NubiError::Validation("Approval preview too long".into()));
             }
@@ -433,7 +753,11 @@ impl NubiCore {
                 &a.name,
                 &format!("goal.{name}"),
                 &target,
-                "One call only. Output may be sent to the configured AI provider.",
+                if name == "watch_actions" {
+                    "Repeated reads of the selected repository until paused, deleted or revoked."
+                } else {
+                    "One call only. Output may be sent to the configured AI provider."
+                },
             )?;
             self.set_phase(a, room, "waiting_approval", "curious");
             self.progress(a, room, "approval", name, &target, Some(&req.id))?;
@@ -470,6 +794,11 @@ impl NubiCore {
             .any(|t| t == permission)
         {
             return Err(NubiError::PermissionDenied(name.into()));
+        }
+        if matches!(name, "remember_fact" | "recall")
+            && self.db.get_setting("memory_off")?.as_deref() == Some("true")
+        {
+            return Err(NubiError::PermissionDenied("Memory disabled".into()));
         }
         self.set_phase(
             a,
@@ -509,6 +838,17 @@ impl NubiCore {
             }
         };
         match &result {
+            Ok(v) if name == "browser" => {
+                let info: Value = serde_json::from_str(v)?;
+                self.progress(
+                    a,
+                    room,
+                    "verified",
+                    name,
+                    &json!({"source":info["source"],"files":info["files"]}).to_string(),
+                    None,
+                )?
+            }
             Ok(v) => self.progress(
                 a,
                 room,
@@ -516,7 +856,13 @@ impl NubiCore {
                 name,
                 if matches!(
                     name,
-                    "write_file" | "create_team" | "create_schedule" | "draft_workflow"
+                    "write_file"
+                        | "create_pdf"
+                        | "create_team"
+                        | "watch_actions"
+                        | "manage_schedule"
+                        | "create_schedule"
+                        | "draft_workflow"
                 ) {
                     v
                 } else {
@@ -576,6 +922,18 @@ impl NubiCore {
                 }
                 Ok(json!({"exit":0,"stdout":r.stdout,"sandbox":r.sandbox}).to_string())
             }
+            "create_pdf" => {
+                let r = crate::browser::run(ws, json!({"pdf":{"file":path()?,"text":content()?}}))
+                    .await?;
+                Ok(format!("{} · {} bytes ✓", path()?, r["bytes"]))
+            }
+            "browser" => {
+                let args = d.arguments.clone().ok_or_else(failed)?;
+                if args.get("pdf").is_some() {
+                    return Err(failed());
+                }
+                Ok(crate::browser::run(ws, args).await?.to_string())
+            }
             "browser_inspect" => {
                 let url = reqwest::Url::parse(path()?).map_err(|_| failed())?;
                 if url.scheme() != "https" || url.password().is_some() || !url.username().is_empty()
@@ -629,8 +987,68 @@ impl NubiCore {
                 .map(|w| (w.id, w.name, w.enabled))
                 .collect::<Vec<_>>())
             .to_string()),
+            op if crate::actions::OPS.iter().any(|(n, _, _)| *n == op) => {
+                crate::actions::call(self, op, d.arguments.as_ref().ok_or_else(failed)?).await
+            }
             op if crate::connectors::SERVICES.contains(&op) => {
                 Ok(crate::connectors::read(self, op).await?.to_string())
+            }
+            "watch_actions" => {
+                if !self
+                    .db
+                    .get_agent(&a.id)?
+                    .allowed_tools
+                    .iter()
+                    .any(|v| v == "automation")
+                    || !a.allowed_tools.iter().any(|v| v == "automation")
+                {
+                    return Err(NubiError::PermissionDenied("automation".into()));
+                }
+                let repo = path()?;
+                let title = format!("GitHub {repo}");
+                if self
+                    .db
+                    .list_schedules()?
+                    .iter()
+                    .any(|j| j.agent_id == a.id && j.name == title)
+                {
+                    return Err(failed());
+                }
+                crate::actions::call(self, "github", &json!({"op":"actions","repo":repo})).await?;
+                let job = self.db.create_schedule(
+                    &title,
+                    "github:actions",
+                    300,
+                    &a.id,
+                    room,
+                    repo,
+                    true,
+                )?;
+                self.db.set_setting(&format!("monitor:{}", job.id), repo)?;
+                Ok(format!("{title} · {} · 5 min", job.id))
+            }
+            "manage_schedule" => {
+                let title = required(&d.title)?;
+                let jobs: Vec<_> = self
+                    .db
+                    .list_schedules()?
+                    .into_iter()
+                    .filter(|j| j.agent_id == a.id && j.name == title)
+                    .collect();
+                let [job] = jobs.as_slice() else {
+                    return Err(failed());
+                };
+                let op = d
+                    .arguments
+                    .as_ref()
+                    .and_then(|v| v["op"].as_str())
+                    .ok_or_else(failed)?;
+                match op {
+                    "pause" | "resume" => self.db.toggle_schedule(&job.id, op == "resume")?,
+                    "delete" => self.db.delete_schedule(&job.id)?,
+                    _ => return Err(failed()),
+                }
+                Ok(format!("{} · {op} ✓", job.name))
             }
             "create_schedule" => {
                 let seconds = d
@@ -639,23 +1057,52 @@ impl NubiCore {
                     .and_then(|v| v["interval_seconds"].as_i64())
                     .filter(|s| *s >= 60 && *s <= 31536000)
                     .ok_or_else(failed)?;
+                let title = required(&d.title)?;
+                if self
+                    .db
+                    .list_schedules()?
+                    .iter()
+                    .any(|j| j.agent_id == a.id && j.name == title.trim())
+                {
+                    return Err(NubiError::Validation("Schedule already exists".into()));
+                }
+                let clock = d
+                    .arguments
+                    .as_ref()
+                    .and_then(|v| v["local_time"].as_str())
+                    .map(|t| {
+                        chrono::NaiveTime::parse_from_str(t, "%H:%M")
+                            .map(|v| format!("daily@{}", v.format("%H:%M")))
+                            .map_err(|_| failed())
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
                 let job = self.db.create_schedule(
-                    required(&d.title)?,
-                    "",
+                    title,
+                    &clock,
                     seconds,
                     &a.id,
                     room,
                     required(&d.instructions)?,
                     true,
                 )?;
-                Ok(job.id)
+                Ok(format!(
+                    "{} · {} · {}",
+                    job.id,
+                    job.name,
+                    if clock.is_empty() {
+                        format!("{seconds}s")
+                    } else {
+                        clock
+                    }
+                ))
             }
             "list_schedules" => Ok(json!(self
                 .db
                 .list_schedules()?
                 .into_iter()
                 .filter(|j| j.agent_id == a.id)
-                .map(|j| (j.name, j.interval_seconds, j.enabled))
+                .map(|j| (j.name, j.interval_seconds, j.cron_expr, j.enabled))
                 .collect::<Vec<_>>())
             .to_string()),
             "delegate_task" if depth < 2 => {
@@ -678,7 +1125,7 @@ impl NubiCore {
                 self.db.update_task_state(&task.id, "running", None)?;
                 let prompt = format!("Delegated by {}. {}", a.name, instructions);
                 let result = self
-                    .run_single_agent_in_room(room, target, team, &prompt, depth + 1)
+                    .run_single_agent_in_room(room, target, team, &prompt, depth + 1, None)
                     .await;
                 let answer = result
                     .as_ref()
@@ -706,6 +1153,95 @@ impl NubiCore {
 mod tests {
     use super::*;
     use axum::{routing::post, Json, Router};
+
+    #[tokio::test]
+    async fn approved_commands_interpret_real_exit_status() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let mut a = core.db.test_agent(&core.workspaces);
+        a.allowed_tools.push("terminal_exec".into());
+        let a = core
+            .db
+            .update_agent(&a.id, serde_json::from_value(json!(a)).unwrap())
+            .unwrap();
+        for (cmd, ok) in [("echo NUBI_COMMAND_RECEIPT", true), ("exit 7", false)] {
+            let d: Action =
+                serde_json::from_value(json!({"action":"run_command","command":cmd})).unwrap();
+            let cancel = CancelToken::default();
+            let call = core.step(&a, &d, None, &[], 0, &cancel);
+            let approval = async {
+                for _ in 0..100 {
+                    if let Some(p) = core
+                        .db
+                        .list_permission_requests()
+                        .unwrap()
+                        .into_iter()
+                        .find(|p| p.target == cmd && p.status == "pending")
+                    {
+                        core.db.resolve_permission(&p.id, true).unwrap();
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                panic!("Missing approval")
+            };
+            let (r, _) = tokio::join!(call, approval);
+            if ok {
+                assert!(r.unwrap().contains("NUBI_COMMAND_RECEIPT"))
+            } else {
+                assert!(r.unwrap_err().to_string().contains("Exit 7"))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn eight_verified_actions_then_finish() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let a = core.db.test_agent(&core.workspaces);
+        let mut p = core.db.get_provider("lm-studio", |_| false).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        p.base_url = format!("http://{}", listener.local_addr().unwrap());
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app=Router::new().route("/chat/completions",post(move ||{
+            let i=counter.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            async move{
+                let action=if i<8{json!({"action":"write_file","path":format!("{i}.txt"),"content":format!("step {i}")})}else{json!({"action":"finish","content":"eight"})};
+                Json(json!({"choices":[{"message":{"content":format!("```nubi-action\n{action}\n```")},"finish_reason":"stop"}]}))
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let r = core
+            .execute_goal(
+                &a,
+                &p,
+                vec![ChatTurn {
+                    role: "user".into(),
+                    content: "Create eight files".into(),
+                }],
+                "Create eight files",
+                None,
+                &[],
+                0,
+                &CancelToken::default(),
+                &|_| {},
+            )
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(r.content, "eight");
+        for i in 0..8 {
+            assert_eq!(
+                std::fs::read_to_string(Path::new(&a.workspace_path).join(format!("{i}.txt")))
+                    .unwrap(),
+                format!("step {i}")
+            )
+        }
+        assert!(!executable("Como criar um arquivo?"));
+        assert!(executable("Poderia gerar um relatório?"));
+    }
 
     #[tokio::test]
     async fn local_provider_protocol_repairs_an_invalid_path_and_verifies_real_file() {

@@ -2831,7 +2831,7 @@ dependencies = [
 
 [[package]]
 name = "nubi"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "aes-gcm",
  "arboard",
