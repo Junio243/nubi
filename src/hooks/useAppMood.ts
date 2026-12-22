@@ -3,6 +3,7 @@ import { MascotActivity, MascotMood } from "../components/NubiMascot";
 
 /** The last turn lifecycle event the app saw, used for short-lived mascot reactions. */
 export interface TurnPulse {
+  agentId?: string;
   phase: "started" | "completed" | "failed" | "stopped";
   at: number;
 }

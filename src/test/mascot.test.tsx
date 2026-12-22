@@ -1,11 +1,12 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { act, render, renderHook, screen } from "@testing-library/react";
 import {
-  ACCESSORY_OPTIONS,
+  ACCESSORY_OPTIONS, CHARACTER_PRESETS, describeAvatar, faceParts, faceStyle,
   EYE_OPTIONS,
   NubiMascot,
   SPECIES_OPTIONS,
 } from "../components/NubiMascot";
+import { CompanionRoom } from "../components/CompanionRoom";
 import { AgentAvatar } from "../components/MascotWidgets";
 import { TurnPulse, useAppMood } from "../hooks/useAppMood";
 import { t } from "../i18n/translations";
@@ -33,7 +34,40 @@ const ZEPHYR: AgentProfile = {
 
 const svgMarkup = (container: HTMLElement) => container.querySelector("svg")?.innerHTML ?? "";
 
+describe("CompanionRoom", () => {
+  it("only signals collaboration for active agents in the same room", () => {
+    const agents: AgentProfile[] = [
+      {...ZEPHYR, id:"a", status:"working"},
+      {...ZEPHYR, id:"b", status:"thinking"},
+      {...ZEPHYR, id:"c"},
+    ];
+    const room = (b:string) => <CompanionRoom agents={agents} liveRooms={{a:"same",b}} locale="en" tr={t("en")} pulse={null} onChat={vi.fn()} onEdit={vi.fn()}/>;
+    const {container, rerender} = render(room("other"));
+    expect(container.querySelectorAll('[data-activity="collaborating"]')).toHaveLength(0);
+    rerender(room("same"));
+    expect(container.querySelectorAll('[data-activity="collaborating"]')).toHaveLength(2);
+  });
+});
+
 describe("NubiMascot", () => {
+  it("has a preset per species and preserves independent expressions and accessories", () => {
+    expect(new Set(CHARACTER_PRESETS.map(p => p.species))).toEqual(new Set(SPECIES_OPTIONS.map(s => s.id)));
+    for (const {id} of EYE_OPTIONS) {
+      for (const mouth of ["smile", "joy", "wonder", "pout"] as const) {
+        const saved = describeAvatar("owl", "none", faceStyle(id, mouth));
+        expect(saved.accessory).toBe("none");
+        expect(faceParts(saved.eyes)).toEqual([id, mouth]);
+      }
+    }
+  });
+
+  it("shows the selected face again when the activity ends", () => {
+    const {container, rerender} = render(<AgentAvatar agent={{...ZEPHYR, avatarEyes:"wink-joy"}} activity="resting"/>);
+    expect(container.querySelector("svg")).toHaveAttribute("data-mood","sleepy");
+    rerender(<AgentAvatar agent={{...ZEPHYR, avatarEyes:"wink-joy"}} />);
+    expect(container.querySelector("svg")).toHaveAttribute("data-expression","joy");
+    expect(container.querySelector("svg")).toHaveAttribute("data-activity","idle");
+  });
   it("is a named image when labelled, and purely decorative without a label", () => {
     const { unmount } = render(<NubiMascot size={48} mood="happy" label="Nubi, the cloud" />);
     expect(screen.getByRole("img", { name: "Nubi, the cloud" })).toBeInTheDocument();

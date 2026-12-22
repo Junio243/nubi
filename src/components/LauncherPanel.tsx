@@ -10,7 +10,8 @@ import {
 import { nubiRpc } from "../api/bridge";
 import { Locale, TranslationTable } from "../i18n/translations";
 import { TurnPulse } from "../hooks/useAppMood";
-import { AgentAvatar, HeroCard } from "./MascotWidgets";
+import { CompanionRoom } from "./CompanionRoom";
+import { HeroCard } from "./MascotWidgets";
 import { NubiMascot, Species } from "./NubiMascot";
 import {
   ArrowRight,
@@ -18,19 +19,14 @@ import {
   GitFork,
   KeyRound,
   MessageSquare,
-  Plug,
   Sparkles,
   Users,
   Wand2,
 } from "lucide-react";
 
-const TEAM_BUSY: Record<string, "thinking" | "working" | "waiting_approval" | "idle"> = {
-  thinking: "thinking",
-  working: "working",
-  waiting_approval: "waiting_approval",
-};
-
 interface LauncherPanelProps {
+  liveRooms: Record<string,string>;
+  onEdit: (agent:AgentProfile) => void;
   locale: Locale;
   tr: TranslationTable;
   agents: AgentProfile[];
@@ -64,6 +60,8 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
   onOpenAutomations,
   onOpenCreatorWithPrompt,
   onOpenChatWithAgent,
+  onEdit,
+  liveRooms,
 }) => {
   const [quickPrompt, setQuickPrompt] = useState("");
   const [tasks, setTasks] = useState<AgentTask[]>([]);
@@ -80,11 +78,9 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
     return () => {
       active = false;
     };
-  }, [agents.length]);
+  }, [agents.length, pulse?.at]);
 
   const connectedProviders = providers.filter((p) => p.lastStatus === "ready" || p.hasSecret).length;
-  const busyAgents = agents.filter((a) => a.status === "thinking" || a.status === "working");
-  const isCollaborating = busyAgents.length > 1;
 
   const stats = [
     { label: tr.labels.activeAgents, value: String(agents.length), icon: <Users size={18} /> },
@@ -133,7 +129,7 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
   };
 
   return (
-    <div className="animate-in" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+    <div className="animate-in home-layout" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       <HeroCard
         locale={locale}
         tr={tr}
@@ -166,29 +162,11 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
         </button>
       </form>
 
-      {/* Friendly onboarding nudge when no provider is connected yet */}
-      {connectedProviders === 0 && (
-        <div className="onboarding-banner" role="region" aria-label={tr.launcher.onboardingTitle}>
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flex: 1, minWidth: 240 }}>
-            <NubiMascot size={54} variant="star" mood="curious" activity="curious" label="" />
-            <div>
-              <div style={{ fontWeight: 750, fontSize: "0.95rem" }}>{tr.launcher.onboardingTitle}</div>
-              <div style={{ fontSize: "0.82rem", color: "var(--text-secondary)", marginTop: 2 }}>
-                {tr.launcher.onboardingBody}
-              </div>
-            </div>
-          </div>
-          <button className="btn btn-primary btn-sm" onClick={onOpenProviders}>
-            <Plug size={14} aria-hidden="true" />
-            {tr.launcher.onboardingAction}
-          </button>
-        </div>
-      )}
-
+      <CompanionRoom liveRooms={liveRooms} agents={agents} locale={locale} tr={tr} pulse={pulse} onEdit={onEdit} onChat={onOpenChatWithAgent}/>
       {/* Stats */}
-      <div className="grid-stats">
+      <div className="home-stats">
         {stats.map((stat) => (
-          <div key={stat.label} className="card card-static stat-card">
+          <div key={stat.label} className="home-stat">
             <span
               className="stat-icon"
               style={{ background: stat.tile, color: stat.color }}
@@ -204,87 +182,6 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
         ))}
       </div>
 
-      {/* Starter team templates */}
-      <section aria-labelledby="launcher-templates-title">
-        <div style={{ marginBottom: 10 }}>
-          <h3 id="launcher-templates-title" className="section-title" style={{ marginBottom: 2 }}>
-            <Sparkles size={16} color="var(--accent-lavender-strong)" aria-hidden="true" />
-            {tr.launcher.templatesTitle}
-          </h3>
-          <div style={{ fontSize: "0.81rem", color: "var(--text-muted)" }}>
-            {tr.launcher.templatesIntro}
-          </div>
-        </div>
-        <div className="template-grid">
-          {templates.map(({ key, species, color }) => {
-            const tpl = tr.launcher.templates[key];
-            return (
-              <button
-                key={key}
-                type="button"
-                className="template-card"
-                data-testid={`launcher-template-${key}`}
-                onClick={() => onOpenCreatorWithPrompt(tpl.prompt)}
-              >
-                <div className="template-card-head">
-                  <NubiMascot size={42} variant={species} accentColor={color} animated={false} label="" />
-                  <span className="template-card-title">{tpl.title}</span>
-                </div>
-                <span className="template-card-desc">{tpl.desc}</span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Live team */}
-      <section aria-labelledby="team-title">
-        <h3 id="team-title" className="section-title">
-          {busyAgents.length > 0 ? tr.launcher.liveTeam : tr.overview.teamTitle}
-          {isCollaborating && (
-            <span className="badge badge-lavender badge-status is-busy">
-              {tr.launcher.collaboratingCount(busyAgents.length)}
-            </span>
-          )}
-        </h3>
-        <div className="grid-2">
-          {agents.map((ag) => {
-            const statusKey = TEAM_BUSY[ag.status] ?? "idle";
-            const isBusy = ag.status === "thinking" || ag.status === "working";
-            return (
-              <div
-                key={ag.id}
-                className="card agent-tile"
-                data-testid={`overview-agent-${ag.name}`}
-                style={{ "--tint": `${ag.accentColor}26` } as React.CSSProperties}
-              >
-                <AgentAvatar
-                  agent={ag}
-                  size={56}
-                  activity={isCollaborating && isBusy ? "collaborating" : undefined}
-                />
-                <div className="agent-tile-main">
-                  <div className="agent-tile-name">
-                    {ag.name}
-                    <span className={`badge badge-status ${statusKey === "idle" ? "badge-mint" : "badge-lavender is-busy"}`}>
-                      {tr.status[statusKey]}
-                    </span>
-                  </div>
-                  <div className="agent-tile-role">{ag.role}</div>
-                  <div className="agent-tile-meta">
-                    {ag.providerId} · {ag.model}
-                  </div>
-                </div>
-                <button className="btn btn-sm btn-soft" onClick={() => onOpenChatWithAgent(ag)}>
-                  {tr.overview.chat}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Recent conversations & tasks */}
       <section className="recent-grid">
         <div className="card card-static">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
@@ -366,6 +263,38 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
               ))}
             </div>
           )}
+        </div>
+      </section>
+      {/* Starter team templates */}
+      <section aria-labelledby="launcher-templates-title">
+        <div style={{ marginBottom: 10 }}>
+          <h3 id="launcher-templates-title" className="section-title" style={{ marginBottom: 2 }}>
+            <Sparkles size={16} color="var(--accent-lavender-strong)" aria-hidden="true" />
+            {tr.launcher.templatesTitle}
+          </h3>
+          <div style={{ fontSize: "0.81rem", color: "var(--text-muted)" }}>
+            {tr.launcher.templatesIntro}
+          </div>
+        </div>
+        <div className="template-grid">
+          {templates.map(({ key, species, color }) => {
+            const tpl = tr.launcher.templates[key];
+            return (
+              <button
+                key={key}
+                type="button"
+                className="template-card"
+                data-testid={`launcher-template-${key}`}
+                onClick={() => onOpenCreatorWithPrompt(tpl.prompt)}
+              >
+                <div className="template-card-head">
+                  <NubiMascot size={42} variant={species} accentColor={color} animated={false} label="" />
+                  <span className="template-card-title">{tpl.title}</span>
+                </div>
+                <span className="template-card-desc">{tpl.desc}</span>
+              </button>
+            );
+          })}
         </div>
       </section>
     </div>

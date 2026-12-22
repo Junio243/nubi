@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AgentProfile, ActivateBlueprintResult, ChatRoom, CreateAgentInput, NotificationItem, PermissionRequest, ProviderConfig, SystemSnapshot, Notify, TokenUsageSummary } from "./types/nubi";
 import {
-  AgentTurnPayload,
+  AgentTurnPayload, AgentStatusPayload,
   getRemoteConfig,
   isEvent,
   isTauriDesktop,
@@ -36,23 +36,10 @@ import {
   AlertCircle,
   Bell,
   CheckCircle2,
-  Cpu,
-  CalendarClock,
-  FolderGit2,
-  GitFork,
-  Globe,
   Languages,
-  LayoutDashboard,
-  MessageSquare,
   Moon,
-  Puzzle,
-  Radio,
-  ShieldCheck,
   Sparkles,
   Sun,
-  Terminal,
-  Users,
-  Wand2,
   X,
 } from "lucide-react";
 
@@ -80,20 +67,39 @@ type NavSection =
   | "governance"
   | "remote";
 
-const NAV_ITEMS: Array<{ id: NavSection; icon: React.ReactNode }> = [
-  { id: "overview", icon: <LayoutDashboard size={16} /> },
-  { id: "creator", icon: <Wand2 size={16} /> },
-  { id: "rooms", icon: <MessageSquare size={16} /> },
-  { id: "agents", icon: <Users size={16} /> },
-  { id: "tasks", icon: <GitFork size={16} /> },
-  { id: "integrations", icon: <Cpu size={16} /> },
-  { id: "mcpSkills", icon: <Puzzle size={16} /> },
-  { id: "workspace", icon: <FolderGit2 size={16} /> },
-  { id: "terminal", icon: <Terminal size={16} /> },
-  { id: "browser", icon: <Globe size={16} /> },
-  { id: "automation", icon: <CalendarClock size={16} /> },
-  { id: "governance", icon: <ShieldCheck size={16} /> },
-  { id: "remote", icon: <Radio size={16} /> },
+const glyphs: Record<NavSection, string> = {
+  overview:"M3 11Q1 10 5 7L10 3Q12 1 14 3L21 9Q23 11 21 12V18Q21 21 18 21H6Q3 21 3 18Z M9 21V16Q12 12 15 16V21",
+  agents:"M4 11Q4 6 12 6T20 11V16Q20 20 12 20T4 16Z M12 6V2M10 2H14M8 12V13M16 12V13M10 16Q12 18 14 16M1 12V15M23 12V15",
+  rooms:"M4 16Q-2 3 12 3T21 16Q18 20 10 19L4 22Z M8 10V11M16 10V11M10 13Q12 15 14 13",
+  creator:"M13 2Q14 9 21 10Q14 11 13 18Q12 11 5 10Q12 9 13 2ZM5 15V21M2 18H8M20 3V5",
+  automation:"M4 8a3 3 0 1 0 0-6 3 3 0 1 0 0 6M4 9V13Q4 16 7 16H10M10 16Q13 16 14 10T21 7M10 16L15 20H21M19 4L22 7L19 10M19 17L22 20L19 23",
+  tasks:"M7 5H5Q3 5 3 8V18Q3 21 6 21H18Q21 21 21 18V8Q21 5 18 5H17M8 3H16V7H8ZM8 14L11 17L16 11",
+  integrations:"M8 7V3M16 7V3M5 7H19V11Q19 17 12 17T5 11ZM12 17V21M9 11V12M15 11V12",
+  mcpSkills:"M4 4L12 2L20 4V19L12 22L4 19ZM4 7L12 10L20 7M12 10V22M16 14L18 13",
+  workspace:"M2 7Q2 4 5 4H10L13 7H19Q22 7 22 10V17Q22 20 19 20H5Q2 20 2 17ZM7 12V13M17 12V13M10 15Q12 17 14 15",
+  terminal:"M6 4H18Q22 4 22 8V16Q22 20 18 20H6Q2 20 2 16V8Q2 4 6 4ZM7 9L10 12L7 15M13 15H17",
+  browser:"M12 2a10 10 0 1 0 .01 0M2 12H22M12 2C6 6 6 18 12 22C18 18 18 6 12 2",
+  governance:"M12 2L21 6Q22 17 12 22Q2 17 3 6ZM8 12L11 15L16 9",
+  remote:"M3 9Q12 1 21 9M6 13Q12 8 18 13M9 17Q12 14 15 17M12 20V21",
+};
+function RoomIcon({name}:{name:NavSection}) {
+  return <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" fillOpacity=".14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round"><path d={glyphs[name]}/></svg>;
+}
+
+const NAV_ITEMS: Array<{ id: NavSection }> = [
+  { id: "overview" },
+  { id: "creator" },
+  { id: "rooms" },
+  { id: "agents" },
+  { id: "tasks" },
+  { id: "integrations" },
+  { id: "mcpSkills" },
+  { id: "workspace" },
+  { id: "terminal" },
+  { id: "browser" },
+  { id: "automation" },
+  { id: "governance" },
+  { id: "remote" },
 ];
 
 export const App: React.FC = () => {
@@ -114,6 +120,8 @@ export const App: React.FC = () => {
     const saved = localStorage.getItem("nubi_palette");
     return saved === "peach" || saved === "mint" || saved === "berry" ? saved : "lavender";
   });
+  const [liveRooms, setLiveRooms] = useState<Record<string,string>>({});
+  const [editFromHome, setEditFromHome] = useState<AgentProfile>();
   const [nav, setNav] = useState<NavSection>("overview");
   const [initialCreatorPrompt, setInitialCreatorPrompt] = useState<string>("");
   // Each section starts at its top: a page should not open where the previous one was scrolled.
@@ -212,11 +220,22 @@ export const App: React.FC = () => {
     const unsubscribe = subscribeNubiEvents((ev) => {
       const turn = isEvent<AgentTurnPayload>(ev, "agent.turn");
       if (turn) {
-        setPulse({ phase: turn.phase, at: Date.now() });
+        setPulse({ agentId: turn.agentId, phase: turn.phase, at: Date.now() });
         if (turn.phase !== "started") scheduleRefresh();
         return;
       }
-      if (ev.topic === "agent.delta" || ev.topic === "agent.status") return;
+      if (ev.topic === "agent.delta") return;
+      const phase = isEvent<AgentStatusPayload>(ev, "agent.status");
+      if (phase) {
+        setLiveRooms(previous => {
+          const next = {...previous};
+          if (phase.roomId && phase.status !== "idle") next[phase.agentId] = phase.roomId;
+          else delete next[phase.agentId];
+          return next;
+        });
+        setAgents(list => list.map(a => a.id === phase.agentId ? {...a, status: phase.status, mood: phase.mood as AgentProfile["mood"]} : a));
+        return;
+      }
       scheduleRefresh();
     });
     return () => {
@@ -352,11 +371,12 @@ export const App: React.FC = () => {
                 key={item.id}
                 data-testid={`nav-${item.id}`}
                 className={`nav-btn ${nav === item.id ? "active" : ""}`}
+                title={tr.nav[item.id]}
                 aria-current={nav === item.id ? "page" : undefined}
-                onClick={() => setNav(item.id)}
+                onClick={() => {setEditFromHome(undefined); setNav(item.id)}}
               >
                 <span className="nav-btn-left">
-                  {item.icon}
+                  <RoomIcon name={item.id}/>
                   <span className="nav-btn-text">{tr.nav[item.id]}</span>
                 </span>
                 {badge !== undefined && <span className="badge badge-lavender">{badge}</span>}
@@ -484,6 +504,8 @@ export const App: React.FC = () => {
           <div className="content-scroll" ref={scrollRef}>
             {nav === "overview" && (
               <LauncherPanel
+                liveRooms={liveRooms}
+                onEdit={a=>{setEditFromHome(a); setNav("agents")}}
                 locale={locale}
                 tr={tr}
                 agents={agents}
@@ -519,6 +541,7 @@ export const App: React.FC = () => {
 
             {nav === "agents" && (
               <AgentsPanel
+                initialEdit={editFromHome}
                 locale={locale}
                 agents={agents}
                 providers={providers}
