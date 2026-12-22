@@ -511,17 +511,10 @@ fn sanitize_blueprint(
         if !ag.accent_color.starts_with('#') {
             ag.accent_color = PALETTE[idx % PALETTE.len()].to_string();
         }
-        ag.autonomy_level = sanitize_choice(
-            &ag.autonomy_level,
-            &["supervised", "balanced", "autonomous"],
-            "balanced",
-        );
-        if ag.recommended_provider_id.trim().is_empty() {
-            ag.recommended_provider_id = fallback_provider.to_string();
-        }
-        if ag.recommended_model.trim().is_empty() {
-            ag.recommended_model = fallback_model.to_string();
-        }
+        // Model output cannot reroute a team to another provider.
+        ag.recommended_provider_id = fallback_provider.to_string();
+        ag.recommended_model = fallback_model.to_string();
+        ag.autonomy_level = "supervised".into();
         ag.allowed_tools.retain(|t| VALID_TOOLS.contains(&t.as_str()));
         if ag.allowed_tools.is_empty() {
             ag.allowed_tools = vec!["delegate_task".into(), "remember_fact".into(), "read_file".into()];
@@ -529,8 +522,16 @@ fn sanitize_blueprint(
         ag.recommended_skills
             .retain(|s| known_skill_slugs.iter().any(|k| k.eq_ignore_ascii_case(s)));
     }
+    let goal = bp.goal.to_lowercase();
+    let cadence = [
+        (604800, ["semanal", "toda semana", "weekly", "every week"]),
+        (86400, ["diariamente", "todos os dias", "daily", "every day"]),
+        (3600, ["a cada hora", "de hora em hora", "hourly", "every hour"]),
+    ].into_iter().find(|(_, terms)| terms.iter().any(|term| goal.contains(*term)));
     for auto in &mut bp.automations {
-        if auto.interval_seconds < 60 {
+        if let Some((seconds, _)) = cadence {
+            auto.interval_seconds = seconds;
+        } else if auto.interval_seconds < 60 {
             auto.interval_seconds = 3600;
         }
     }
@@ -1134,7 +1135,7 @@ mod tests {
         assert_eq!(bp.agents[0].avatar_variant, "cloud");
         assert_eq!(bp.agents[0].avatar_accessory, "chef-hat");
         assert_eq!(bp.agents[0].avatar_eyes, "wink");
-        assert_eq!(bp.agents[0].autonomy_level, "balanced");
+        assert_eq!(bp.agents[0].autonomy_level, "supervised");
         assert_eq!(bp.agents[0].allowed_tools, vec!["remember_fact"]);
         assert_eq!(bp.agents[0].recommended_skills, vec!["clean-architecture"]);
         assert!(bp.agents[0].accent_color.starts_with('#'));
@@ -1142,8 +1143,7 @@ mod tests {
 
     #[test]
     fn builds_domain_aware_ecommerce_blueprint_in_portuguese() {
-        let bp = build_smart_blueprint(
-            "Quero uma equipe de IAs para administrar minha loja virtual",
+        let mut bp = build_smart_blueprint("Quero uma equipe de IAs para administrar minha loja virtual semanalmente",
             true,
             "ollama",
             "llama3.2",
@@ -1152,7 +1152,8 @@ mod tests {
         );
         assert_eq!(bp.generated_by, "smart_template");
         assert!(bp.agents.len() >= 3);
-        assert!(!bp.automations.is_empty());
+        sanitize_blueprint(&mut bp, "ollama", "llama3.2", &[]);
+        assert_eq!(bp.automations[0].interval_seconds, 604800);
         assert!(bp.team_name.to_lowercase().contains("loja"));
     }
 
@@ -1164,8 +1165,7 @@ mod tests {
         let before_agents = core.db.list_agents().unwrap().len();
         let skills = core.db.list_skills().unwrap();
 
-        let bp = build_smart_blueprint(
-            "Quero uma equipe de IAs para administrar minha loja virtual",
+        let mut bp = build_smart_blueprint("Quero uma equipe de IAs para administrar minha loja virtual semanalmente",
             true,
             "ollama",
             "llama3.2",

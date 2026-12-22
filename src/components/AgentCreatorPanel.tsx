@@ -52,7 +52,7 @@ export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
   const [goal, setGoal] = useState(initialPrompt ?? "");
   const [providerId, setProviderId] = useState<string>("");
   const [blueprint, setBlueprint] = useState<TeamBlueprint | null>(null);
-  const [activateAutomations, setActivateAutomations] = useState(true);
+  const [activateAutomations, setActivateAutomations] = useState(false);
   const [activating, setActivating] = useState(false);
 
   useEffect(() => {
@@ -509,6 +509,7 @@ export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
                 <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: "0.82rem", cursor: "pointer" }}>
                   <input
                     type="checkbox"
+                    data-testid="activate-schedules"
                     checked={activateAutomations}
                     onChange={(e) => setActivateAutomations(e.target.checked)}
                   />
