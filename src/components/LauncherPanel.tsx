@@ -141,6 +141,15 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
         onOpenProviders={onOpenProviders}
       />
 
+      {!agents.length && (
+        <section data-testid="first-goal" aria-labelledby="first-goal-title">
+          <h2 id="first-goal-title">{locale === "pt-BR" ? "O que vamos construir juntos?" : "What shall we build together?"}</h2>
+          <p>{locale === "pt-BR" ? "Descreva um objetivo. Você revisa a equipe, as ferramentas e os horários antes de ativar." : "Describe a goal. Review your team, tools and schedules before activation."}</p>
+          {(locale === "pt-BR" ? ["Organizar minha semana", "Atender minha loja virtual", "Revisar meu código"] :
+            ["Plan my week", "Support my online store", "Review my code"]).map(goal =>
+            <button key={goal} className="btn btn-soft btn-sm" type="button" onClick={() => setQuickPrompt(goal)}>{goal}</button>)}
+        </section>
+      )}
       {/* Instant natural-language team launcher */}
       <form className="launcher-quick-bar" onSubmit={submitQuickPrompt} data-testid="launcher-quick-bar">
         <Wand2 size={18} color="var(--accent-lavender-strong)" aria-hidden="true" />
@@ -162,9 +171,9 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
         </button>
       </form>
 
-      <CompanionRoom liveRooms={liveRooms} agents={agents} locale={locale} tr={tr} pulse={pulse} onEdit={onEdit} onChat={onOpenChatWithAgent}/>
+      {!!agents.length && <CompanionRoom liveRooms={liveRooms} agents={agents} locale={locale} tr={tr} pulse={pulse} onEdit={onEdit} onChat={onOpenChatWithAgent}/> }
       {/* Stats */}
-      <div className="home-stats">
+      {!!agents.length && <div className="home-stats">
         {stats.map((stat) => (
           <div key={stat.label} className="home-stat">
             <span
@@ -180,7 +189,7 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
             </div>
           </div>
         ))}
-      </div>
+      </div>}
 
       <section className="recent-grid">
         <div className="card card-static">

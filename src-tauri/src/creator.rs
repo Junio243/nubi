@@ -41,6 +41,12 @@ const VALID_TOOLS: &[&str] = &[
     "browser_inspect",
     "mcp_call",
     "github_action",
+    "create_team",
+    "automation",
+    "gmail_labels",
+    "calendar_next",
+    "telegram_identity",
+    "discord_identity",
 ];
 const PALETTE: &[&str] = &[
     "#8B76F6", "#66B2FF", "#4BC29F", "#F59376", "#EC6D98", "#E5A33B", "#5FD0D4", "#8FD17A",

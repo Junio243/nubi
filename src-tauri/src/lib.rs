@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod automations;
+mod connectors;
 pub mod creator;
 pub mod gateway;
 pub mod models;

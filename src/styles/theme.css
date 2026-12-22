@@ -2569,3 +2569,15 @@ button.mascot-stage { border: none; background: transparent; cursor: pointer; bo
   .mascot-stage:is(:hover,:focus-visible) .nubi-svg {transform:none}
   .nubi-hearts {animation:none;top:0}
 }
+
+.goal-step {
+  margin: 6px 0 6px 18px;
+  border-inline-start: 3px solid var(--accent-lavender-strong);
+  padding: 5px 14px;
+  overflow-wrap: anywhere;
+  font-size: .88rem;
+}
+.goal-step > div { white-space: pre-wrap; unicode-bidi: plaintext; }
+.goal-step[data-phase=verified] { border-color: #42ad91; }
+.goal-step[data-phase=failed] { border-color: #df6589; }
+.composer-row textarea.input { resize: vertical; height: auto; }

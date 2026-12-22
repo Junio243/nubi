@@ -309,7 +309,7 @@ impl Database {
         Ok(())
     }
 
-    fn seed_defaults(&self, workspaces: &WorkspaceManager) -> NubiResult<()> {
+    fn seed_defaults(&self, _workspaces: &WorkspaceManager) -> NubiResult<()> {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
 
@@ -446,108 +446,6 @@ impl Database {
             )?;
         }
 
-        // 2. Seed starter Nubi agent team with distinct names, avatars, personalities, and isolated workspaces
-        let agent_count: i64 =
-            conn.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0))?;
-        if agent_count == 0 {
-            let starter_agents = vec![
-                (
-                    "agent-nubi-lead",
-                    "Nubi",
-                    "Team Coordinator & Architect",
-                    "Warm, organized, crystal-clear technical lead. Breaks complex goals into clean subtasks, delegates to specialist teammates, synthesizes trade-offs, and keeps the workspace tidy.",
-                    "nubi-core",
-                    "#8B76F6",
-                    "ollama",
-                    "llama3.2",
-                    "balanced",
-                    vec!["delegate_task", "remember_fact", "read_file", "write_file", "mcp_call"],
-                ),
-                (
-                    "agent-aurora",
-                    "Aurora",
-                    "Senior Full-Stack Engineer",
-                    "Pragmatic, test-driven software craftsperson. Writes clean Rust, TypeScript, and SQL, validates edge cases, and explains code changes concisely.",
-                    "aurora-coder",
-                    "#66B2FF",
-                    "claude-code",
-                    "claude-sonnet-4-20250514",
-                    "balanced",
-                    vec!["read_file", "write_file", "terminal_exec", "github_action", "remember_fact"],
-                ),
-                (
-                    "agent-lyra",
-                    "Lyra",
-                    "Research & Documentation Analyst",
-                    "Curious, rigorous investigator. Synthesizes technical specs, audits dependencies, curates team memory, and writes clear bilingual documentation.",
-                    "lyra-researcher",
-                    "#4BC29F",
-                    "gemini",
-                    "gemini-2.5-flash",
-                    "supervised",
-                    vec!["read_file", "browser_inspect", "remember_fact", "mcp_call"],
-                ),
-                (
-                    "agent-sentinel",
-                    "Sentinel",
-                    "Security & QA Auditor",
-                    "Calm, vigilant security engineer. Reviews permissions, checks workspace boundaries, runs test suites, and verifies zero regressions.",
-                    "sentinel-auditor",
-                    "#EC6D98",
-                    "openai-codex",
-                    "codex-mini-latest",
-                    "supervised",
-                    vec!["read_file", "terminal_exec", "remember_fact"],
-                ),
-            ];
-
-            for (id, name, role, personality, avatar, color, provider, model, autonomy, tools) in
-                starter_agents
-            {
-                let ws_path = workspaces
-                    .provision_agent_workspace(id, name)?
-                    .to_string_lossy()
-                    .to_string();
-                let tools_json = serde_json::to_string(&tools)?;
-                conn.execute(
-                    "INSERT INTO agents
-                     (id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model, workspace_path, autonomy_level, allowed_tools_json, status, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'happy', ?7, ?8, ?9, ?10, ?11, 'idle', ?12, ?12)",
-                    params![id, name, role, personality, avatar, color, provider, model, ws_path, autonomy, tools_json, now],
-                )?;
-            }
-
-            // Seed starter Direct & Group Team Rooms
-            let team_agents = serde_json::to_string(&vec![
-                "agent-nubi-lead",
-                "agent-aurora",
-                "agent-lyra",
-                "agent-sentinel",
-            ])?;
-            conn.execute(
-                "INSERT INTO rooms (id, title, kind, goal, agent_ids_json, created_at, updated_at)
-                 VALUES ('room-hq', 'Cloud HQ — Full Team', 'team', 'Collaborate, plan architecture, delegate tasks in parallel, and build software together.', ?1, ?2, ?2)",
-                params![team_agents, now],
-            )?;
-
-            let direct_agents = serde_json::to_string(&vec!["agent-nubi-lead"])?;
-            conn.execute(
-                "INSERT INTO rooms (id, title, kind, goal, agent_ids_json, created_at, updated_at)
-                 VALUES ('room-direct-nubi', 'Nubi (1:1 Coordinator)', 'direct', 'Direct conversation and quick task planning with Nubi.', ?1, ?2, ?2)",
-                params![direct_agents, now],
-            )?;
-
-            conn.execute(
-                "INSERT INTO messages (id, room_id, sender_kind, sender_id, sender_name, content, metadata_json, prompt_tokens, completion_tokens, created_at)
-                 VALUES (?1, 'room-hq', 'agent', 'agent-nubi-lead', 'Nubi', ?2, '{}', 0, 0, ?3)",
-                params![
-                    Uuid::new_v4().to_string(),
-                    "Welcome to Nubi — your little team of AI agents! Connect any of the 12 official providers (Ollama, LM Studio, Claude Code, OpenAI Codex, Gemini, Grok, GitHub Copilot, Cursor, OpenCode, Hermes, ZCode, or any OpenAI-compatible endpoint) in AI Providers, or mention @Nubi @Aurora @Lyra @Sentinel to collaborate and delegate tasks in parallel.",
-                    now
-                ],
-            )?;
-        }
-
         // 3. Seed official discoverable Skills catalog
         let skill_count: i64 =
             conn.query_row("SELECT COUNT(*) FROM skills", [], |r| r.get(0))?;
@@ -597,121 +495,6 @@ impl Database {
                     params![id, slug, name, desc, instr, serde_json::to_string(&tags)?, installed],
                 )?;
             }
-        }
-
-        // 4. Seed starter no-code automation workflows
-        let wf_count: i64 =
-            conn.query_row("SELECT COUNT(*) FROM workflows", [], |r| r.get(0))?;
-        if wf_count == 0 {
-            let daily_steps = serde_json::to_string(&vec![
-                WorkflowStep {
-                    id: "step-plan".into(),
-                    name: "Resumo de prioridades".into(),
-                    kind: "agent_task".into(),
-                    agent_id: "agent-nubi-lead".into(),
-                    instructions: "Organize as 3 prioridades mais importantes para hoje de forma clara e acolhedora.".into(),
-                    condition_kind: "always".into(),
-                    condition_value: String::new(),
-                    max_retries: 1,
-                    on_error: "continue".into(),
-                    fallback_agent_id: Some("agent-lyra".into()),
-                    require_approval: false,
-                    note_path: None,
-                },
-                WorkflowStep {
-                    id: "step-memory".into(),
-                    name: "Registrar na memória".into(),
-                    kind: "memory_save".into(),
-                    agent_id: "agent-nubi-lead".into(),
-                    instructions: "{{prev_output}}".into(),
-                    condition_kind: "previous_succeeded".into(),
-                    condition_value: String::new(),
-                    max_retries: 0,
-                    on_error: "continue".into(),
-                    fallback_agent_id: None,
-                    require_approval: false,
-                    note_path: None,
-                },
-                WorkflowStep {
-                    id: "step-notify".into(),
-                    name: "Avisar equipe".into(),
-                    kind: "notify".into(),
-                    agent_id: "agent-nubi-lead".into(),
-                    instructions: "Resumo diário pronto: {{prev_output}}".into(),
-                    condition_kind: "previous_succeeded".into(),
-                    condition_value: String::new(),
-                    max_retries: 0,
-                    on_error: "continue".into(),
-                    fallback_agent_id: None,
-                    require_approval: false,
-                    note_path: None,
-                },
-            ])?;
-            let daily_trigger = serde_json::to_string(&WorkflowTriggerConfig {
-                interval_seconds: Some(86400),
-                event_topic: None,
-                filter_keyword: None,
-            })?;
-            conn.execute(
-                "INSERT INTO workflows (id, name, description, goal, trigger_kind, trigger_config_json, room_id, steps_json, enabled, proactive, generated_by, last_status, created_at, updated_at)
-                 VALUES ('wf-daily-briefing', 'Resumo Diário da Equipe', 'Gera prioridades do dia, salva na memória FTS5 e envia uma notificação amigável.', 'Organizar meu dia com ajuda da equipe', 'schedule', ?1, 'room-hq', ?2, 0, 1, 'builtin', 'idle', ?3, ?3)",
-                params![daily_trigger, daily_steps, now],
-            )?;
-
-            let triage_steps = serde_json::to_string(&vec![
-                WorkflowStep {
-                    id: "step-check".into(),
-                    name: "Revisar pedido e riscos".into(),
-                    kind: "agent_task".into(),
-                    agent_id: "agent-lyra".into(),
-                    instructions: "Resuma o pedido do usuário em tópicos curtos: {{goal}}".into(),
-                    condition_kind: "always".into(),
-                    condition_value: String::new(),
-                    max_retries: 1,
-                    on_error: "fallback_agent".into(),
-                    fallback_agent_id: Some("agent-nubi-lead".into()),
-                    require_approval: false,
-                    note_path: None,
-                },
-                WorkflowStep {
-                    id: "step-handoff".into(),
-                    name: "Delegar revisão de segurança".into(),
-                    kind: "delegate_handoff".into(),
-                    agent_id: "agent-sentinel".into(),
-                    instructions: "Verifique cuidados importantes para: {{prev_output}}".into(),
-                    condition_kind: "previous_succeeded".into(),
-                    condition_value: String::new(),
-                    max_retries: 0,
-                    on_error: "continue".into(),
-                    fallback_agent_id: None,
-                    require_approval: false,
-                    note_path: None,
-                },
-                WorkflowStep {
-                    id: "step-note".into(),
-                    name: "Salvar nota no workspace".into(),
-                    kind: "write_note".into(),
-                    agent_id: "agent-nubi-lead".into(),
-                    instructions: "# Triagem Automática\n\n{{prev_output}}".into(),
-                    condition_kind: "previous_succeeded".into(),
-                    condition_value: String::new(),
-                    max_retries: 0,
-                    on_error: "continue".into(),
-                    fallback_agent_id: None,
-                    require_approval: false,
-                    note_path: Some("triagem-automatica.md".into()),
-                },
-            ])?;
-            let triage_trigger = serde_json::to_string(&WorkflowTriggerConfig {
-                interval_seconds: None,
-                event_topic: Some("on_message".into()),
-                filter_keyword: Some("urgente".into()),
-            })?;
-            conn.execute(
-                "INSERT INTO workflows (id, name, description, goal, trigger_kind, trigger_config_json, room_id, steps_json, enabled, proactive, generated_by, last_status, created_at, updated_at)
-                 VALUES ('wf-urgent-triage', 'Triagem de Mensagens Urgentes', 'Quando chega uma mensagem com \"urgente\", resume, delega revisão e salva uma nota.', 'Responder rapidamente pedidos urgentes', 'event', ?1, 'room-hq', ?2, 0, 1, 'builtin', 'idle', ?3, ?3)",
-                params![triage_trigger, triage_steps, now],
-            )?;
         }
 
         // 5. Seed reusable agent, team & workflow templates
@@ -837,6 +620,15 @@ impl Database {
         }
 
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_agent(&self, ws: &WorkspaceManager) -> AgentProfile {
+        self.create_agent(serde_json::from_value(serde_json::json!({
+            "name":"Orbit","role":"Writer","personality":"Helpful","avatarVariant":"cloud",
+            "accentColor":"#8B76F6","providerId":"openai-compatible","model":"test",
+            "autonomyLevel":"balanced","allowedTools":["write_file","read_file","remember_fact"]
+        })).unwrap(), ws).unwrap()
     }
 
     // --- Agents CRUD ---
@@ -1723,13 +1515,17 @@ impl Database {
         })
     }
 
+    pub fn approval_state(&self, id: &str) -> NubiResult<String> {
+        Ok(self.conn.lock().unwrap().query_row("SELECT status FROM permission_requests WHERE id=?1", [id], |r| r.get(0))?)
+    }
+
     pub fn resolve_permission(&self, id: &str, approved: bool) -> NubiResult<PermissionRequest> {
         let status = if approved { "approved" } else { "denied" };
         let now = Utc::now().to_rfc3339();
         {
             let conn = self.conn.lock().unwrap();
             conn.execute(
-                "UPDATE permission_requests SET status=?2, resolved_at=?3 WHERE id=?1",
+                "UPDATE permission_requests SET status=?2, resolved_at=?3 WHERE id=?1 AND status='pending'",
                 params![id, status, now],
             )?;
         }
@@ -2311,7 +2107,11 @@ mod tests {
         assert_eq!(providers.len(), 12);
 
         let agents = db.list_agents().unwrap();
-        assert_eq!(agents.len(), 4);
+        assert!(agents.is_empty());
+        assert!(db.list_rooms().unwrap().is_empty());
+        assert!(db.list_workflows().unwrap().is_empty());
+        assert!(db.list_schedules().unwrap().is_empty());
+        let agents = [db.test_agent(&ws)];
 
         db.store_memory(
             Some(&agents[0].id),

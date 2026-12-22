@@ -517,6 +517,26 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             )?;
             Ok(json!({ "saved": true }))
         }
+        "connector_catalog" => Ok(json!(crate::connectors::SERVICES.iter().map(|name| {
+            json!({"name":name,"configured":core.vault.has_secret(&format!("connector:{name}"))})
+        }).collect::<Vec<_>>())),
+        "connector_token" => {
+            let name=req_str(&args,"name")?;
+            let key=crate::connectors::key(&name)?;
+            if args["remove"]==true {core.vault.delete_secret(&key)?;}
+            else {
+                let token=req_str(&args,"token")?;
+                if token.trim().is_empty() || token.len()>8192 {return Err(NubiError::Validation("Invalid token".into()))}
+                core.vault.set_secret(&key,token.trim())?;
+            }
+            core.db.record_audit("user","connector.credentials",&name,"Vault updated","security")?;
+            Ok(json!(true))
+        }
+        "connector_test" => {
+            let name=req_str(&args,"name")?;
+            crate::connectors::read(core,&name).await?;
+            Ok(json!(true))
+        }
         "github_status" => {
             let has_token = core.vault.has_secret("github:pat");
             Ok(json!({ "hasToken": has_token }))
@@ -1117,6 +1137,6 @@ mod tests {
         assert_eq!(auth.status(), StatusCode::OK);
         let payload: Value = auth.json().await.unwrap();
         assert_eq!(payload["ok"], true);
-        assert_eq!(payload["data"].as_array().unwrap().len(), 4);
+        assert!(payload["data"].as_array().unwrap().is_empty());
     }
 }

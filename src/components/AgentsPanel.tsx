@@ -26,6 +26,12 @@ const TOOL_OPTIONS = [
   "browser_inspect",
   "mcp_call",
   "github_action",
+  "create_team",
+  "automation",
+  "gmail_labels",
+  "calendar_next",
+  "telegram_identity",
+  "discord_identity",
 ];
 
 /** What the customizer edits: the agent's look, by the picker's own names. */

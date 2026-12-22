@@ -111,6 +111,9 @@ export interface RoomMessage {
 
 /** The structured part of a chat message, as the Rust core wrote it. */
 export interface MessageMeta {
+  tool?: string;
+  phase?: "running" | "approval" | "verified" | "failed";
+  approval?: string;
   providerId?: string;
   model?: string;
   transport?: string;

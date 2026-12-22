@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Start empty and design the first team from a goal. Existing data stays in place.
+- Run bounded tool turns with chat approvals, workspace verification and an activity history. Add opt-in connectors, team creation, workflow drafts and scheduling.
+- Reject incomplete tool blocks, surface failed tasks and start interval jobs without a manual first run.
+
 ## 0.1.0-beta.3
 
 - **Open-source launch readiness:** added bilingual documentation (`README.md` in English and `README.pt-BR.md` in Portuguese), `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), issue and pull request templates, Dependabot configuration, and Alxia website (`https://alxia.me`) / contact (`contato@alxia.me`) details.

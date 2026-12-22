@@ -33,6 +33,10 @@
 
 ---
 
+## Goal execution on main
+
+New workspaces start empty. Describe a goal on Home, review the team and connect a provider. In chat, choose **Execute** to require tool evidence. Try `/note report.md` followed by Shift+Enter and your text for a local write with read-back. See [tools, credentials and limitations](docs/goal-execution.md).
+
 ## Mascots & Living Companions in 3D
 
 WebGL 2 renders ten configurable articulated characters with lighting and materials inside an illustrated room backdrop. Hardware without WebGL gracefully keeps the vector portraits. The shared renderer pauses hidden animations and honors `prefers-reduced-motion`. Move the pointer over a character to see it turn.

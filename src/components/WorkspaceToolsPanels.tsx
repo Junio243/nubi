@@ -288,6 +288,7 @@ export const WorkspaceAndGitHubPanel: React.FC<WorkspaceAndGitHubPanelProps> = (
         </div>
       </section>
 
+      <ConnectorSettings locale={locale} onNotify={onNotify} />
       {/* Official GitHub REST API Integration */}
       <section className="card">
         <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: 8 }}>
@@ -608,3 +609,38 @@ export const IntegratedBrowserPanel: React.FC<IntegratedBrowserPanelProps> = ({
     </div>
   );
 };
+
+function ConnectorSettings({locale,onNotify}:Pick<WorkspaceAndGitHubPanelProps,"locale"|"onNotify">) {
+  const pt = locale === "pt-BR";
+  const [items,setItems] = useState<{name:string;configured:boolean}[]>([]);
+  const [selected,choose] = useState("gmail_labels");
+  const [token,setToken] = useState("");
+  const [busy,setBusy] = useState(false);
+  const load = () => nubiRpc<typeof items>("connector_catalog").then(setItems);
+  useEffect(()=>{void load().catch(err=>onNotify(String(err)));},[]);
+  const run = async (action:"save"|"remove"|"test") => {
+    setBusy(true);
+    try {
+      if(action==="test"){
+        await nubiRpc("connector_test",{name:selected});
+        onNotify(pt?"Leitura confirmada":"Read verified");
+      }else{
+        await nubiRpc("connector_token",{name:selected,remove:action==="remove",token});
+        setToken("");
+        await load();
+      }
+    } catch(err){ onNotify(String(err)); } finally { setBusy(false); }
+  };
+  const configured=items.find(x=>x.name===selected)?.configured;
+  return <details className="card">
+    <summary>{pt?"Conexões de leitura":"Read-only connections"} · Gmail, Calendar, Telegram, Discord</summary>
+    <p>{pt?"Google usa token de acesso OAuth. Discord e Telegram usam token de bot. Autorize cada leitura do agente no chat.":"Use a Google OAuth access token or a Discord or Telegram bot token. Approve each agent read in chat."}</p>
+    <select className="input" disabled={busy} aria-label={pt?"Conexão":"Connection"} value={selected} onChange={e=>{choose(e.target.value);setToken("")}}>
+      {items.map(i=><option key={i.name} value={i.name}>{i.name} {i.configured?"✓":""}</option>)}
+    </select>
+    <input className="input" type="password" autoComplete="off" disabled={busy} aria-label="Token" placeholder="Token" value={token} onChange={e=>setToken(e.target.value)}/>
+    <button className="btn btn-soft" disabled={busy||!token.trim()} onClick={()=>run("save")}>{t(locale).actions.save}</button>
+    <button className="btn" disabled={busy||!configured} onClick={()=>run("test")}>{pt?"Testar":"Test"}</button>
+    <button className="btn" disabled={busy||!configured} onClick={()=>run("remove")}>{pt?"Desconectar":"Disconnect"}</button>
+  </details>;
+}

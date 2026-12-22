@@ -96,6 +96,15 @@ pub async fn execute_workflow(
         ));
     }
 
+    for step in &wf.steps {
+        let a=agents.iter().find(|a|a.id==step.agent_id).ok_or_else(||NubiError::Validation("Select an existing agent for each step".into()))?;
+        let permission=match step.kind.as_str(){
+            "memory_save"=>Some("remember_fact"), "write_note"=>Some("write_file"), _=>None
+        };
+        if permission.is_some_and(|p|!a.allowed_tools.iter().any(|t|t==p)){
+            return Err(NubiError::PermissionDenied(format!("{} lacks permission for {}",a.name,step.kind)))
+        }
+    }
     let run = core
         .db
         .create_workflow_run(&wf.id, &wf.name, trigger_reason)?;
@@ -256,6 +265,7 @@ pub async fn execute_workflow(
                 let mut attempts = 0u32;
                 let max_attempts = (step.max_retries.min(3) as u32) + 1;
                 let mut last_err = String::new();
+                let mut abort = false;
                 let mut succeeded_text: Option<String> = None;
 
                 while attempts < max_attempts {
@@ -265,6 +275,7 @@ pub async fn execute_workflow(
                             succeeded_text = Some(txt);
                             break;
                         }
+                        Err(err @ (NubiError::PermissionDenied(_) | NubiError::Cancelled)) => { abort = true; last_err=err.to_string(); break; }
                         Err(err) => {
                             last_err = err.to_string();
                         }
@@ -273,6 +284,9 @@ pub async fn execute_workflow(
 
                 if let Some(txt) = succeeded_text {
                     Ok((txt, attempts, false))
+                } else if abort {
+                    run_status = "failed".into();
+                    Err((last_err,attempts))
                 } else if step.on_error == "fallback_agent" {
                     if let Some(fb_id) = step.fallback_agent_id.as_deref() {
                         if let Some(fb_agent) = agents.iter().find(|a| a.id == fb_id) {
@@ -359,7 +373,7 @@ pub async fn execute_workflow(
                         "status": "failed"
                     }),
                 );
-                if step.on_error != "continue" {
+                if run_status == "failed" || step.on_error != "continue" {
                     run_status = "failed".into();
                     break;
                 }
@@ -372,9 +386,9 @@ pub async fn execute_workflow(
     }
 
     if run_status == "completed" {
-        if any_recovered {
-            run_status = "recovered".into();
-        } else if any_failed {
+        if any_failed {
+            run_status = "failed".into();
+        } else if any_recovered {
             run_status = "recovered".into();
         }
     }
@@ -458,18 +472,12 @@ async fn run_agent_step(
             content: format!("Automation step: {step_name}\n\n{prompt}"),
         },
     ];
-    let ws = PathBuf::from(&agent.workspace_path);
-    let cancel = CancelToken::default();
-    let out = execute_provider_turn(&provider, &agent.model, &turns, &ws, &core.vault, &cancel, &|_| {}).await?;
-    let _ = core.db.record_token_usage(
-        &provider.id,
-        &agent.model,
-        &agent.id,
-        &agent.name,
-        room_id,
-        out.prompt_tokens,
-        out.completion_tokens,
-    );
+    let key = format!("{}:{}", room_id.unwrap_or("tasks"), agent.id);
+    let turn = core.register_turn(&key);
+    let result = core.execute_goal(agent, &provider, turns, prompt, room_id, &[], 0, turn.cancel_token(), &|_| {}).await;
+    core.release_turn(&key, turn.cancel_token());
+    let out = result?;
+    if out.stopped || out.truncated {return Err(NubiError::Cancelled);}
     Ok(out.content)
 }
 
@@ -890,6 +898,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
 
+        let agent = core.db.test_agent(&core.workspaces);
         let wf = core
             .db
             .create_workflow(CreateWorkflowInput {
@@ -898,13 +907,13 @@ mod tests {
                 goal: "Organizar entrega".into(),
                 trigger_kind: "manual".into(),
                 trigger_config: WorkflowTriggerConfig::default(),
-                room_id: Some("room-hq".into()),
+                room_id: None,
                 steps: vec![
                     WorkflowStep {
                         id: "s1".into(),
                         name: "Salvar nota".into(),
                         kind: "write_note".into(),
-                        agent_id: "agent-nubi-lead".into(),
+                        agent_id: agent.id.clone(),
                         instructions: "# Entrega\n{{goal}}".into(),
                         condition_kind: "always".into(),
                         condition_value: String::new(),
@@ -918,7 +927,7 @@ mod tests {
                         id: "s2".into(),
                         name: "Guardar fato".into(),
                         kind: "memory_save".into(),
-                        agent_id: "agent-nubi-lead".into(),
+                        agent_id: agent.id.clone(),
                         instructions: "Concluído: {{goal}}".into(),
                         condition_kind: "previous_succeeded".into(),
                         condition_value: String::new(),
@@ -932,7 +941,7 @@ mod tests {
                         id: "s3".into(),
                         name: "Notificar".into(),
                         kind: "notify".into(),
-                        agent_id: "agent-nubi-lead".into(),
+                        agent_id: agent.id.clone(),
                         instructions: "Pronto!".into(),
                         condition_kind: "previous_succeeded".into(),
                         condition_value: String::new(),
@@ -954,7 +963,7 @@ mod tests {
         assert_eq!(run.step_results.len(), 3);
         assert!(run.step_results.iter().all(|s| s.status == "completed"));
 
-        let agent = core.db.get_agent("agent-nubi-lead").unwrap();
+
         assert!(PathBuf::from(agent.workspace_path).join("entrega.md").exists());
 
         // Permission-gated workflow pauses safely
@@ -971,7 +980,7 @@ mod tests {
                     id: "g1".into(),
                     name: "Passo protegido".into(),
                     kind: "notify".into(),
-                    agent_id: "agent-nubi-lead".into(),
+                    agent_id: agent.id.clone(),
                     instructions: "Sensível".into(),
                     condition_kind: "always".into(),
                     condition_value: String::new(),
