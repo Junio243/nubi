@@ -472,6 +472,15 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
               return <div className="goal-step" key={message.id} data-phase={meta.phase}>
                 <small>{message.senderName} · <strong>{labels[meta.phase]}</strong> · {meta.tool}</small>
                 <div dir="auto">{message.content}</div>
+                {meta.phase==="verified" && meta.tool==="create_pdf" && <button type="button" className="btn btn-soft" onClick={async()=>{
+                  const file=message.content.split(" · ")[0];
+                  try{
+                    const bytes=await nubiRpc<string>("download_pdf",{agentId:message.senderId,file});
+                    const url=URL.createObjectURL(new Blob([Uint8Array.from(atob(bytes),c=>c.charCodeAt(0))],{type:"application/pdf"}));
+                    const link=document.createElement("a"); link.download=file;link.href=url;link.click();
+                    setTimeout(()=>URL.revokeObjectURL(url),30000);
+                  }catch(e){onNotify(String(e));}
+                }}>{locale==="pt-BR"?"Baixar PDF":"Download PDF"}</button>}
                 {meta.approval && pending.includes(meta.approval) && <div>
                   <p>{locale === "pt-BR" ? "Uma execução. O provedor de IA poderá receber o resultado." : "One execution. Your AI provider may receive the result."}</p>
                   <button type="button" className="btn btn-sm btn-soft" onClick={() => decide(meta.approval!, false)}>{tr.actions.deny}</button>

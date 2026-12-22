@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod automations;
+mod browser;
 mod connectors;
 pub mod creator;
 pub mod gateway;
@@ -97,6 +98,7 @@ mod desktop_shell {
             .plugin(tauri_plugin_notification::init())
             .plugin(tauri_plugin_shell::init())
             .setup(|app| {
+                let _=crate::browser::RESOURCES.set(app.path().resource_dir()?);
                 let data_dir = app
                     .path()
                     .app_data_dir()

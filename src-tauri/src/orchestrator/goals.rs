@@ -20,6 +20,8 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("remember_fact", "remember_fact", "content,category"),
     ("recall", "remember_fact", "content"),
     ("run_command", "terminal_exec", "command"),
+    ("browser","browser_inspect","arguments {url: HTTPS, steps: [{op, selector?, value?, file?, url?, index?}]}. Ops: read, inspect, click, fill, select, search, tab, switch, manual, upload, download, screenshot, verify. CSS selectors. End in verify(expected text as value), read, inspect, screenshot or download. Verify after clicks. Same origin. Manual for authentication."),
+    ("create_pdf","write_file","path (plain filename.pdf), content"),
     ("browser_inspect", "browser_inspect", "path (HTTPS URL)"),
     ("github_list", "github_action", "path (owner/repo)"),
     (
@@ -62,7 +64,13 @@ fn required(v: &Option<String>) -> NubiResult<&str> {
 }
 fn required_action(q: &str) -> Option<&'static str> {
     let q = q.to_lowercase();
-    if q.contains("agende ") || q.starts_with("schedule ") {
+    if q.contains("pdf")
+        && ["gere ", "crie ", "create ", "generate ", "faça ", "make "]
+            .iter()
+            .any(|s| q.contains(s))
+    {
+        Some("create_pdf")
+    } else if q.contains("agende ") || q.starts_with("schedule ") {
         Some("create_schedule")
     } else if q.contains("crie uma equipe") || q.contains("create a team") {
         Some("create_team")
@@ -564,7 +572,13 @@ impl NubiCore {
             || name == "create_schedule"
             || matches!(
                 name,
-                "run_command" | "browser_inspect" | "github_list" | "mcp_call" | "delegate_task"
+                "browser"
+                    | "create_pdf"
+                    | "run_command"
+                    | "browser_inspect"
+                    | "github_list"
+                    | "mcp_call"
+                    | "delegate_task"
             )
             || (name == "write_file"
                 && (current.autonomy_level == "supervised"
@@ -581,9 +595,11 @@ impl NubiCore {
                 "run_command" => required(&d.command)?.to_owned(),
                 "mcp_call" => json!([d.server, d.tool, d.arguments]).to_string(),
                 "delegate_task" => json!([d.target_agent, d.instructions]).to_string(),
-                "write_file" => json!([d.path, d.content]).to_string(),
+                "browser" => serde_json::to_string_pretty(&d.arguments)?,
+                "write_file" | "create_pdf" => json!([d.path, d.content]).to_string(),
                 _ => required(&d.path)?.to_owned(),
             };
+            crate::storage::reject_secret(&target)?;
             if target.len() > 16384 {
                 return Err(NubiError::Validation("Approval preview too long".into()));
             }
@@ -675,7 +691,11 @@ impl NubiCore {
                 name,
                 if matches!(
                     name,
-                    "write_file" | "create_team" | "create_schedule" | "draft_workflow"
+                    "write_file"
+                        | "create_pdf"
+                        | "create_team"
+                        | "create_schedule"
+                        | "draft_workflow"
                 ) {
                     v
                 } else {
@@ -734,6 +754,18 @@ impl NubiCore {
                     return Err(NubiError::Validation(format!("Exit {}", r.exit_code)));
                 }
                 Ok(json!({"exit":0,"stdout":r.stdout,"sandbox":r.sandbox}).to_string())
+            }
+            "create_pdf" => {
+                let r = crate::browser::run(ws, json!({"pdf":{"file":path()?,"text":content()?}}))
+                    .await?;
+                Ok(format!("{} · {} bytes ✓", path()?, r["bytes"]))
+            }
+            "browser" => {
+                let args = d.arguments.clone().ok_or_else(failed)?;
+                if args.get("pdf").is_some() {
+                    return Err(failed());
+                }
+                Ok(crate::browser::run(ws, args).await?.to_string())
             }
             "browser_inspect" => {
                 let url = reqwest::Url::parse(path()?).map_err(|_| failed())?;
@@ -865,6 +897,54 @@ impl NubiCore {
 mod tests {
     use super::*;
     use axum::{routing::post, Json, Router};
+
+    #[tokio::test]
+    async fn eight_verified_actions_then_finish() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let a = core.db.test_agent(&core.workspaces);
+        let mut p = core.db.get_provider("lm-studio", |_| false).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        p.base_url = format!("http://{}", listener.local_addr().unwrap());
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app=Router::new().route("/chat/completions",post(move ||{
+            let i=counter.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            async move{
+                let action=if i<8{json!({"action":"write_file","path":format!("{i}.txt"),"content":format!("step {i}")})}else{json!({"action":"finish","content":"eight"})};
+                Json(json!({"choices":[{"message":{"content":format!("```nubi-action\n{action}\n```")},"finish_reason":"stop"}]}))
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let r = core
+            .execute_goal(
+                &a,
+                &p,
+                vec![ChatTurn {
+                    role: "user".into(),
+                    content: "Create eight files".into(),
+                }],
+                "Create eight files",
+                None,
+                &[],
+                0,
+                &CancelToken::default(),
+                &|_| {},
+            )
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(r.content, "eight");
+        for i in 0..8 {
+            assert_eq!(
+                std::fs::read_to_string(Path::new(&a.workspace_path).join(format!("{i}.txt")))
+                    .unwrap(),
+                format!("step {i}")
+            )
+        }
+        assert!(!executable("Como criar um arquivo?"));
+        assert!(executable("Poderia gerar um relatório?"));
+    }
 
     #[tokio::test]
     async fn local_provider_protocol_repairs_an_invalid_path_and_verifies_real_file() {

@@ -288,6 +288,16 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .list_files(&PathBuf::from(&agent.workspace_path), &rel_dir)?;
             Ok(serde_json::to_value(files)?)
         }
+        "download_pdf"=>{
+            use base64::Engine;
+            let a=core.db.get_agent(&req_str(&args,"agentId")?)?;
+            let file=req_str(&args,"file")?;
+            let path=core.workspaces.resolve_confined_path(std::path::Path::new(&a.workspace_path),&file)?;
+            if !file.ends_with(".pdf")||path.metadata()?.len()>8*1024*1024{return Err(NubiError::Validation("Invalid PDF".into()))}
+            let bytes=std::fs::read(path)?;
+            if !bytes.starts_with(b"%PDF-"){return Err(NubiError::Validation("Invalid PDF".into()))}
+            Ok(json!(base64::engine::general_purpose::STANDARD.encode(bytes)))
+        }
         "read_workspace_file" => {
             let agent_id = req_str(&args, "agentId")?;
             let rel_path = req_str(&args, "relativePath")?;

@@ -10,3 +10,7 @@ Próximo passo — integrar orçamento, recuperação e interpretação ao execu
 ## Etapa 1
 Orçamento adaptativo, custos estimados, compactação, pausa e checkpoints em orchestrator/session.rs, goals.rs, turns.rs, storage.rs, providers/mod.rs e gateway.rs. Entrada pessoal sob demanda em App, LauncherPanel, ChatRoomsPanel e GoalControls. O E2E agora usa frases em português e inglês para gravar e negar uma sobrescrita.
 O Windows recusou o build script de cargo check (4551). Validar no GitHub Actions. Próximo passo — navegador Playwright, PDF e testes de recuperação.
+
+## Etapa 2
+Adicionei worker Playwright (src-tauri/browser/worker.cjs, browser.rs), recurso de empacotamento, tela de aprovação e download PDF. Node e Chrome/Chromium são dependências em tempo de uso. Sessão isolada por roteiro com ações explícitas, mesma origem e aba manual.
+node --test e2e/browser-acceptance.cjs passou localmente com Chrome real e site de teste local (formulário, DOM dinâmico, abas, seletor, download, PNG e PDF). Não valida serviços externos. Na CI inicial do PR #22 o teste de integração respondia apenas texto a duas verificações. A fixture HTTP agora solicita leitura de WORKSPACE.md e só finaliza com evidência. Adicionei casos de oito gravações reais e reabertura de banco. Próximo passo — validar na matriz, conectar APIs e reforçar a privacidade.

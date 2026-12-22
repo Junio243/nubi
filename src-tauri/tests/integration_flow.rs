@@ -41,12 +41,17 @@ async fn test_end_to_end_multi_agent_collaboration_and_parallel_execution() {
                     .last()
                     .and_then(|m| m["content"].as_str())
                     .unwrap_or("");
+                let reply=if last_user.contains("Check WORKSPACE.md"){
+                    "```nubi-action\n{\"action\":\"read_file\",\"path\":\"WORKSPACE.md\"}\n```".into()
+                }else if last_user.starts_with("Tool observation") && last_user.contains("Isolated Nubi Workspace"){
+                    "```nubi-action\n{\"action\":\"finish\",\"content\":\"Workspace verified\"}\n```".into()
+                }else{format!("Reply for '{last_user}' [ctx_len={}]",sys.len())};
                 Json(json!({
                     "id": "cmpl-e2e-1",
                     "choices": [{
                         "message": {
                             "role": "assistant",
-                            "content": format!("Verified reply for '{last_user}' [ctx_len={}]", sys.len())
+                            "content": reply
                         }
                     }],
                     "usage": {
@@ -83,13 +88,19 @@ async fn test_end_to_end_multi_agent_collaboration_and_parallel_execution() {
     .expect("update_provider");
 
     // Verify official provider health probe
-    let probe_val = dispatch_rpc_command(&core, "probe_provider", json!({ "id": "openai-compatible" }))
-        .await
-        .expect("probe");
+    let probe_val = dispatch_rpc_command(
+        &core,
+        "probe_provider",
+        json!({ "id": "openai-compatible" }),
+    )
+    .await
+    .expect("probe");
     let probe: ProviderHealthReport = serde_json::from_value(probe_val).unwrap();
     assert!(probe.reachable);
     assert!(probe.auth_ready);
-    assert!(probe.available_models.contains(&"nubi-test-llm-v1".to_string()));
+    assert!(probe
+        .available_models
+        .contains(&"nubi-test-llm-v1".to_string()));
 
     // Create two custom specialist agents bound to this live provider
     let a1_val = dispatch_rpc_command(
@@ -181,13 +192,13 @@ async fn test_end_to_end_multi_agent_collaboration_and_parallel_execution() {
             "items": [
                 {
                     "agentId": agent1.id,
-                    "title": "Verify SQLite WAL",
-                    "instructions": "Check FTS5 schema"
+                    "title": "Verify engineering workspace",
+                    "instructions": "Check WORKSPACE.md for the engineering agent"
                 },
                 {
                     "agentId": agent2.id,
-                    "title": "Verify Dark Mode Contrast",
-                    "instructions": "Check WCAG AA tokens"
+                    "title": "Verify design workspace",
+                    "instructions": "Check WORKSPACE.md for the design agent"
                 }
             ]
         }),
@@ -198,11 +209,14 @@ async fn test_end_to_end_multi_agent_collaboration_and_parallel_execution() {
     assert_eq!(tasks.len(), 2);
     assert!(tasks.iter().all(|t| t.status == "completed"));
 
+    assert!(tasks
+        .iter()
+        .all(|t| t.output.as_deref() == Some("Workspace verified")));
     // Verify token usage accounting & audit log trail
     let usage = dispatch_rpc_command(&core, "get_token_usage", json!({}))
         .await
         .unwrap();
-    assert_eq!(usage["totalTokens"].as_i64().unwrap(), (32 + 16) * 4);
+    assert_eq!(usage["totalTokens"].as_i64().unwrap(), (32 + 16) * 6);
 
     let audits = dispatch_rpc_command(&core, "list_audit_logs", json!({}))
         .await

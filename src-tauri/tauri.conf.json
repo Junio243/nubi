@@ -29,6 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {"browser/worker.cjs":"browser/worker.cjs","../node_modules/playwright-core/":"browser/playwright-core/"},
     "windows": { "wix": { "version": "0.1.0.3" } },
     "icon": [
       "icons/32x32.png",

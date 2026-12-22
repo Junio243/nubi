@@ -195,6 +195,45 @@ pub(super) fn compact(turns: &mut Vec<ChatTurn>, c: &Checkpoint) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn recovery_after_database_reopen() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let a = core.db.test_agent(&core.workspaces);
+        let room = core
+            .db
+            .create_room(CreateRoomInput {
+                title: "Goal".into(),
+                kind: "direct".into(),
+                goal: String::new(),
+                agent_ids: vec![a.id.clone()],
+            })
+            .unwrap();
+        let mut c = Checkpoint {
+            id: "resume".into(),
+            room: room.id.clone(),
+            agent: a.id,
+            goal: "Crie o arquivo recovered.md com o texto pronto".into(),
+            status: "running".into(),
+            ..Default::default()
+        };
+        core.save_run(&c).unwrap();
+        c.id = "uncertain".into();
+        c.pending = Some("run_command".into());
+        core.save_run(&c).unwrap();
+        drop(core);
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        assert!(core.resume_run("uncertain").await.is_err());
+        core.resume_run("resume").await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(&a.workspace_path).join("recovered.md"))
+                .unwrap(),
+            "pronto"
+        );
+        assert!(core.resume_run("resume").await.is_err());
+    }
+
     #[test]
     fn adaptive_limits() {
         let b = Budget::default();
