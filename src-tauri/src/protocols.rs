@@ -34,6 +34,14 @@ where
     S: AsRef<str>,
 {
     let args: Vec<String> = args.into_iter().map(|a| a.as_ref().to_string()).collect();
+    #[cfg(target_os = "windows")]
+    if is_script_shim(binary)
+        && args.iter().any(|a| a.contains('\r') || a.contains('\n'))
+    {
+        return Err(NubiError::Security(
+            "Refused Windows script shim argument containing control newlines".into(),
+        ));
+    }
     #[allow(unused_mut)]
     let mut cmd = match windows_shim_command(binary, &args) {
         Some(cmd) => cmd,
