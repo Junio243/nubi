@@ -320,3 +320,62 @@ export type ToastKind = "info" | "success" | "error";
 
 /** Reports something to the user as a transient toast. */
 export type Notify = (message: string, kind?: ToastKind) => void;
+
+// --- Nubi Agent Creator (Natural-Language Team Blueprints) ---
+
+export interface TeamBlueprintRequest {
+  goal: string;
+  locale: string;
+  providerId?: string | null;
+  model?: string | null;
+}
+
+export interface BlueprintAgentSpec {
+  name: string;
+  role: string;
+  personality: string;
+  instructions: string;
+  responsibilities: string[];
+  initialMemories: string[];
+  avatarVariant: AvatarVariant;
+  avatarAccessory: AccessoryKind;
+  avatarEyes: EyeStyle;
+  accentColor: string;
+  recommendedProviderId: string;
+  recommendedModel: string;
+  modelReason: string;
+  autonomyLevel: "supervised" | "balanced" | "autonomous";
+  allowedTools: string[];
+  recommendedSkills: string[];
+  recommendedMcpTags: string[];
+}
+
+export interface BlueprintAutomationSpec {
+  name: string;
+  description: string;
+  triggerType: string;
+  intervalSeconds: number;
+  agentName: string;
+  prompt: string;
+}
+
+export interface TeamBlueprint {
+  teamName: string;
+  summary: string;
+  goal: string;
+  collaborationPlan: string;
+  roomTitle: string;
+  agents: BlueprintAgentSpec[];
+  automations: BlueprintAutomationSpec[];
+  generatedBy: "ai" | "smart_template" | string;
+  providerUsed?: string | null;
+  modelUsed?: string | null;
+}
+
+export interface ActivateBlueprintResult {
+  room: ChatRoom;
+  agents: AgentProfile[];
+  memoriesCreated: number;
+  schedulesCreated: number;
+  skillsEnabled: number;
+}
