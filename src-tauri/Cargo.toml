@@ -43,6 +43,10 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 aes-gcm = "0.10"
 sha2 = "0.10"
+# Vault key derivation for the file fallback (OS keychain holds the master key when present).
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+# Constant-time token comparison for the remote gateway bearer check.
+subtle = "2"
 rand = "0.8"
 base64 = "0.22"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
@@ -53,8 +57,18 @@ png = "0.17"
 thiserror = "2"
 which = "7"
 
+# Unprivileged filesystem/network confinement for agent terminal commands (kernel 5.13+).
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4"
+
 [dev-dependencies]
 tempfile = "3"
+
+# `screenshots` 0.8.10 is the last release of a crate its author retired ("Move to XCap"), so the
+# Linux build break below cannot be fixed upstream. `vendor/screenshots` is that exact release
+# (sha256 038df874…1620, Apache-2.0) plus one local change; see vendor/screenshots/NUBI-PATCH.md.
+[patch.crates-io]
+screenshots = { path = "vendor/screenshots" }
 
 # Build only cssparser-macros & serde_with_macros with opt-level overrides while keeping
 # all other proc-macros at default opt-level=0 so Windows Smart App Control approves every DLL cleanly.

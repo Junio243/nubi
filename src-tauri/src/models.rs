@@ -328,6 +328,9 @@ pub struct TerminalExecResult {
     pub stdout: String,
     pub stderr: String,
     pub duration_ms: u128,
+    /// Which OS confinement layer executed the command (see `sandbox.rs`).
+    #[serde(default)]
+    pub sandbox: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

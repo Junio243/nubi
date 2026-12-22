@@ -29,11 +29,21 @@
 
 ---
 
-## v0.2 — Sandboxing, Interactive Tools and Hardening
+## v0.1.2 — OS Sandbox and Gateway Hardening (Completed)
 
-- [ ] **Security hardening:** enable a Content Security Policy, compare gateway tokens in constant time, record permission decisions in the audit log, and tighten the gateway's CORS policy.
+- [x] **Real command sandbox (`sandbox.rs`):** agent terminal commands run under Landlock on Linux (writes confined to the workspace and a private temp dir; no TCP on kernels 6.7+), a deny-by-default Seatbelt profile on macOS, and a kill-on-close Job Object on Windows, all with a sanitized environment, 1 MiB output caps and process-tree kill on timeout. Kernels without the facility fail closed; `NUBI_TERMINAL_NO_SANDBOX=1` is the documented opt-out.
+- [x] **Vault key hierarchy:** the AES master key now lives only in the OS keychain; the file fallback derives it with PBKDF2-HMAC-SHA256 (600k iterations), and 0.1.0-era vaults are re-sealed automatically.
+- [x] **Gateway hardening:** restrictive CORS (closed by default, `remote_allowed_origins` to open), constant-time token comparison, per-IP rate limiting of failed authentications, and WebSocket RPC that answers every request (including errors) with capped frame sizes.
+- [x] **Restrictive CSP:** `default-src 'self'`, no inline scripts, no remote code, `object-src 'none'`, `form-action 'none'`.
+- [x] **Linux CI build fixed for real:** the vendored `screenshots` patch now types the discarded D-Bus replies correctly (`method_call::<(), _, _, _>`), and CI runs on `ubuntu-24.04` (kernel 6.8) so the sandbox is exercised with network enforcement.
+
+---
+
+## v0.2 — Interactive Tools and Hardening
+
+- [ ] **Security hardening:** record permission decisions in the audit log; enable Trusted Types in the CSP.
 - [ ] **ACP permission requests in chat:** show `session/request_permission` from agents as approval cards, together with streamed diffs.
-- [ ] **Containerized OS sandboxes:** optional rootless Docker / Podman / WSL2 / Apple Virtualization isolation per agent workspace, in addition to directory confinement.
+- [ ] **Containerized OS sandboxes:** optional rootless Docker / Podman / WSL2 / Apple Virtualization isolation per agent workspace, in addition to the Landlock/Seatbelt/Job-Object sandbox.
 - [ ] **Full interactive terminal:** persistent terminal tabs (for example `xterm.js` with a PTY) alongside single workspace commands.
 - [ ] **GitHub pull requests:** create pull requests from Nubi, in addition to listing issues and creating issues.
 

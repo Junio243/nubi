@@ -28,6 +28,8 @@ pub struct NubiCore {
     turn_gates: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     pub remote_clients: Arc<AtomicUsize>,
     pub remote_config: Arc<RwLock<RemoteGatewayState>>,
+    /// Per-IP limiter for failed gateway authentications (see `gateway::AuthRateLimiter`).
+    pub auth_limiter: Arc<crate::gateway::AuthRateLimiter>,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +105,7 @@ impl NubiCore {
                 port,
                 token,
             })),
+            auth_limiter: Arc::new(crate::gateway::AuthRateLimiter::default()),
         })
     }
 
