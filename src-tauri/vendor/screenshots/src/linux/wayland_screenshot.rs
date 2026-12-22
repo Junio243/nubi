@@ -68,7 +68,8 @@ fn org_gnome_shell_screenshot(
     let filename = path.to_string_lossy().to_string();
 
     // Nubi patch: the reply is discarded, so say so. Current rustc otherwise infers `!`.
-    proxy.method_call::<_, _, (), _>(
+    // Generic order in `method_call<R, A, I, M>`: `()` belongs to the reply type R, first slot.
+    proxy.method_call::<(), _, _, _>(
         "org.gnome.Shell.Screenshot",
         "ScreenshotArea",
         (x, y, width, height, false, &filename),
@@ -125,7 +126,8 @@ fn org_freedesktop_portal_screenshot(
     options.insert(String::from("interactive"), Variant(Box::new(false)));
 
     // Nubi patch: the reply is discarded, so say so. Current rustc otherwise infers `!`.
-    proxy.method_call::<_, _, (), _>(
+    // Generic order in `method_call<R, A, I, M>`: `()` belongs to the reply type R, first slot.
+    proxy.method_call::<(), _, _, _>(
         "org.freedesktop.portal.Screenshot",
         "Screenshot",
         ("", options),

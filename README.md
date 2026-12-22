@@ -23,7 +23,7 @@
 - **Welcoming and expressive:** an animated robotic cloud mascot that reacts to what the team is doing, and a customizable avatar for every agent (shape, accessory, eyes, color), in a calming pastel palette with **Light** and **Dark** themes. The interface speaks `pt-BR` and `en`.
 - **Featherweight native performance:** built on **Tauri 2 + Rust + SQLite (WAL + FTS5)** instead of Electron. Low RAM/CPU at idle and **no dedicated GPU required**.
 - **Bring your own subscriptions, accounts and local models:** connects through official CLIs, **ACP (Agent Client Protocol)** and official REST APIs — never through a middleman subscription.
-- **Security and isolation by default:** credentials are encrypted with the OS keychain and an **AES-256-GCM** vault; every agent works inside its own isolated workspace folder with autonomy tiers (`supervised`, `balanced`, `autonomous`) and an audit log.
+- **Security and isolation by default:** credentials are sealed with the OS keychain (AES-256-GCM + PBKDF2 fallback); every agent works inside its own isolated workspace folder; terminal commands run inside a **real OS sandbox** — Landlock on Linux, Seatbelt on macOS, a Job Object on Windows — with a sanitized environment and tree kill on timeout; autonomy tiers (`supervised`, `balanced`, `autonomous`) and an audit log complete the picture.
 
 ---
 
@@ -114,6 +114,7 @@ The daemon runs the same Rust core as the desktop app and serves the authenticat
 | `NUBI_REMOTE_TOKEN` | Gateway bearer token | generated on first start |
 | `NUBI_DEBUG_STREAM` | `1` traces every provider attempt and raw frame to stderr | off |
 | `NUBI_DISABLE_OS_KEYCHAIN` | `1` skips the OS keychain and uses the encrypted file vault only (for CI) | off |
+| `NUBI_TERMINAL_NO_SANDBOX` | `1` runs agent terminal commands without the OS sandbox layer (audit log says so); only for systems the sandbox cannot support (e.g. WSL1) | off |
 
 The gateway binds to `127.0.0.1` unless changed from the **Remote Access** screen, and the daemon prints its active token as `NUBI_ACTIVE_TOKEN=…` when it starts, so keep that output private.
 

@@ -6,6 +6,7 @@ pub mod models;
 pub mod orchestrator;
 pub mod protocols;
 pub mod providers;
+pub mod sandbox;
 pub mod security;
 pub mod storage;
 pub mod system_tools;

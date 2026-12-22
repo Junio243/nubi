@@ -30,6 +30,9 @@ const POLL_TICK: Duration = Duration::from_millis(250);
 /// How long to wait for trailing bookkeeping frames once the answer itself is complete.
 const DRAIN_GRACE: Duration = Duration::from_secs(3);
 const MAX_JSON_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// Longest single frame (SSE/NDJSON line) a provider may send before Nubi stops reading:
+/// a broken server that streams one endless line must not grow the buffer without bound.
+const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const STALL_HINT: &str = "The model may be queued, overloaded or still thinking: try again, pick a faster model, or raise this provider's idle timeout.";
 /// Longest raw frame echoed to the log while stream tracing is on.
 const MAX_TRACE_CHARS: usize = 400;
@@ -384,6 +387,12 @@ async fn pump_body(
             }
             Ok(Some(Ok(chunk))) => {
                 pending.extend_from_slice(&chunk);
+                if pending.len() > MAX_FRAME_BYTES {
+                    return Err(provider_err(format!(
+                        "{host} sent a single frame larger than {} MB, which Nubi refuses to buffer.",
+                        MAX_FRAME_BYTES / (1024 * 1024)
+                    )));
+                }
                 while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
                     let line = String::from_utf8_lossy(&pending[..pos])
                         .trim_end_matches('\r')

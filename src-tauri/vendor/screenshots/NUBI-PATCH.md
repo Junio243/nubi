@@ -30,8 +30,12 @@ that unconstrained type now falls back to `!` instead of `()`, which does not im
 
 ## The fix
 
-State the intended return type: `proxy.method_call::<_, _, (), _>(...)`. The behaviour is the
-same as before the rustc change, when `()` was inferred.
+State the intended return type explicitly: `proxy.method_call::<(), _, _, _>(...)`.
+The generic order of `dbus`'s `method_call` is `method_call<R, A, I, M>` — reply type first —
+so the `()` goes in the **first** slot. (An earlier iteration of this patch wrote
+`::<_, _, (), _>`, which types the *interface* parameter instead and fails the build with
+`` `Interface<'_>: From<()>` is not satisfied ``.) The behaviour is otherwise the same as
+before the rustc change, when `()` was inferred.
 
 ## Replacing this crate
 
