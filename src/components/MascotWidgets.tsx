@@ -25,7 +25,16 @@ export const AgentAvatar: React.FC<{
     agent.status === "working" ? "working" : agent.status === "thinking" ? "thinking" : "idle";
   const live = activity ?? (busy === "idle" && agent.mood === "alert" ? "alert" : busy);
   const expression =
-    mood ?? (live === "idle" ? "happy" : live === "alert" ? "alert" : (live as MascotMood));
+    mood ??
+    (live === "idle"
+      ? "happy"
+      : live === "alert"
+        ? "alert"
+        : live === "birth"
+          ? "excited"
+          : live === "collaborating"
+            ? "happy"
+            : (live as MascotMood));
   return (
     <NubiMascot
       size={size}

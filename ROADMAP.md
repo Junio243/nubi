@@ -39,9 +39,14 @@
 
 ---
 
-## v0.2 — Interactive Tools and Hardening
+## v0.2 — Next Evolution: Creator, No-Code Automations & Smart Setup
 
-- [ ] **Security hardening:** record permission decisions in the audit log; enable Trusted Types in the CSP.
+- [x] **Expanded character family & themes:** 10 adorable species, 15 accessories, 6 eye styles, `birth` & `collaborating` animations, 6 one-click presets, and 4 light/dark pastel palettes.
+- [x] **Nubi Agent Creator:** natural-language team builder (AI + honest local `smart_template` fallback) creating isolated workspaces, rooms, FTS5 memories, skills, and schedules.
+- [x] **Nubi Launcher:** quick natural-language launch bar, onboarding banner, starter templates, live collaborating status, and recent rooms/tasks.
+- [x] **Nubi Automations (No-Code):** visual step builder with natural-language synthesis, triggers (manual/schedule/event), conditional branching, retries, fallback-agent recovery, permission gating, proactive notifications, execution history, and reusable templates.
+- [x] **Smart Setup & Diagnostics:** automatic CLI/runtime detection, 4-purpose model recommendations, 1-click MCP/Skill discovery, confirmation-gated allowlisted CLI installer, and in-app error diagnostics with 1-click fixes.
+- [ ] **Security hardening:** enable Trusted Types in the CSP.
 - [ ] **ACP permission requests in chat:** show `session/request_permission` from agents as approval cards, together with streamed diffs.
 - [ ] **Containerized OS sandboxes:** optional rootless Docker / Podman / WSL2 / Apple Virtualization isolation per agent workspace, in addition to the Landlock/Seatbelt/Job-Object sandbox.
 - [ ] **Full interactive terminal:** persistent terminal tabs (for example `xterm.js` with a PTY) alongside single workspace commands.

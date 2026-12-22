@@ -12,6 +12,7 @@ import { Locale, t } from "../i18n/translations";
 import { AgentDeltaPayload, isEvent, nubiRpc, subscribeNubiEvents } from "../api/bridge";
 import { AgentAvatar } from "./MascotWidgets";
 import { NubiMascot } from "./NubiMascot";
+import { SmartSetupBanner } from "./SmartSetupBanner";
 import {
   CheckCircle2,
   GitFork,
@@ -501,6 +502,13 @@ export const McpSkillsPluginsPanel: React.FC<McpSkillsPluginsPanelProps> = ({
 
   return (
     <div className="animate-in" style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+      <SmartSetupBanner
+        mode="ecosystem"
+        locale={locale}
+        onRefresh={reloadAll}
+        onNotify={(msg, kind) => onNotify(kind === "error" ? `Error: ${msg}` : msg)}
+      />
+
       {/* 1. MCP Servers */}
       <section className="card">
         <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: 8 }}>

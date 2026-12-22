@@ -1,15 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  AgentProfile,
-  ChatRoom,
-  CreateAgentInput,
-  NotificationItem,
-  PermissionRequest,
-  ProviderConfig,
-  SystemSnapshot,
-  Notify,
-  TokenUsageSummary,
-} from "./types/nubi";
+import { AgentProfile, ActivateBlueprintResult, ChatRoom, CreateAgentInput, NotificationItem, PermissionRequest, ProviderConfig, SystemSnapshot, Notify, TokenUsageSummary } from "./types/nubi";
 import {
   AgentTurnPayload,
   getRemoteConfig,
@@ -20,10 +10,12 @@ import {
   subscribeNubiEvents,
 } from "./api/bridge";
 import { Locale, t } from "./i18n/translations";
-import { AgentAvatar, HeroCard, SidebarBrand } from "./components/MascotWidgets";
+import { SidebarBrand } from "./components/MascotWidgets";
 import { NubiMascot } from "./components/NubiMascot";
 import { TurnPulse } from "./hooks/useAppMood";
 import { AgentsPanel } from "./components/AgentsPanel";
+import { AgentCreatorPanel } from "./components/AgentCreatorPanel";
+import { LauncherPanel } from "./components/LauncherPanel";
 import { ProvidersPanel } from "./components/ProvidersPanel";
 import { ChatRoomsPanel } from "./components/ChatRoomsPanel";
 import {
@@ -36,10 +28,10 @@ import {
   WorkspaceAndGitHubPanel,
 } from "./components/WorkspaceToolsPanels";
 import {
-  AutomationAndComputerPanel,
   GovernanceAndAuditPanel,
   RemoteAccessPanel,
 } from "./components/AutomationAndGovernancePanels";
+import { AutomationsPanel } from "./components/AutomationsPanel";
 import {
   AlertCircle,
   Bell,
@@ -49,7 +41,6 @@ import {
   FolderGit2,
   GitFork,
   Globe,
-  KeyRound,
   Languages,
   LayoutDashboard,
   MessageSquare,
@@ -61,11 +52,22 @@ import {
   Sun,
   Terminal,
   Users,
+  Wand2,
   X,
 } from "lucide-react";
 
+type PaletteId = "lavender" | "peach" | "mint" | "berry";
+
+const PALETTE_SWATCHES: ReadonlyArray<{ id: PaletteId; color: string }> = [
+  { id: "lavender", color: "#8B76F6" },
+  { id: "peach", color: "#F59376" },
+  { id: "mint", color: "#4BC29F" },
+  { id: "berry", color: "#EC6D98" },
+];
+
 type NavSection =
   | "overview"
+  | "creator"
   | "rooms"
   | "agents"
   | "tasks"
@@ -80,6 +82,7 @@ type NavSection =
 
 const NAV_ITEMS: Array<{ id: NavSection; icon: React.ReactNode }> = [
   { id: "overview", icon: <LayoutDashboard size={16} /> },
+  { id: "creator", icon: <Wand2 size={16} /> },
   { id: "rooms", icon: <MessageSquare size={16} /> },
   { id: "agents", icon: <Users size={16} /> },
   { id: "tasks", icon: <GitFork size={16} /> },
@@ -92,12 +95,6 @@ const NAV_ITEMS: Array<{ id: NavSection; icon: React.ReactNode }> = [
   { id: "governance", icon: <ShieldCheck size={16} /> },
   { id: "remote", icon: <Radio size={16} /> },
 ];
-
-const TEAM_BUSY: Record<string, "thinking" | "working" | "waiting_approval" | "idle"> = {
-  thinking: "thinking",
-  working: "working",
-  waiting_approval: "waiting_approval",
-};
 
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>(() => {
@@ -113,7 +110,12 @@ export const App: React.FC = () => {
     if (saved === "dark" || saved === "light") return saved;
     return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   });
+  const [palette, setPalette] = useState<PaletteId>(() => {
+    const saved = localStorage.getItem("nubi_palette");
+    return saved === "peach" || saved === "mint" || saved === "berry" ? saved : "lavender";
+  });
   const [nav, setNav] = useState<NavSection>("overview");
+  const [initialCreatorPrompt, setInitialCreatorPrompt] = useState<string>("");
   // Each section starts at its top: a page should not open where the previous one was scrolled.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -145,9 +147,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.setAttribute("data-palette", palette);
     document.documentElement.setAttribute("lang", locale);
     localStorage.setItem("nubi_theme", theme);
-  }, [theme, locale]);
+    localStorage.setItem("nubi_palette", palette);
+  }, [theme, palette, locale]);
 
   useEffect(() => {
     localStorage.setItem("nubi_locale", locale);
@@ -281,8 +285,18 @@ export const App: React.FC = () => {
     governance: pendingPerms.length || undefined,
   };
 
-  const connectedProviders = providers.filter((p) => p.lastStatus === "ready" || p.hasSecret).length;
   const runningTasks = agents.filter((a) => a.status === "thinking" || a.status === "working").length;
+
+  const openCreatorWithPrompt = (prompt: string) => {
+    setInitialCreatorPrompt(prompt);
+    setNav("creator");
+  };
+
+  const handleTeamActivated = async (result: ActivateBlueprintResult) => {
+    await refreshCoreState();
+    setActiveRoomId(result.room.id);
+    setNav("rooms");
+  };
 
   const openChatWith = async (ag: AgentProfile) => {
     const existing = rooms.find(
@@ -307,31 +321,6 @@ export const App: React.FC = () => {
     }
     setNav("rooms");
   };
-
-  const stats = [
-    { label: tr.labels.activeAgents, value: String(agents.length), icon: <Users size={18} /> },
-    {
-      label: tr.labels.configuredProviders,
-      value: `${connectedProviders} / ${providers.length}`,
-      icon: <Cpu size={18} />,
-      tile: "var(--accent-sky-soft)",
-      color: "var(--accent-sky-text)",
-    },
-    {
-      label: tr.labels.totalTokens,
-      value: (tokenSummary?.totalTokens ?? 0).toLocaleString(locale),
-      icon: <Sparkles size={18} />,
-      tile: "var(--accent-mint-soft)",
-      color: "var(--accent-mint-text)",
-    },
-    {
-      label: tr.labels.pendingApprovals,
-      value: String(pendingPerms.length),
-      icon: <KeyRound size={18} />,
-      tile: pendingPerms.length > 0 ? "var(--accent-amber-soft)" : "var(--accent-peach-soft)",
-      color: pendingPerms.length > 0 ? "var(--accent-amber-text)" : "var(--accent-peach-text)",
-    },
-  ];
 
   return (
     <div className="app-shell">
@@ -385,6 +374,22 @@ export const App: React.FC = () => {
           </div>
 
           <div className="topbar-actions">
+            <div className="palette-switcher" role="group" aria-label={tr.palettes.label}>
+              {PALETTE_SWATCHES.map((sw) => (
+                <button
+                  key={sw.id}
+                  type="button"
+                  className="palette-dot"
+                  data-testid={`palette-${sw.id}`}
+                  style={{ background: sw.color }}
+                  aria-pressed={palette === sw.id}
+                  aria-label={tr.palettes[sw.id]}
+                  title={tr.palettes[sw.id]}
+                  onClick={() => setPalette(sw.id)}
+                />
+              ))}
+            </div>
+
             <button
               className="btn btn-sm"
               data-testid="btn-toggle-locale"
@@ -461,72 +466,38 @@ export const App: React.FC = () => {
         ) : (
           <div className="content-scroll" ref={scrollRef}>
             {nav === "overview" && (
-              <div className="animate-in" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-                <HeroCard
-                  locale={locale}
-                  tr={tr}
-                  agents={agents}
-                  providers={providers}
-                  pulse={pulse}
-                  typing={typing}
-                  onOpenRooms={() => setNav("rooms")}
-                  onOpenProviders={() => setNav("integrations")}
-                />
+              <LauncherPanel
+                locale={locale}
+                tr={tr}
+                agents={agents}
+                providers={providers}
+                rooms={rooms}
+                tokenSummary={tokenSummary}
+                pendingPerms={pendingPerms}
+                pulse={pulse}
+                typing={typing}
+                onOpenRooms={(roomId) => {
+                  if (roomId) setActiveRoomId(roomId);
+                  setNav("rooms");
+                }}
+                onOpenProviders={() => setNav("integrations")}
+                onOpenTasks={() => setNav("tasks")}
+                onOpenAutomations={() => setNav("automation")}
+                onOpenCreatorWithPrompt={openCreatorWithPrompt}
+                onOpenChatWithAgent={openChatWith}
+              />
+            )}
 
-                <div className="grid-stats">
-                  {stats.map((stat) => (
-                    <div key={stat.label} className="card card-static stat-card">
-                      <span
-                        className="stat-icon"
-                        style={{ background: stat.tile, color: stat.color }}
-                        aria-hidden="true"
-                      >
-                        {stat.icon}
-                      </span>
-                      <div style={{ minWidth: 0 }}>
-                        <div className="stat-label">{stat.label}</div>
-                        <div className="stat-value">{stat.value}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <section aria-labelledby="team-title">
-                  <h3 id="team-title" className="section-title">
-                    {tr.overview.teamTitle}
-                  </h3>
-                  <div className="grid-2">
-                    {agents.map((ag) => {
-                      const statusKey = TEAM_BUSY[ag.status] ?? "idle";
-                      return (
-                        <div
-                          key={ag.id}
-                          className="card agent-tile"
-                          data-testid={`overview-agent-${ag.name}`}
-                          style={{ "--tint": `${ag.accentColor}26` } as React.CSSProperties}
-                        >
-                          <AgentAvatar agent={ag} size={56} />
-                          <div className="agent-tile-main">
-                            <div className="agent-tile-name">
-                              {ag.name}
-                              <span className={`badge badge-status ${statusKey === "idle" ? "badge-mint" : "badge-lavender is-busy"}`}>
-                                {tr.status[statusKey]}
-                              </span>
-                            </div>
-                            <div className="agent-tile-role">{ag.role}</div>
-                            <div className="agent-tile-meta">
-                              {ag.providerId} · {ag.model}
-                            </div>
-                          </div>
-                          <button className="btn btn-sm btn-soft" onClick={() => openChatWith(ag)}>
-                            {tr.overview.chat}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              </div>
+            {nav === "creator" && (
+              <AgentCreatorPanel
+                locale={locale}
+                providers={providers}
+                initialPrompt={initialCreatorPrompt}
+                onClearInitialPrompt={() => setInitialCreatorPrompt("")}
+                onTeamActivated={handleTeamActivated}
+                onOpenProviders={() => setNav("integrations")}
+                onNotify={pushToast}
+              />
             )}
 
             {nav === "agents" && (
@@ -548,6 +519,7 @@ export const App: React.FC = () => {
                   await refreshCoreState();
                 }}
                 onStartDirectChat={openChatWith}
+                onOpenCreator={() => setNav("creator")}
                 onNotify={pushToast}
               />
             )}
@@ -591,10 +563,13 @@ export const App: React.FC = () => {
             )}
 
             {nav === "automation" && (
-              <AutomationAndComputerPanel
+              <AutomationsPanel
                 locale={locale}
                 agents={agents}
                 rooms={rooms}
+                providers={providers}
+                onRefreshCore={refreshCoreState}
+                onOpenCreatorWithPrompt={openCreatorWithPrompt}
                 onNotify={pushToast}
               />
             )}

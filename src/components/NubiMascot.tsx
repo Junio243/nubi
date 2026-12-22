@@ -13,7 +13,17 @@ export type MascotMood =
   | "excited";
 
 /** What the body is doing: drives motion and the little effects around it. */
-export type MascotActivity = "idle" | "thinking" | "working" | "done" | "resting" | "curious" | "alert" | "listening";
+export type MascotActivity =
+  | "idle"
+  | "thinking"
+  | "working"
+  | "done"
+  | "resting"
+  | "curious"
+  | "alert"
+  | "listening"
+  | "birth"
+  | "collaborating";
 
 /** Body shapes an avatar can have. The first six ids are the original Nubi looks and still work. */
 export type AvatarVariant =
@@ -25,7 +35,17 @@ export type AvatarVariant =
   | "sentinel-auditor"
   | Species;
 
-export type Species = "cloud" | "star" | "ghost" | "cat" | "bunny" | "sprout";
+export type Species =
+  | "cloud"
+  | "star"
+  | "ghost"
+  | "cat"
+  | "bunny"
+  | "sprout"
+  | "fox"
+  | "bear"
+  | "owl"
+  | "jelly";
 
 export type AccessoryKind =
   | "none"
@@ -39,11 +59,26 @@ export type AccessoryKind =
   | "bow"
   | "scarf"
   | "flower"
-  | "crown";
+  | "crown"
+  | "wizard-hat"
+  | "chef-hat"
+  | "leaf"
+  | "star-clip";
 
-export type EyeStyle = "round" | "sparkle" | "sleepy" | "happy";
+export type EyeStyle = "round" | "sparkle" | "sleepy" | "happy" | "wink" | "starry";
 
-const SPECIES_IDS: readonly Species[] = ["cloud", "star", "ghost", "cat", "bunny", "sprout"];
+const SPECIES_IDS: readonly Species[] = [
+  "cloud",
+  "star",
+  "ghost",
+  "cat",
+  "bunny",
+  "sprout",
+  "fox",
+  "bear",
+  "owl",
+  "jelly",
+];
 
 /** What the original six avatar ids mean in the species + accessory model. */
 const LEGACY_LOOK: Record<string, { species: Species; accessory: AccessoryKind }> = {
@@ -67,6 +102,10 @@ export const SPECIES_DEFAULT_ACCESSORY: Record<Species, AccessoryKind> = {
   cat: "none",
   bunny: "none",
   sprout: "none",
+  fox: "scarf",
+  bear: "none",
+  owl: "glasses",
+  jelly: "star-clip",
 };
 
 /** Resolves what an agent's stored avatar fields actually look like. */
@@ -79,7 +118,9 @@ export function describeAvatar(variant: string, accessory?: string | null, eyes?
       : isSpecies(variant)
         ? SPECIES_DEFAULT_ACCESSORY[species]
         : LEGACY_LOOK[variant]?.accessory ?? "antenna";
-  const eyeStyle = (["round", "sparkle", "sleepy", "happy"] as const).includes(eyes as EyeStyle)
+  const eyeStyle = (["round", "sparkle", "sleepy", "happy", "wink", "starry"] as const).includes(
+    eyes as EyeStyle
+  )
     ? (eyes as EyeStyle)
     : "round";
   return { species, accessory: accessoryResolved, eyes: eyeStyle };
@@ -99,6 +140,10 @@ export const SPECIES_OPTIONS: ReadonlyArray<{ id: Species; label: BiLabel }> = [
   { id: "cat", label: { pt: "Gatinho", en: "Cat" } },
   { id: "bunny", label: { pt: "Coelhinho", en: "Bunny" } },
   { id: "sprout", label: { pt: "Broto", en: "Sprout" } },
+  { id: "fox", label: { pt: "Raposinha", en: "Fox" } },
+  { id: "bear", label: { pt: "Ursinho", en: "Bear" } },
+  { id: "owl", label: { pt: "Corujinha", en: "Owl" } },
+  { id: "jelly", label: { pt: "Água-viva", en: "Jelly" } },
 ];
 
 export const ACCESSORY_OPTIONS: ReadonlyArray<{ id: AccessoryKind; label: BiLabel }> = [
@@ -113,6 +158,10 @@ export const ACCESSORY_OPTIONS: ReadonlyArray<{ id: AccessoryKind; label: BiLabe
   { id: "beret", label: { pt: "Boina", en: "Beret" } },
   { id: "crown", label: { pt: "Coroa", en: "Crown" } },
   { id: "shield", label: { pt: "Escudo", en: "Shield" } },
+  { id: "wizard-hat", label: { pt: "Chapéu mágico", en: "Wizard hat" } },
+  { id: "chef-hat", label: { pt: "Chapéu chef", en: "Chef hat" } },
+  { id: "leaf", label: { pt: "Folhinha", en: "Leaf" } },
+  { id: "star-clip", label: { pt: "Presilha estrela", en: "Star clip" } },
 ];
 
 export const EYE_OPTIONS: ReadonlyArray<{ id: EyeStyle; label: BiLabel }> = [
@@ -120,6 +169,76 @@ export const EYE_OPTIONS: ReadonlyArray<{ id: EyeStyle; label: BiLabel }> = [
   { id: "sparkle", label: { pt: "Brilhantes", en: "Sparkly" } },
   { id: "sleepy", label: { pt: "Sonestos", en: "Sleepy" } },
   { id: "happy", label: { pt: "Felizes", en: "Happy" } },
+  { id: "wink", label: { pt: "Piscadinha", en: "Wink" } },
+  { id: "starry", label: { pt: "Estrelados", en: "Starry" } },
+];
+
+export interface CharacterPreset {
+  id: string;
+  name: string;
+  tagline: BiLabel;
+  species: Species;
+  accessory: AccessoryKind;
+  eyes: EyeStyle;
+  accentColor: string;
+}
+
+/** Curated one-click personalities for zero-code agent customization. */
+export const CHARACTER_PRESETS: ReadonlyArray<CharacterPreset> = [
+  {
+    id: "nubi-cloud",
+    name: "Nubi",
+    tagline: { pt: "Calmo e acolhedor", en: "Warm & calm" },
+    species: "cloud",
+    accessory: "antenna",
+    eyes: "round",
+    accentColor: "#8B76F6",
+  },
+  {
+    id: "pip-fox",
+    name: "Pip",
+    tagline: { pt: "Ágil e criativo", en: "Clever & playful" },
+    species: "fox",
+    accessory: "scarf",
+    eyes: "wink",
+    accentColor: "#F59376",
+  },
+  {
+    id: "sábio-owl",
+    name: "Sábio",
+    tagline: { pt: "Analítico e atento", en: "Wise & sharp" },
+    species: "owl",
+    accessory: "glasses",
+    eyes: "sparkle",
+    accentColor: "#66B2FF",
+  },
+  {
+    id: "momo-bear",
+    name: "Momo",
+    tagline: { pt: "Gentil e confiável", en: "Cozy & reliable" },
+    species: "bear",
+    accessory: "chef-hat",
+    eyes: "happy",
+    accentColor: "#E5A33B",
+  },
+  {
+    id: "lumi-jelly",
+    name: "Lumi",
+    tagline: { pt: "Fluida e mágica", en: "Dreamy & bright" },
+    species: "jelly",
+    accessory: "star-clip",
+    eyes: "starry",
+    accentColor: "#5FD0D4",
+  },
+  {
+    id: "brisa-bunny",
+    name: "Brisa",
+    tagline: { pt: "Doce e organizada", en: "Sweet & organized" },
+    species: "bunny",
+    accessory: "flower",
+    eyes: "sparkle",
+    accentColor: "#EC6D98",
+  },
 ];
 
 /** Pastel accents an agent can wear (the color itself is what gets stored on the agent). */
@@ -175,6 +294,14 @@ const GHOST_BODY =
   "M24 58C24 39 35 24 50 24C65 24 76 39 76 58V73C72 68 68 77 62.5 71.5C58.5 67.5 54 77 50 72.5C46 77 41.5 67.5 37.5 71.5C32 77 28 68 24 73Z";
 const CLOUD_BODY =
   "M30 72H70C78.284 72 85 65.284 85 57C85 49.49 79.48 43.27 72.27 42.17C69.72 32.89 61.22 26 51.1 26C40.66 26 31.94 33.31 29.76 43.1C29 42.95 28.22 42.87 27.42 42.87C19.46 42.87 13 49.4 13 57.44C13 65.48 21.72 72 30 72Z";
+const BEAR_BODY =
+  "M24 56C24 38 35 28 50 28C65 28 76 38 76 56C76 68 66 74 50 74C34 74 24 68 24 56Z";
+const OWL_BODY =
+  "M25 56C25 36 36 26 50 26C64 26 75 36 75 56C75 68 65 75 50 75C35 75 25 68 25 56Z";
+const JELLY_BODY =
+  "M22 57C22 36 34 25 50 25C66 25 78 36 78 57C78 64 72 67 66 65C61 63 56 67 50 65C44 67 39 63 34 65C28 67 22 64 22 57Z";
+const FOX_BODY =
+  "M22 55C23 39 35 28 50 28C65 28 77 39 78 55C78 66 68 73 50 73C32 73 22 66 22 55Z";
 
 interface NubiMascotProps {
   size?: number;
@@ -202,7 +329,8 @@ interface Look {
 function resolveLook(mood: MascotMood, activity: MascotActivity | undefined): Look {
   if (activity) {
     if (activity === "resting" && mood === "happy") return { mood: "sleepy", activity };
-    if (activity === "done" && mood === "happy") return { mood: "excited", activity };
+    if ((activity === "done" || activity === "birth") && mood === "happy") return { mood: "excited", activity };
+    if (activity === "collaborating" && mood === "happy") return { mood: "happy", activity };
     return { mood, activity };
   }
   const fromMood: Record<MascotMood, MascotActivity> = {
@@ -227,6 +355,10 @@ function bodyMotion(activity: MascotActivity, animated: boolean): { outer: strin
       return { outer: "", inner: "nubi-rest" };
     case "done":
       return { outer: "nubi-float", inner: "nubi-hop" };
+    case "birth":
+      return { outer: "nubi-float", inner: "nubi-birth" };
+    case "collaborating":
+      return { outer: "nubi-float", inner: "nubi-collab" };
     case "thinking":
       return { outer: "nubi-float", inner: "nubi-think-bob" };
     case "working":
@@ -267,17 +399,27 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
 
   const openEye = (x: number, y: number, r: number, color: string, shift: [number, number] = [0, 0]) => (
     <g className={animated ? "nubi-eye-look" : undefined}>
-      <circle cx={x + shift[0]} cy={y + shift[1]} r={r} fill={color} />
-      {eyes === "sleepy" && (
-        <rect x={x - r - 0.6} y={y - r - 0.8} width={2 * r + 1.2} height={r} fill={VISOR} />
-      )}
-      <circle cx={x + shift[0] + r * 0.32} cy={y + shift[1] - r * 0.34} r={r * 0.34} fill="#FFFFFF" />
-      {eyes === "sparkle" && (
+      {eyes === "starry" ? (
         <path
           d={SPARK_4}
-          transform={`translate(${x + shift[0] - r * 0.42} ${y + shift[1] + r * 0.44}) scale(0.5)`}
-          fill="#FFFFFF"
+          transform={`translate(${x + shift[0]} ${y + shift[1]}) scale(${(r * 0.72).toFixed(2)})`}
+          fill={color}
         />
+      ) : (
+        <>
+          <circle cx={x + shift[0]} cy={y + shift[1]} r={r} fill={color} />
+          {eyes === "sleepy" && (
+            <rect x={x - r - 0.6} y={y - r - 0.8} width={2 * r + 1.2} height={r} fill={VISOR} />
+          )}
+          <circle cx={x + shift[0] + r * 0.32} cy={y + shift[1] - r * 0.34} r={r * 0.34} fill="#FFFFFF" />
+          {eyes === "sparkle" && (
+            <path
+              d={SPARK_4}
+              transform={`translate(${x + shift[0] - r * 0.42} ${y + shift[1] + r * 0.44}) scale(0.5)`}
+              fill="#FFFFFF"
+            />
+          )}
+        </>
       )}
     </g>
   );
@@ -365,6 +507,11 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
             {closedHappy(41, 53, EYE_LEFT)}
             {closedHappy(59, 53, EYE_RIGHT)}
           </>
+        ) : eyes === "wink" ? (
+          <>
+            {openEye(41, 53, 3.7, EYE_LEFT)}
+            {closedHappy(59, 53, EYE_RIGHT)}
+          </>
         ) : (
           <>
             {openEye(41, 53, 3.7, EYE_LEFT)}
@@ -431,6 +578,44 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
             <path d="M50 20C47 12 38.5 11.5 36 17C40 20.5 46 21 50 20Z" fill="#A5E08F" stroke="#7FBF6A" strokeWidth="1.4" strokeLinejoin="round" />
             <path d="M50 17C53.5 10.5 61 11 63 16C59.5 19 54 18.5 50 17Z" fill="#C4EFB0" stroke="#7FBF6A" strokeWidth="1.4" strokeLinejoin="round" />
           </>
+        );
+      case "fox":
+        return (
+          <>
+            <path d="M26 39L20 18.5C19.6 16.8 21.4 15.6 22.9 16.6L39.5 28.5Z" fill={accentColor} stroke={accentColor} strokeOpacity="0.4" strokeWidth="1.8" strokeLinejoin="round" />
+            <path d="M74 39L80 18.5C80.4 16.8 78.6 15.6 77.1 16.6L60.5 28.5Z" fill={accentColor} stroke={accentColor} strokeOpacity="0.4" strokeWidth="1.8" strokeLinejoin="round" />
+            <path d="M27.5 33L24 21.5L34 28.5Z" fill="#FFF3EE" opacity="0.92" />
+            <path d="M72.5 33L76 21.5L66 28.5Z" fill="#FFF3EE" opacity="0.92" />
+            <path d="M22 57L15 55L20 62L16.5 66L25 65Z" fill={`url(#cloud-${uid})`} stroke={accentColor} strokeOpacity="0.35" strokeWidth="1.6" strokeLinejoin="round" />
+            <path d="M78 57L85 55L80 62L83.5 66L75 65Z" fill={`url(#cloud-${uid})`} stroke={accentColor} strokeOpacity="0.35" strokeWidth="1.6" strokeLinejoin="round" />
+          </>
+        );
+      case "bear":
+        return (
+          <>
+            <circle cx="30" cy="30" r="10.5" fill={`url(#cloud-${uid})`} stroke={accentColor} strokeOpacity="0.38" strokeWidth="2" />
+            <circle cx="30" cy="30" r="5.2" fill="#FFD1DC" opacity="0.8" />
+            <circle cx="70" cy="30" r="10.5" fill={`url(#cloud-${uid})`} stroke={accentColor} strokeOpacity="0.38" strokeWidth="2" />
+            <circle cx="70" cy="30" r="5.2" fill="#FFD1DC" opacity="0.8" />
+          </>
+        );
+      case "owl":
+        return (
+          <>
+            <path d="M31 32L26 20L39 27.5Z" fill={accentColor} opacity="0.72" />
+            <path d="M69 32L74 20L61 27.5Z" fill={accentColor} opacity="0.72" />
+            <path d="M25 50C17.5 52 16 62 24 68C25.5 64 26.5 57 25 50Z" fill={accentColor} opacity="0.5" />
+            <path d="M75 50C82.5 52 84 62 76 68C74.5 64 73.5 57 75 50Z" fill={accentColor} opacity="0.5" />
+          </>
+        );
+      case "jelly":
+        return (
+          <g stroke={accentColor} strokeOpacity="0.55" strokeWidth="2.8" strokeLinecap="round" fill="none">
+            <path d="M32 65C30 72 34 76 31 82" />
+            <path d="M43 66C45 73 41 78 44 84" />
+            <path d="M57 66C55 73 59 78 56 84" />
+            <path d="M68 65C70 72 66 76 69 82" />
+          </g>
         );
       default:
         return null;
@@ -529,6 +714,37 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
             <circle cx="62.5" cy="16.5" r="1.6" fill="#7EC4FF" />
           </>
         );
+      case "wizard-hat":
+        return (
+          <>
+            <ellipse cx="50" cy="27.5" rx="18" ry="4" fill={accentColor} />
+            <path d="M35 27L48 9C49 7.6 51.2 7.8 52 9.4L65 27Z" fill={accentColor} />
+            <path d="M37 24.5C45 21.5 55 21.5 63 24.5" stroke={GOLD} strokeWidth="2.2" fill="none" />
+            <path d={SPARK_4} transform="translate(50 17) scale(1.6)" fill={GOLD} />
+          </>
+        );
+      case "chef-hat":
+        return (
+          <>
+            <circle cx="40" cy="19" r="7" fill="#FFFFFF" stroke={accentColor} strokeOpacity="0.32" strokeWidth="1.5" />
+            <circle cx="50" cy="16" r="8" fill="#FFFFFF" stroke={accentColor} strokeOpacity="0.32" strokeWidth="1.5" />
+            <circle cx="60" cy="19" r="7" fill="#FFFFFF" stroke={accentColor} strokeOpacity="0.32" strokeWidth="1.5" />
+            <rect x="35" y="21" width="30" height="8" rx="3" fill="#FFFFFF" stroke={accentColor} strokeOpacity="0.35" strokeWidth="1.5" />
+          </>
+        );
+      case "leaf":
+        return (
+          <>
+            <path d="M50 28C51 22 57 17 65 18C64 25 57 29 50 28Z" fill="#8FD17A" stroke="#5D9E49" strokeWidth="1.3" strokeLinejoin="round" />
+            <path d="M51 27C55 23 59 21 63 19.5" stroke="#5D9E49" strokeWidth="1" strokeLinecap="round" fill="none" />
+          </>
+        );
+      case "star-clip":
+        return (
+          <g transform="translate(69 27)">
+            <path d={SPARK_4} transform="scale(3.6) rotate(12)" fill={GOLD} stroke="#FFFFFF" strokeWidth="0.28" />
+          </g>
+        );
       default:
         return null;
     }
@@ -592,13 +808,52 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
         return <path className="nubi-rain" d="M50 76C50 76 46.4 81.2 46.4 83.2A3.6 3.6 0 0 0 53.6 83.2C53.6 81.2 50 76 50 76Z" fill="#9EE6FF" />;
       case "curious":
         return <path className="nubi-spark" d={SPARK_4} transform="translate(81 19) scale(0.9)" fill={GOLD} />;
+      case "birth":
+        return (
+          <g>
+            <circle
+              className="nubi-birth-ring"
+              cx="50"
+              cy="52"
+              r="34"
+              stroke={accentColor}
+              strokeWidth="2.4"
+              strokeDasharray="6 5"
+              fill="none"
+            />
+            <path className="nubi-burst" d={SPARK_4} transform="translate(24 26) scale(1.2)" fill={GOLD} style={{ "--burst-x": "-12px", "--burst-y": "-10px" } as React.CSSProperties} />
+            <path className="nubi-burst" d={SPARK_4} transform="translate(76 26) scale(1.1)" fill="#F58BB4" style={{ "--burst-x": "12px", "--burst-y": "-10px" } as React.CSSProperties} />
+            <path className="nubi-burst" d={SPARK_4} transform="translate(50 14) scale(1.3)" fill="#7EC4FF" style={{ "--burst-x": "0px", "--burst-y": "-12px" } as React.CSSProperties} />
+          </g>
+        );
+      case "collaborating":
+        return (
+          <g className="nubi-collab-link">
+            <path d="M22 24C20 20 15 20.5 16 25C16.8 27.4 22 30 22 30C22 30 27.2 27.4 28 25C29 20.5 24 20 22 24Z" fill="#FF9FBD" opacity="0.9" />
+            <path className="nubi-spark" d={SPARK_4} transform="translate(80 22) scale(1.05)" fill={GOLD} />
+            <path className="nubi-spark" d={SPARK_4} transform="translate(86 35) scale(0.7)" fill="#7EC4FF" />
+          </g>
+        );
       default:
         return null;
     }
   };
 
-  const bodyPath = species === "star" ? STAR_BODY : species === "ghost" ? GHOST_BODY : CLOUD_BODY;
-  const typing = animated && look.activity === "working";
+  const bodyPath =
+    species === "star"
+      ? STAR_BODY
+      : species === "ghost"
+        ? GHOST_BODY
+        : species === "fox"
+          ? FOX_BODY
+          : species === "bear"
+            ? BEAR_BODY
+            : species === "owl"
+              ? OWL_BODY
+              : species === "jelly"
+                ? JELLY_BODY
+                : CLOUD_BODY;
+  const typing = animated && (look.activity === "working" || look.activity === "collaborating");
 
   return (
     <svg

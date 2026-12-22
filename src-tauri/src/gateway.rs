@@ -66,6 +66,16 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .record_audit("user", "agent.delete", &id, "Deleted agent profile", "warn")?;
             Ok(json!({ "deleted": true }))
         }
+        "generate_team_blueprint" => {
+            let req: TeamBlueprintRequest = serde_json::from_value(args)?;
+            let bp = crate::creator::generate_team_blueprint(core, req).await?;
+            Ok(serde_json::to_value(bp)?)
+        }
+        "activate_team_blueprint" => {
+            let req: ActivateBlueprintRequest = serde_json::from_value(args)?;
+            let res = crate::creator::activate_team_blueprint(core, req)?;
+            Ok(serde_json::to_value(res)?)
+        }
         "list_providers" => Ok(serde_json::to_value(
             core.db.list_providers(|k| core.vault.has_secret(k))?,
         )?),
@@ -592,6 +602,98 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 cfg.bind_host = bind_host;
             }
             Ok(serde_json::to_value(core.get_remote_status().await)?)
+        }
+        // --- No-Code Automations & Reusable Templates ---
+        "list_workflows" => Ok(serde_json::to_value(core.db.list_workflows()?)?),
+        "create_workflow" => {
+            let input: CreateWorkflowInput = serde_json::from_value(args)?;
+            let created = core.db.create_workflow(input)?;
+            core.emit_event("workflow.updated", json!({ "workflowId": created.id }));
+            Ok(serde_json::to_value(created)?)
+        }
+        "update_workflow" => {
+            let id = req_str(&args, "id")?;
+            let input: CreateWorkflowInput =
+                serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))?;
+            let updated = core.db.update_workflow(&id, input)?;
+            core.emit_event("workflow.updated", json!({ "workflowId": updated.id }));
+            Ok(serde_json::to_value(updated)?)
+        }
+        "toggle_workflow" => {
+            let id = req_str(&args, "id")?;
+            let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            core.db.toggle_workflow(&id, enabled)?;
+            core.emit_event("workflow.updated", json!({ "workflowId": id }));
+            Ok(json!({ "ok": true }))
+        }
+        "delete_workflow" => {
+            let id = req_str(&args, "id")?;
+            core.db.delete_workflow(&id)?;
+            core.emit_event("workflow.updated", json!({ "workflowId": id, "deleted": true }));
+            Ok(json!({ "deleted": true }))
+        }
+        "run_workflow_now" => {
+            let id = req_str(&args, "id")?;
+            let ctx = opt_str(&args, "initialContext");
+            let run = crate::automations::execute_workflow(core, &id, "manual", ctx).await?;
+            Ok(serde_json::to_value(run)?)
+        }
+        "list_workflow_runs" => {
+            let wf_id = opt_str(&args, "workflowId");
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(40) as usize;
+            Ok(serde_json::to_value(
+                core.db.list_workflow_runs(wf_id.as_deref(), limit)?,
+            )?)
+        }
+        "generate_workflow_blueprint" => {
+            let req: WorkflowBlueprintRequest = serde_json::from_value(args)?;
+            let resp = crate::automations::generate_workflow_blueprint(core, req).await?;
+            Ok(serde_json::to_value(resp)?)
+        }
+        "list_templates" => {
+            let kind = opt_str(&args, "kind");
+            Ok(serde_json::to_value(core.db.list_templates(kind.as_deref())?)?)
+        }
+        "create_template" => {
+            let input: CreateTemplateInput = serde_json::from_value(args)?;
+            let created = core.db.create_template(input)?;
+            Ok(serde_json::to_value(created)?)
+        }
+        "delete_template" => {
+            let id = req_str(&args, "id")?;
+            core.db.delete_template(&id)?;
+            Ok(json!({ "deleted": true }))
+        }
+        // --- Smart Setup, Discovery & Diagnostics ---
+        "scan_environment" => {
+            let locale = opt_str(&args, "locale").unwrap_or_else(|| "pt-BR".into());
+            let report = crate::smart_setup::scan_environment(core, &locale).await?;
+            Ok(serde_json::to_value(report)?)
+        }
+        "discover_ecosystem" => {
+            let locale = opt_str(&args, "locale").unwrap_or_else(|| "pt-BR".into());
+            let report = crate::smart_setup::discover_ecosystem(core, &locale)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        "install_cli_dependency" => {
+            let pkg = req_str(&args, "packageId")?;
+            let confirmed = args
+                .get("confirmed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let res = crate::smart_setup::install_allowlisted_cli(core, &pkg, confirmed).await?;
+            Ok(serde_json::to_value(res)?)
+        }
+        "diagnose_system" => {
+            let locale = opt_str(&args, "locale").unwrap_or_else(|| "pt-BR".into());
+            let report = crate::smart_setup::diagnose_system(core, &locale)?;
+            Ok(serde_json::to_value(report)?)
+        }
+        "apply_diagnostic_fix" => {
+            let action = req_str(&args, "fixAction")?;
+            let target = opt_str(&args, "fixTarget");
+            let res = crate::smart_setup::apply_diagnostic_fix(core, &action, target.as_deref())?;
+            Ok(res)
         }
         other => Err(NubiError::Validation(format!("Unknown RPC command: {other}"))),
     }

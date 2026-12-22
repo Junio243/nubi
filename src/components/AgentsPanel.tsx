@@ -5,6 +5,7 @@ import {
   ACCENT_PALETTE,
   AccessoryKind,
   AvatarVariant,
+  CHARACTER_PRESETS,
   EYE_OPTIONS,
   EyeStyle,
   MascotActivity,
@@ -14,7 +15,7 @@ import {
 } from "./NubiMascot";
 import { AgentAvatar } from "./MascotWidgets";
 import { Locale, t } from "../i18n/translations";
-import { FolderLock, MessageSquare, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from "lucide-react";
+import { FolderLock, MessageSquare, Pencil, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
 
 const TOOL_OPTIONS = [
   "delegate_task",
@@ -37,7 +38,15 @@ interface AvatarForm {
 
 const DEFAULT_TOOLS = ["delegate_task", "remember_fact", "read_file", "write_file"];
 
-const PREVIEW_CYCLE: MascotActivity[] = ["idle", "thinking", "working", "done", "resting"];
+const PREVIEW_CYCLE: MascotActivity[] = [
+  "birth",
+  "idle",
+  "thinking",
+  "working",
+  "collaborating",
+  "done",
+  "resting",
+];
 
 interface AgentsPanelProps {
   locale: Locale;
@@ -47,6 +56,7 @@ interface AgentsPanelProps {
   onUpdateAgent: (id: string, input: CreateAgentInput) => Promise<void>;
   onDeleteAgent: (id: string) => Promise<void>;
   onStartDirectChat: (agent: AgentProfile) => Promise<void>;
+  onOpenCreator?: () => void;
   onNotify: Notify;
 }
 
@@ -58,6 +68,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   onUpdateAgent,
   onDeleteAgent,
   onStartDirectChat,
+  onOpenCreator,
   onNotify,
 }) => {
   const tr = t(locale);
@@ -211,10 +222,18 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
           <h2>{tr.agents.title}</h2>
           <p>{tr.agents.intro}</p>
         </div>
-        <button className="btn btn-primary" onClick={openCreate} data-testid="btn-new-agent">
-          <Plus size={16} />
-          {tr.actions.newAgent}
-        </button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {onOpenCreator && (
+            <button className="btn btn-soft" onClick={onOpenCreator} data-testid="btn-open-creator-from-agents">
+              <Sparkles size={15} />
+              {locale === "pt-BR" ? "Criar equipe com IA" : "Create team with AI"}
+            </button>
+          )}
+          <button className="btn btn-primary" onClick={openCreate} data-testid="btn-new-agent">
+            <Plus size={16} />
+            {tr.actions.newAgent}
+          </button>
+        </div>
       </div>
 
       <div className="input" style={{ display: "flex", alignItems: "center", gap: 8, maxWidth: 340, marginBottom: 16 }}>
@@ -384,6 +403,49 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                 </div>
 
                 <div>
+                  <div className="field-label">{locale === "pt-BR" ? "Personagens prontos" : "Character presets"}</div>
+                  <div className="preset-strip" role="group" aria-label={locale === "pt-BR" ? "Personagens prontos" : "Character presets"}>
+                    {CHARACTER_PRESETS.map((preset) => (
+                      <button
+                        type="button"
+                        key={preset.id}
+                        className="preset-pill"
+                        onClick={() => {
+                          setAvatar({
+                            species: preset.species,
+                            accessory: preset.accessory,
+                            eyes: preset.eyes,
+                            color: preset.accentColor,
+                          });
+                          if (!editingId && !form.name.trim()) {
+                            setForm((prev) => ({
+                              ...prev,
+                              name: preset.name,
+                              avatarVariant: preset.species,
+                              avatarAccessory: preset.accessory,
+                              avatarEyes: preset.eyes,
+                              accentColor: preset.accentColor,
+                            }));
+                          }
+                        }}
+                      >
+                        <NubiMascot
+                          size={30}
+                          variant={preset.species}
+                          accessory={preset.accessory}
+                          eyes={preset.eyes}
+                          accentColor={preset.accentColor}
+                          animated={false}
+                          label=""
+                        />
+                        <span>
+                          <strong>{preset.name}</strong>
+                          <span>{pick(preset.tagline)}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
                   <div className="field-label">{tr.agents.species}</div>
                   <div className="choice-grid" role="group" aria-label={tr.agents.species}>
                     {SPECIES_OPTIONS.map((species) => (

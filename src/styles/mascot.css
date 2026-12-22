@@ -416,6 +416,77 @@
   }
 }
 
+/* --- birth: joyful pop-in bounce and expanding ring ------------------------ */
+
+.nubi-birth {
+  animation: nubiBirth 860ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
+}
+
+.nubi-birth-ring {
+  animation: nubiBirthRing 1.4s ease-out infinite;
+}
+
+@keyframes nubiBirth {
+  0% {
+    opacity: 0;
+    transform: scale(0.35) translateY(14px);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.1, 0.92) translateY(-6px);
+  }
+  78% {
+    transform: scale(0.96, 1.04) translateY(1px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes nubiBirthRing {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.8);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
+/* --- collaborating: happy team sway and shared sparkle/heart --------------- */
+
+.nubi-collab {
+  animation: nubiCollab 1.8s ease-in-out infinite;
+}
+
+.nubi-collab-link {
+  animation: nubiCollabLink 2.2s ease-in-out infinite;
+}
+
+@keyframes nubiCollab {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-3deg);
+  }
+  50% {
+    transform: translateY(-3px) rotate(3deg);
+  }
+}
+
+@keyframes nubiCollabLink {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: translateY(0) scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.06);
+  }
+}
+
 /* --- reduced motion: keep a soft opacity cue, drop all movement ------------ */
 
 @media (prefers-reduced-motion: reduce) {
@@ -434,7 +505,11 @@
   .nubi-arm-r,
   .nubi-rain,
   .nubi-zzz,
-  .nubi-burst {
+  .nubi-burst,
+  .nubi-birth,
+  .nubi-birth-ring,
+  .nubi-collab,
+  .nubi-collab-link {
     animation: none !important;
   }
 

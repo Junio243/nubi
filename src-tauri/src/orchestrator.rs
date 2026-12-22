@@ -197,7 +197,7 @@ impl NubiCore {
             }
         }
 
-        // Fire `on_message` plugin hooks asynchronously
+        // Fire `on_message` plugin hooks & event-triggered no-code workflows asynchronously
         let plugins = self.db.list_plugins().unwrap_or_default();
         if !plugins.is_empty() {
             let ws = self.workspaces.clone();
@@ -211,10 +211,43 @@ impl NubiCore {
             });
         }
 
+        if let Ok(workflows) = self.db.list_workflows() {
+            let msg_lower = content.to_lowercase();
+            let matching: Vec<String> = workflows
+                .into_iter()
+                .filter(|w| {
+                    w.enabled
+                        && w.trigger_kind == "event"
+                        && w.trigger_config.event_topic.as_deref() == Some("on_message")
+                        && w.trigger_config
+                            .filter_keyword
+                            .as_deref()
+                            .map(|kw| kw.trim().is_empty() || msg_lower.contains(&kw.trim().to_lowercase()))
+                            .unwrap_or(true)
+                })
+                .map(|w| w.id)
+                .collect();
+            if !matching.is_empty() {
+                let core_wf = self.clone();
+                let ctx = content.trim().to_string();
+                tokio::spawn(async move {
+                    for wf_id in matching {
+                        let _ = crate::automations::execute_workflow(
+                            &core_wf,
+                            &wf_id,
+                            "event:on_message",
+                            Some(ctx.clone()),
+                        )
+                        .await;
+                    }
+                });
+            }
+        }
+
         Ok(produced)
     }
 
-    fn build_agent_system_prompt(
+    pub(crate) fn build_agent_system_prompt(
         &self,
         agent: &AgentProfile,
         teammates: &[AgentProfile],
@@ -298,6 +331,25 @@ impl NubiCore {
                     };
                     if due {
                         let _ = core.run_scheduled_job_now(&job.id).await;
+                    }
+                }
+
+                // Also evaluate enabled scheduled no-code workflows
+                if let Ok(workflows) = core.db.list_workflows() {
+                    for wf in workflows
+                        .into_iter()
+                        .filter(|w| w.enabled && w.trigger_kind == "schedule")
+                    {
+                        let interval = wf.trigger_config.interval_seconds.unwrap_or(3600).max(60);
+                        let due = match wf.last_run_at.as_deref() {
+                            None => false, // wait one full interval unless run manually
+                            Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
+                                .map(|last| (now - last.with_timezone(&chrono::Utc)).num_seconds() >= interval)
+                                .unwrap_or(false),
+                        };
+                        if due {
+                            let _ = crate::automations::execute_workflow(&core, &wf.id, "schedule", None).await;
+                        }
                     }
                 }
             }
