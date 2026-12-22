@@ -61,6 +61,16 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .record_audit("user", "agent.delete", &id, "Deleted agent profile", "warn")?;
             Ok(json!({ "deleted": true }))
         }
+        "generate_team_blueprint" => {
+            let req: TeamBlueprintRequest = serde_json::from_value(args)?;
+            let bp = crate::creator::generate_team_blueprint(core, req).await?;
+            Ok(serde_json::to_value(bp)?)
+        }
+        "activate_team_blueprint" => {
+            let req: ActivateBlueprintRequest = serde_json::from_value(args)?;
+            let res = crate::creator::activate_team_blueprint(core, req)?;
+            Ok(serde_json::to_value(res)?)
+        }
         "list_providers" => Ok(serde_json::to_value(
             core.db.list_providers(|k| core.vault.has_secret(k))?,
         )?),

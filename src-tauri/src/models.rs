@@ -361,3 +361,132 @@ pub struct SystemSnapshot {
     pub os_name: String,
     pub arch: String,
 }
+
+// --- Nubi Agent Creator (Natural-Language Team Blueprints) ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamBlueprintRequest {
+    pub goal: String,
+    #[serde(default = "default_locale")]
+    pub locale: String,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+fn default_locale() -> String {
+    "pt-BR".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintAgentSpec {
+    pub name: String,
+    pub role: String,
+    pub personality: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub responsibilities: Vec<String>,
+    #[serde(default)]
+    pub initial_memories: Vec<String>,
+    #[serde(default = "default_avatar_variant")]
+    pub avatar_variant: String,
+    #[serde(default)]
+    pub avatar_accessory: String,
+    #[serde(default = "default_avatar_eyes")]
+    pub avatar_eyes: String,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default)]
+    pub recommended_provider_id: String,
+    #[serde(default)]
+    pub recommended_model: String,
+    #[serde(default)]
+    pub model_reason: String,
+    #[serde(default = "default_autonomy")]
+    pub autonomy_level: String,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub recommended_skills: Vec<String>,
+    #[serde(default)]
+    pub recommended_mcp_tags: Vec<String>,
+}
+
+fn default_avatar_variant() -> String {
+    "cloud".into()
+}
+fn default_avatar_eyes() -> String {
+    "round".into()
+}
+fn default_accent_color() -> String {
+    "#8B76F6".into()
+}
+fn default_autonomy() -> String {
+    "balanced".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintAutomationSpec {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_trigger_type")]
+    pub trigger_type: String,
+    #[serde(default = "default_interval_secs")]
+    pub interval_seconds: i64,
+    pub agent_name: String,
+    pub prompt: String,
+}
+
+fn default_trigger_type() -> String {
+    "schedule".into()
+}
+fn default_interval_secs() -> i64 {
+    3600
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamBlueprint {
+    pub team_name: String,
+    pub summary: String,
+    pub goal: String,
+    pub collaboration_plan: String,
+    pub room_title: String,
+    pub agents: Vec<BlueprintAgentSpec>,
+    #[serde(default)]
+    pub automations: Vec<BlueprintAutomationSpec>,
+    /// `"ai"` when generated live by a connected model; `"smart_template"` when generated locally.
+    pub generated_by: String,
+    #[serde(default)]
+    pub provider_used: Option<String>,
+    #[serde(default)]
+    pub model_used: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivateBlueprintRequest {
+    pub blueprint: TeamBlueprint,
+    #[serde(default = "default_true")]
+    pub activate_automations: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivateBlueprintResult {
+    pub room: ChatRoom,
+    pub agents: Vec<AgentProfile>,
+    pub memories_created: usize,
+    pub schedules_created: usize,
+    pub skills_enabled: usize,
+}
