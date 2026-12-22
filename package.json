@@ -1,7 +1,7 @@
 {
   "name": "nubi",
   "private": true,
-  "version": "0.1.0-beta.3",
+  "version": "0.1.0-beta.4",
   "description": "Nubi — Your little team of AI agents. Open-source cross-platform desktop platform for autonomous AI agent collaboration.",
   "license": "Apache-2.0",
   "type": "module",

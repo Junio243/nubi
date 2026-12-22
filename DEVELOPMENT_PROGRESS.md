@@ -23,3 +23,6 @@ Agendamento diário local, pausa, retomada e exclusão por nome no chat. Altera�
 
 ## Etapa 5
 Acrescentei o monitor autorizado do Actions por repositório (polling de cinco minutos dos últimos cinco runs), relatórios a cada sete dias e deduplicação de alertas em orchestrator.rs, goals.rs, gateway.rs e recurrence.rs. Exigi recibos específicos para pedidos explícitos de envio e criação. No worker.cjs, bloqueei busca em senha e verificação anterior à interação. O teste local e2e/browser-acceptance.cjs passou novamente. Inspecionei verified.png de 51188368800 com gravação e releitura de delivery.md. A CI 51188363797 passou nos três sistemas. Próximo passo — verificar a embalagem, os números de versão e a execução em perfil vazio.
+
+## Etapa 6
+Versões de npm, Cargo, Tauri, WiX, README e formulário de bug atualizadas. Em ci.yml e release.yml, e2e/installed-linux.sh instala o pacote no runner Ubuntu, carrega o worker do pacote, inicia a aplicação com perfil XDG limpo e verifica quatro tabelas do SQLite. O PR anterior passou também em 51188368800. Próximo passo — conferir a execução desse teste na branch e corrigir qualquer falha antes da integração.

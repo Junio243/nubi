@@ -1,6 +1,6 @@
 [package]
 name = "nubi"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 description = "Nubi — Your little team of AI agents"
 authors = ["Nubi Contributors"]
 license = "Apache-2.0"
