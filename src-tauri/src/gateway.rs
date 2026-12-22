@@ -196,7 +196,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let a=core.db.create_agent(serde_json::from_value(json!({
                 "name":"Nubi","role":"Personal assistant","personality":"Warm, precise, proactive. Ask for clarification when details are missing.",
                 "avatarVariant":"nubi-core","accentColor":"#8B76F6","providerId":p.id,"model":p.default_model,
-                "autonomyLevel":"supervised","allowedTools":["remember_fact","read_file","write_file","browser_inspect","github_action","automation","create_team","delegate_task"]
+                "autonomyLevel":"supervised","allowedTools":["remember_fact","read_file","write_file","browser_inspect","github_action","github_api","automation","create_team","delegate_task"]
             }))?,&core.workspaces)?;
             let r=core.db.create_room(CreateRoomInput{title:"Nubi".into(),kind:"direct".into(),goal:String::new(),agent_ids:vec![a.id]})?;
             core.db.set_setting("personal_room",&r.id)?;

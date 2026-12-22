@@ -22,6 +22,29 @@ pub fn due(job: &ScheduledJob, now: DateTime<Local>) -> Option<bool> {
 
 pub(super) fn parse(goal: &str) -> NubiResult<Option<Action>> {
     let q = goal.to_lowercase();
+    if q.contains("github") && (q.starts_with("monitore ") || q.starts_with("monitor ")) {
+        if let Some(repo) = goal
+            .split_whitespace()
+            .map(|v| v.trim_end_matches([',', '.', ';']))
+            .find(|v| {
+                v.matches('/').count() == 1
+                    && v.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
+            })
+        {
+            return Ok(Some(serde_json::from_value(
+                json!({"action":"watch_actions","title":format!("GitHub {repo}"),"path":repo,"plan":"GitHub Actions · 5 min · local failure notifications"}),
+            )?));
+        }
+        return Err(NubiError::Validation(
+            "GitHub Actions · owner/repo? (e.g. Junio243/nubi)".into(),
+        ));
+    }
+    if q.starts_with("crie um relatório semanal") || q.starts_with("create a weekly report") {
+        return Ok(Some(serde_json::from_value(
+            json!({"action":"create_schedule","title":goal,"instructions":goal,"arguments":{"interval_seconds":604800}}),
+        )?));
+    }
     for (prefix, op) in [
         ("pause a automação ", "pause"),
         ("pause automation ", "pause"),
@@ -74,6 +97,19 @@ pub(super) fn parse(goal: &str) -> NubiResult<Option<Action>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_monitor_scope_and_weekly_interval() {
+        assert!(parse("Monitore meu GitHub").is_err());
+        let d = parse("Monitore meu GitHub Junio243/nubi e me avise quando falhar")
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.action, "watch_actions");
+        assert_eq!(d.path.as_deref(), Some("Junio243/nubi"));
+        let d = parse("Crie um relatório semanal das minhas atividades")
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.arguments.unwrap()["interval_seconds"], 604800);
+    }
     #[test]
     fn daily_is_local_and_does_not_repeat() {
         let d = parse("Todos os dias às 8h, leia meus e-mails")

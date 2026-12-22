@@ -25,7 +25,7 @@ async function run({url,steps},root,fixture=false) {
     return u.origin;
   }
   if(!["read","inspect","verify","download","screenshot"].includes(steps.at(-1).op))throw Error("Missing observation");
-  if(steps.some(s=>["click","search"].includes(s.op))&&!steps.some(s=>s.op==="verify"))throw Error("Explicit verification required");
+  if(steps.findLastIndex(s=>["click","search","upload","select","fill"].includes(s.op))>steps.findLastIndex(s=>s.op==="verify"))throw Error("Explicit verification required");
   const allowed=new Set([origin(url)]);
   for (const s of steps) if(s.op==="tab")allowed.add(origin(s.url));
   const browser=await chromium.launch({channel:fs.existsSync(chromium.executablePath())?undefined:"chrome",headless:fixture,chromiumSandbox:true});
@@ -49,10 +49,12 @@ async function run({url,steps},root,fixture=false) {
         case "read": observations.push((await page.locator(s.selector||"body").innerText()).slice(0,3000));break;
         case "inspect": observations.push((await page.locator("body").ariaSnapshot()).slice(0,3000));break;
         case "click": await el().click();break;
+        case "search":
         case "fill":
           if (await el().evaluate(e=>e.type==="password"||e.autocomplete==="one-time-code"))throw Error("Manual sign-in required");
-          await el().fill(s.value);break;
-        case "search": await el().fill(s.value); await el().press("Enter");break;
+          await el().fill(s.value);
+          if(s.op==="search")await el().press("Enter");
+          break;
         case "select": await el().selectOption(s.value);break;
         case "verify": if(!s.value)throw Error("Expected text required");
           await el().filter({hasText:s.value}).first().waitFor({state:"visible"}); observations.push({verified:s.value});break;

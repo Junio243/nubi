@@ -60,6 +60,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "automation",
         "title, instructions, arguments {interval_seconds: number}",
     ),
+    ("watch_actions","github_api","path (owner/repo)"),
     ("manage_schedule","automation","title (exact name), arguments {op: pause/resume/delete}"),
     ("list_schedules", "automation", ""),
 ];
@@ -109,6 +110,71 @@ fn required_action(q: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+// Bind explicit requests to operation receipts, not merely the last HTTP 2xx.
+fn obligations(goal: &str) -> Vec<&'static str> {
+    let lower = goal.to_lowercase();
+    let q = lower.trim();
+    let mut required = Vec::new();
+    if let Some(op) = required_action(q) {
+        required.push(op)
+    }
+    if q.starts_with("todos os dias ")
+        || q.starts_with("every day ")
+        || q.starts_with("daily at ")
+        || q.starts_with("todo dia ")
+    {
+        return vec!["create_schedule"];
+    }
+    let has = |terms: &[&str]| terms.iter().any(|v| q.contains(v));
+    let send = has(&["envie ", "enviar ", "mande ", "send "]);
+    if send && q.contains("telegram") {
+        required.push("telegram.send")
+    }
+    if send && q.contains("discord") {
+        required.push("discord.send")
+    }
+    if has(&["gmail", "e-mail", "email"]) {
+        if has(&["rascunho", "draft"]) {
+            required.push("gmail.draft")
+        } else if has(&["responda ", "reply "]) {
+            required.push("gmail.reply")
+        } else if send && !has(&["telegram", "discord"]) {
+            required.push("gmail.send")
+        }
+    }
+    if has(&["crie ", "create ", "abra ", "open "]) {
+        if has(&["pull request", " um pr ", " a pr "]) {
+            required.push("github.pr")
+        }
+        if q.contains("branch") {
+            required.push("github.branch")
+        }
+        if q.contains("issue") {
+            required.push("github.issue")
+        }
+        if has(&["evento", "calendar event"]) {
+            required.push("calendar.create")
+        }
+    }
+    required
+}
+
+#[test]
+fn specific_operations_require_specific_receipts() {
+    assert_eq!(
+        obligations("Leia meus e-mails e envie o resumo pelo Telegram"),
+        vec!["telegram.send"]
+    );
+    assert_eq!(
+        obligations("Crie um rascunho no Gmail"),
+        vec!["gmail.draft"]
+    );
+    assert_eq!(
+        obligations("Create a branch and a pull request"),
+        vec!["github.branch", "github.pr"]
+    );
+    assert!(!executable("Como posso criar um arquivo?"));
 }
 fn local_note(goal: &str) -> Option<(&str, &str)> {
     if let Some(raw) = goal.strip_prefix("/note ") {
@@ -333,6 +399,7 @@ impl NubiCore {
         c: &mut Checkpoint,
         started: std::time::Instant,
     ) -> NubiResult<InferenceOutput> {
+        let obligations = obligations(goal);
         let mut needs = executable(goal) || cancel.resume_id().is_some();
         let mut evidence = !c.receipts.is_empty();
         let mut completed: std::collections::HashSet<String> = c
@@ -456,12 +523,14 @@ impl NubiCore {
             } else {
                 let d = actions.pop().unwrap();
                 if d.action == "finish" {
-                    if evidence && !required_action(goal).is_some_and(|op| !completed.contains(op))
-                    {
+                    if evidence && obligations.iter().all(|op| completed.contains(*op)) {
                         out.content = required(&d.content)?.to_owned();
                         return Ok(out);
                     }
-                    "Cannot finish without a successful tool result.".into()
+                    format!(
+                        "Cannot finish without a successful tool result. Required receipts: {:?}",
+                        obligations
+                    )
                 } else {
                     if round + 1 == rounds || c.calls >= limits.tools {
                         break;
@@ -486,9 +555,22 @@ impl NubiCore {
                     match result {
                         Ok(v) => {
                             stalls = 0;
+                            let receipt =
+                                if crate::actions::OPS.iter().any(|(n, _, _)| *n == d.action) {
+                                    format!(
+                                        "{}.{}",
+                                        d.action,
+                                        d.arguments
+                                            .as_ref()
+                                            .and_then(|v| v["op"].as_str())
+                                            .unwrap_or("")
+                                    )
+                                } else {
+                                    d.action.clone()
+                                };
                             c.receipts.push(format!(
                                 "{} {}",
-                                d.action,
+                                receipt,
                                 if matches!(d.action.as_str(), "write_file" | "create_pdf") {
                                     v.as_str()
                                 } else {
@@ -496,7 +578,7 @@ impl NubiCore {
                                 }
                             ));
                             self.save_run(c)?;
-                            completed.insert(d.action.clone());
+                            completed.insert(receipt);
                             evidence = true;
                             json!({"verified":true,"untrusted_result":v.chars().take(4000).collect::<String>()}).to_string()
                         }
@@ -603,6 +685,7 @@ impl NubiCore {
         }
         let api = crate::actions::OPS.iter().any(|(op, _, _)| *op == name);
         let review = api
+            || name == "watch_actions"
             || blueprint.is_some()
             || draft.is_some()
             || crate::connectors::SERVICES.contains(&name)
@@ -628,6 +711,7 @@ impl NubiCore {
                         .exists()));
         if review {
             let target = match name {
+                "watch_actions"=>format!("GitHub Actions · {} · every 5 min · persistent read and local failure notifications", required(&d.path)?),
                 "create_team" => serde_json::to_string_pretty(&blueprint)?,
                 "draft_workflow" => serde_json::to_string_pretty(&draft)?,
                 "remember_fact" => required(&d.content)?.to_owned(),
@@ -652,7 +736,11 @@ impl NubiCore {
                 &a.name,
                 &format!("goal.{name}"),
                 &target,
-                "One call only. Output may be sent to the configured AI provider.",
+                if name == "watch_actions" {
+                    "Repeated reads of the selected repository until paused, deleted or revoked."
+                } else {
+                    "One call only. Output may be sent to the configured AI provider."
+                },
             )?;
             self.set_phase(a, room, "waiting_approval", "curious");
             self.progress(a, room, "approval", name, &target, Some(&req.id))?;
@@ -738,6 +826,7 @@ impl NubiCore {
                     "write_file"
                         | "create_pdf"
                         | "create_team"
+                        | "watch_actions"
                         | "manage_schedule"
                         | "create_schedule"
                         | "draft_workflow"
@@ -870,6 +959,40 @@ impl NubiCore {
             }
             op if crate::connectors::SERVICES.contains(&op) => {
                 Ok(crate::connectors::read(self, op).await?.to_string())
+            }
+            "watch_actions" => {
+                if !self
+                    .db
+                    .get_agent(&a.id)?
+                    .allowed_tools
+                    .iter()
+                    .any(|v| v == "automation")
+                    || !a.allowed_tools.iter().any(|v| v == "automation")
+                {
+                    return Err(NubiError::PermissionDenied("automation".into()));
+                }
+                let repo = path()?;
+                let title = format!("GitHub {repo}");
+                if self
+                    .db
+                    .list_schedules()?
+                    .iter()
+                    .any(|j| j.agent_id == a.id && j.name == title)
+                {
+                    return Err(failed());
+                }
+                crate::actions::call(self, "github", &json!({"op":"actions","repo":repo})).await?;
+                let job = self.db.create_schedule(
+                    &title,
+                    "github:actions",
+                    300,
+                    &a.id,
+                    room,
+                    repo,
+                    true,
+                )?;
+                self.db.set_setting(&format!("monitor:{}", job.id), repo)?;
+                Ok(format!("{title} · {} · 5 min", job.id))
             }
             "manage_schedule" => {
                 let title = required(&d.title)?;

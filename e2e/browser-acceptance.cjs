@@ -9,7 +9,7 @@ test("dynamic local page, form, two tabs, file picker, download and screenshot",
  assert.ok(fs.readFileSync(path.join(root,"report.pdf")).includes("%PDF-"));
  const server=http.createServer((_,res)=>{
  res.setHeader("Content-Type","text/html");
- res.end(`<input id=q><select id=kind><option>One</option><option>Two</option></select>
+ res.end(`<input type=password id=secret><input id=q><select id=kind><option>One</option><option>Two</option></select>
  <input type=file id=upload><button onclick="setTimeout(()=>document.querySelector('output').textContent=q.value+kind.value+upload.files[0].name,50)">Go</button>
  <output></output><a download="report.txt" href="data:text/plain,receipt">Download</a>`);
  });
@@ -17,6 +17,8 @@ test("dynamic local page, form, two tabs, file picker, download and screenshot",
  t.after(()=>server.close());
  const url="http://127.0.0.1:"+server.address().port;
  fs.writeFileSync(path.join(root,"note.txt"),"data");
+ await assert.rejects(run({url,steps:[{op:"verify",value:"Go"},{op:"click",selector:"button"},{op:"read"}]},root,true),/Explicit verification/);
+ await assert.rejects(run({url,steps:[{op:"search",selector:"#secret",value:"x"},{op:"verify",selector:"body",value:"Go"}]},root,true),/Manual sign-in/);
  const r=await run({url,steps:[
   {op:"fill",selector:"#q",value:"Nubi"},{op:"select",selector:"#kind",value:"Two"},
   {op:"upload",selector:"#upload",file:"note.txt"},{op:"click",selector:"button"},
