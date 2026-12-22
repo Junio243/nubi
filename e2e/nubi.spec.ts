@@ -39,7 +39,31 @@ test("browser WebSocket accepts session auth and rejects a query-only client", a
   expect(result).toEqual([true, false]);
 });
 
+test("starts empty and accepts a goal before any team is activated", async ({page}) => {
+  await expect(page.getByTestId("first-goal")).toBeVisible();
+  await page.getByRole("button", {name:"Plan my week"}).click();
+  await page.getByTestId("btn-launcher-create").click();
+  await expect(page.getByTestId("creator-goal-input")).toHaveValue("Plan my week");
+});
+
 test("reorders companions by pointer and keyboard and saves a new expression", async ({page}) => {
+  const rpc = async (command: string, args: object) => {
+    const response = await page.request.post(GATEWAY_URL + "/api/rpc", {
+      headers: {Authorization: "Bearer " + GATEWAY_TOKEN}, data: {command,args}
+    });
+    const result = await response.json();
+    expect(result.ok).toBe(true);
+    return result.data;
+  };
+  const agentIds = [];
+  for (const [i,name] of ["Aurora","Nova","Lyra","Orbit"].entries()) {
+    const agent = await rpc("create_agent",{name, role:"Tester",personality:"Curious",
+      avatarVariant:["cloud","fox","plant","star"][i],accentColor:"#8B76F6",
+      providerId:"ollama",model:"test",autonomyLevel:"supervised",allowedTools:[]});
+    agentIds.push(agent.id);
+  }
+  await rpc("create_room",{title:"Orbit",kind:"team",goal:"Test",agentIds});
+  await page.reload();
   const friends = page.locator(".room-friend");
   await expect(friends).toHaveCount(4);
   await expect(friends.locator('canvas[data-ready="true"]')).toHaveCount(4, {timeout:15000});
@@ -85,7 +109,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
   }) => {
 
 
-    // 1. Verify brand slogan and seeded team load from real Rust SQLite database
+    // 1. Verify brand slogan and test team load from real Rust SQLite database
     await expect(page.locator("h1.brand-title")).toHaveText("Nubi");
     await expect(page.locator("p.brand-slogan")).toBeVisible();
     await expect(page.locator(".mascot-stage")).toBeVisible();

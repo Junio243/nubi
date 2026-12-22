@@ -890,6 +890,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
 
+        let agent = core.db.test_agent(&core.workspaces);
         let wf = core
             .db
             .create_workflow(CreateWorkflowInput {
@@ -898,13 +899,13 @@ mod tests {
                 goal: "Organizar entrega".into(),
                 trigger_kind: "manual".into(),
                 trigger_config: WorkflowTriggerConfig::default(),
-                room_id: Some("room-hq".into()),
+                room_id: None,
                 steps: vec![
                     WorkflowStep {
                         id: "s1".into(),
                         name: "Salvar nota".into(),
                         kind: "write_note".into(),
-                        agent_id: "agent-nubi-lead".into(),
+                        agent_id: agent.id.clone(),
                         instructions: "# Entrega\n{{goal}}".into(),
                         condition_kind: "always".into(),
                         condition_value: String::new(),
@@ -918,7 +919,7 @@ mod tests {
                         id: "s2".into(),
                         name: "Guardar fato".into(),
                         kind: "memory_save".into(),
-                        agent_id: "agent-nubi-lead".into(),
+                        agent_id: agent.id.clone(),
                         instructions: "Concluído: {{goal}}".into(),
                         condition_kind: "previous_succeeded".into(),
                         condition_value: String::new(),
@@ -932,7 +933,7 @@ mod tests {
                         id: "s3".into(),
                         name: "Notificar".into(),
                         kind: "notify".into(),
-                        agent_id: "agent-nubi-lead".into(),
+                        agent_id: agent.id.clone(),
                         instructions: "Pronto!".into(),
                         condition_kind: "previous_succeeded".into(),
                         condition_value: String::new(),
@@ -954,7 +955,7 @@ mod tests {
         assert_eq!(run.step_results.len(), 3);
         assert!(run.step_results.iter().all(|s| s.status == "completed"));
 
-        let agent = core.db.get_agent("agent-nubi-lead").unwrap();
+
         assert!(PathBuf::from(agent.workspace_path).join("entrega.md").exists());
 
         // Permission-gated workflow pauses safely
@@ -971,7 +972,7 @@ mod tests {
                     id: "g1".into(),
                     name: "Passo protegido".into(),
                     kind: "notify".into(),
-                    agent_id: "agent-nubi-lead".into(),
+                    agent_id: agent.id.clone(),
                     instructions: "Sensível".into(),
                     condition_kind: "always".into(),
                     condition_value: String::new(),
