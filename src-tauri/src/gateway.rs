@@ -5,7 +5,7 @@ use crate::models::*;
 use crate::orchestrator::NubiCore;
 use crate::protocols::{discover_mcp_tools, invoke_mcp_tool};
 use crate::providers::{execute_provider_turn, probe_provider_health, ChatTurn};
-use crate::security::generate_remote_token;
+use crate::security::{constant_time_eq, generate_remote_token};
 use crate::system_tools::{
     execute_authorized_computer_action, github_create_issue, github_list_repo_items,
     inspect_web_url, read_system_snapshot, run_workspace_terminal,
@@ -13,9 +13,9 @@ use crate::system_tools::{
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Query, State,
+        ConnectInfo, Query, State,
     },
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
@@ -24,9 +24,14 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use tower_http::cors::CorsLayer;
+use std::time::{Duration, Instant};
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
+/// Largest single RPC payload accepted over the WebSocket, in bytes.
+const MAX_WS_RPC_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct RpcRequest {
@@ -705,6 +710,76 @@ fn opt_str(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(ToString::to_string)
 }
 
+/// Sliding-window rate limiter for failed gateway authentications, tracked per client IP.
+/// Blocks an address once it produces too many failures inside the window, so guessing the
+/// remote token over the network is slow even for a local attacker.
+#[derive(Default)]
+pub struct AuthRateLimiter {
+    failures: std::sync::Mutex<HashMap<IpAddr, Vec<Instant>>>,
+}
+
+impl AuthRateLimiter {
+    const WINDOW: Duration = Duration::from_secs(60);
+    const MAX_FAILURES: usize = 8;
+
+    /// True when `ip` already produced too many recent authentication failures.
+    pub fn is_blocked(&self, ip: IpAddr) -> bool {
+        let mut failures = self
+            .failures
+            .lock()
+            .expect("auth rate limiter mutex poisoned");
+        let cutoff = Instant::now() - Self::WINDOW;
+        if let Some(stamps) = failures.get_mut(&ip) {
+            stamps.retain(|stamp| *stamp > cutoff);
+        }
+        failures
+            .get(&ip)
+            .is_some_and(|stamps| stamps.len() >= Self::MAX_FAILURES)
+    }
+
+    /// Records one failed authentication attempt from `ip`.
+    pub fn record_failure(&self, ip: IpAddr) {
+        let mut failures = self
+            .failures
+            .lock()
+            .expect("auth rate limiter mutex poisoned");
+        let cutoff = Instant::now() - Self::WINDOW;
+        let stamps = failures.entry(ip).or_default();
+        stamps.retain(|stamp| *stamp > cutoff);
+        stamps.push(Instant::now());
+    }
+}
+
+/// CORS for the gateway. Every command requires the bearer token, so the token is the real
+/// boundary; CORS only governs which *browser pages* may read responses. The documented
+/// remote mode opens the web UI from any origin against the daemon, so an unset
+/// `remote_allowed_origins` reflects the requesting origin. As soon as the setting holds a
+/// comma-separated list, only those origins are accepted — the strict mode for fixed setups.
+fn cors_layer(core: &NubiCore) -> Option<CorsLayer> {
+    let raw = core
+        .db
+        .get_setting("remote_allowed_origins")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let origins: Vec<HeaderValue> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .filter_map(|origin| HeaderValue::from_str(origin).ok())
+        .collect();
+    if origins.is_empty() {
+        return Some(CorsLayer::permissive());
+    }
+    Some(
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::list(origins))
+            .allow_methods([Method::GET, Method::POST])
+            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+            .max_age(Duration::from_secs(600)),
+    )
+}
+
 /// Starts the authenticated HTTP RPC & WebSocket real-time gateway server.
 pub async fn start_remote_gateway(core: NubiCore) -> NubiResult<std::net::SocketAddr> {
     let (host, port) = {
@@ -720,18 +795,26 @@ pub async fn start_remote_gateway(core: NubiCore) -> NubiResult<std::net::Socket
     };
     let local_addr = listener.local_addr()?;
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
     });
     Ok(local_addr)
 }
 
 pub fn build_gateway_router(core: NubiCore) -> Router {
-    Router::new()
+    let cors = cors_layer(&core);
+    let router = Router::new()
         .route("/api/health", get(health_handler))
         .route("/api/rpc", post(rpc_http_handler))
         .route("/ws", get(ws_handler))
-        .layer(CorsLayer::permissive())
-        .with_state(core)
+        .with_state(core);
+    match cors {
+        Some(layer) => router.layer(layer),
+        None => router,
+    }
 }
 
 async fn health_handler() -> impl IntoResponse {
@@ -742,20 +825,22 @@ async fn health_handler() -> impl IntoResponse {
     }))
 }
 
-async fn verify_bearer(core: &NubiCore, headers: &HeaderMap, query_tok: Option<&str>) -> bool {
+/// Constant-time bearer-token check. Query tokens are only honoured on the WebSocket route,
+/// where browser clients cannot set custom headers; the HTTP RPC requires the header.
+async fn token_matches(core: &NubiCore, headers: &HeaderMap, query_tok: Option<&str>) -> bool {
     let cfg = core.remote_config.read().await;
     if !cfg.enabled {
         return false;
     }
     if let Some(auth_hdr) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
         if let Some(stripped) = auth_hdr.strip_prefix("Bearer ") {
-            if stripped.trim() == cfg.token {
+            if constant_time_eq(stripped.trim(), &cfg.token) {
                 return true;
             }
         }
     }
     if let Some(qt) = query_tok {
-        if qt.trim() == cfg.token {
+        if constant_time_eq(qt.trim(), &cfg.token) {
             return true;
         }
     }
@@ -764,10 +849,18 @@ async fn verify_bearer(core: &NubiCore, headers: &HeaderMap, query_tok: Option<&
 
 async fn rpc_http_handler(
     State(core): State<NubiCore>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<RpcRequest>,
 ) -> impl IntoResponse {
-    if !verify_bearer(&core, &headers, None).await {
+    if core.auth_limiter.is_blocked(addr.ip()) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "Too many failed authentication attempts; wait a minute." })),
+        );
+    }
+    if !token_matches(&core, &headers, None).await {
+        core.auth_limiter.record_failure(addr.ip());
         let _ = core.db.record_audit(
             "remote",
             "remote.auth_rejected",
@@ -793,14 +886,22 @@ async fn rpc_http_handler(
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(core): State<NubiCore>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
+    if core.auth_limiter.is_blocked(addr.ip()) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     let tok = params.get("token").map(String::as_str);
-    if !verify_bearer(&core, &headers, tok).await {
+    if !token_matches(&core, &headers, tok).await {
+        core.auth_limiter.record_failure(addr.ip());
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    ws.on_upgrade(move |socket| handle_ws_client(socket, core))
+    ws.max_frame_size(64 * 1024)
+        .max_message_size(256 * 1024)
+        .max_write_buffer_size(1024 * 1024)
+        .on_upgrade(move |socket| handle_ws_client(socket, core))
 }
 
 async fn handle_ws_client(socket: WebSocket, core: NubiCore) {
@@ -815,31 +916,138 @@ async fn handle_ws_client(socket: WebSocket, core: NubiCore) {
 
     let (mut sender, mut receiver) = socket.split();
     let mut rx_events = core.event_tx.subscribe();
+    let (replies_tx, mut replies_rx) = tokio::sync::mpsc::channel::<Message>(32);
 
     let send_task = tokio::spawn(async move {
-        while let Ok(ev) = rx_events.recv().await {
-            if let Ok(txt) = serde_json::to_string(&ev) {
-                if sender.send(Message::Text(txt.into())).await.is_err() {
-                    break;
-                }
+        loop {
+            tokio::select! {
+                event = rx_events.recv() => match event {
+                    Ok(ev) => match serde_json::to_string(&ev) {
+                        Ok(txt) => {
+                            if sender.send(Message::Text(txt.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => continue,
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                },
+                reply = replies_rx.recv() => match reply {
+                    Some(msg) => {
+                        if sender.send(msg).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
             }
         }
     });
 
-    let core_for_recv = core.clone();
     while let Some(Ok(Message::Text(txt))) = receiver.next().await {
-        if let Ok(req) = serde_json::from_str::<RpcRequest>(&txt) {
-            let _ = dispatch_rpc_command(&core_for_recv, &req.command, req.args).await;
+        if txt.len() > MAX_WS_RPC_BYTES {
+            let _ = replies_tx
+                .send(Message::Text(
+                    json!({ "ok": false, "error": "RPC payload too large" }).to_string().into(),
+                ))
+                .await;
+            continue;
+        }
+        let reply = match serde_json::from_str::<RpcRequest>(&txt) {
+            Ok(req) => match dispatch_rpc_command(&core, &req.command, req.args).await {
+                Ok(data) => json!({ "ok": true, "data": data }),
+                Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            },
+            Err(err) => json!({ "ok": false, "error": format!("Malformed RPC request: {err}") }),
+        };
+        if replies_tx.send(Message::Text(reply.to_string().into())).await.is_err() {
+            break;
         }
     }
 
-    send_task.abort();
+    drop(replies_tx);
+    let _ = send_task.await;
     core.remote_clients.fetch_sub(1, Ordering::Relaxed);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_rate_limiter_blocks_after_repeated_failures() {
+        let limiter = AuthRateLimiter::default();
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        for _ in 0..AuthRateLimiter::MAX_FAILURES {
+            assert!(!limiter.is_blocked(ip));
+            limiter.record_failure(ip);
+        }
+        assert!(limiter.is_blocked(ip));
+        // Blocking is per address: other clients are unaffected.
+        let other: IpAddr = "198.51.100.9".parse().unwrap();
+        assert!(!limiter.is_blocked(other));
+    }
+
+    #[tokio::test]
+    async fn gateway_cors_reflects_by_default_and_locks_down_when_configured() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let client = reqwest::Client::new();
+
+        // Default install: any origin may read (the bearer token is the boundary), which is
+        // what keeps the documented "open the UI in a browser" remote mode working.
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
+        let token = core.remote_config.read().await.token.clone();
+        let addr = start_remote_gateway(core).await.unwrap();
+        let url = format!("http://{addr}/api/rpc");
+        let reflected = client
+            .post(&url)
+            .header("Origin", "http://127.0.0.1:1420")
+            .bearer_auth(&token)
+            .json(&json!({ "command": "list_agents", "args": {} }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reflected.status(), StatusCode::OK);
+        assert_eq!(
+            reflected.headers().get("access-control-allow-origin").map(|v| v.to_str().unwrap()),
+            Some("*"),
+            "the default install must answer the browser-based remote mode"
+        );
+
+        // Configured list: only listed origins get an answer browsers may read.
+        let tmp2 = tempfile::tempdir().unwrap();
+        let core2 = NubiCore::initialize(tmp2.path().to_path_buf()).unwrap();
+        core2
+            .db
+            .set_setting("remote_allowed_origins", "https://nubi.local")
+            .unwrap();
+        let token2 = core2.remote_config.read().await.token.clone();
+        let addr2 = start_remote_gateway(core2).await.unwrap();
+        let url2 = format!("http://{addr2}/api/rpc");
+        let allowed = client
+            .post(&url2)
+            .header("Origin", "https://nubi.local")
+            .bearer_auth(&token2)
+            .json(&json!({ "command": "list_agents", "args": {} }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            allowed.headers().get("access-control-allow-origin").map(|v| v.to_str().unwrap()),
+            Some("https://nubi.local")
+        );
+        let denied = client
+            .post(&url2)
+            .header("Origin", "https://evil.example")
+            .bearer_auth(&token2)
+            .json(&json!({ "command": "list_agents", "args": {} }))
+            .send()
+            .await
+            .unwrap();
+        assert!(denied.headers().get("access-control-allow-origin").is_none());
+    }
 
     #[tokio::test]
     async fn test_authenticated_gateway_rejects_unauthenticated_and_accepts_valid_token() {

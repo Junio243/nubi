@@ -12,33 +12,47 @@ Nubi runs AI agents on the user's own machine and talks to AI providers with the
 
 1. **Encrypted credential storage (`security.rs`)**
    - Provider keys, the GitHub token and the remote gateway token are stored in the operating system's credential manager through `keyring` (Windows Credential Manager, macOS Keychain, Linux Secret Service).
-   - When the OS keychain is unavailable, the vault falls back to a file encrypted with **AES-256-GCM** and a per-installation random salt. Headless CI selects this mode with `NUBI_DISABLE_OS_KEYCHAIN=1`.
+   - The AES-256-GCM master key is a random 32-byte value that lives **only inside the OS keychain**; the encrypted file is a backup sealed with it.
+   - When the OS keychain is unavailable, the vault derives the master key with **PBKDF2-HMAC-SHA256 (600,000 iterations)** from a per-installation random salt and a host label. Headless CI selects this mode with `NUBI_DISABLE_OS_KEYCHAIN=1`.
+   - Vaults written by Nubi 0.1.0 (a single SHA-256 hash as key) are still readable and are automatically re-sealed under the new key on the next write.
    - Plaintext secrets are never written to `nubi.sqlite` or to `localStorage`. Provider error messages are stripped of the key before they are shown.
 
 2. **Agent workspace confinement (`workspace.rs`)**
    - Each agent has its own folder under `<app_data>/workspaces/<agent-id>/`.
    - `resolve_confined_path` canonicalizes every path and rejects `..` traversal, absolute paths and symlink escapes outside the agent's workspace.
 
-3. **Scoped autonomy (`supervised` / `balanced` / `autonomous`)**
+3. **OS-level command sandbox (`sandbox.rs`)**
+   - A working directory is not a sandbox, so every agent-run terminal command gets a real confinement layer before the shell starts:
+     - **Linux:** Landlock (unprivileged, kernel 5.13+). File writes are refused everywhere except the agent workspace and a private temp directory; on kernels 6.7+ all TCP connect/bind is refused as well. The ruleset is applied inside the forked child, so Nubi itself stays unrestricted.
+     - **macOS:** Seatbelt (`sandbox-exec`) with a deny-by-default profile that allows reads, allows writes only inside the workspace and private temp dir, and denies networking.
+     - **Windows:** a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` — the whole process tree dies with Nubi and on timeouts. Windows offers no unprivileged filesystem sandbox, so on Windows this confines process lifetime, not file access; run Nubi under a standard user account for a real boundary.
+   - On every platform the child receives a **sanitized environment** (no ambient tokens or proxy secrets), output is capped at 1 MiB per stream, and the whole process tree is killed on timeout.
+   - Kernels without the required facility refuse to run the command (fail closed). `NUBI_TERMINAL_NO_SANDBOX=1` is the documented opt-out; the audit trail records which layer ran each command.
+
+4. **Scoped autonomy (`supervised` / `balanced` / `autonomous`)**
    - Agents act through `nubi-action` directives in their answers: `remember_fact`, `write_file`, `run_command` and `delegate_task`.
    - A `write_file` from a `supervised` agent queues a `PermissionRequest` unless that path was approved before; a `run_command` queues one unless the agent is `autonomous`.
-   - Terminal and file actions started by the user from the UI run directly.
+   - Terminal and file actions started by the user from the UI run directly, inside the same OS sandbox.
 
-4. **Authorized computer control (`system_tools.rs`)**
+5. **Authorized computer control (`system_tools.rs`)**
    - Screen capture, clipboard read and write, opening a URL or application, and system snapshots.
    - The `computer_control_policy` setting is `authorized` (default) or `disabled`; `disabled` blocks every action.
 
-5. **Authenticated remote gateway (`gateway.rs`)**
+6. **Authenticated remote gateway (`gateway.rs`)**
    - Enabled by default on `127.0.0.1:1425`; the bind address, port and on/off state are changed from the **Remote Access** screen.
    - `/api/rpc` and `/ws` require the gateway token: 192 random bits formatted as `nubi_…`, generated on first start and kept in the vault. It can be rotated from the same screen.
-   - Rejected attempts are answered with HTTP `401` and written to `audit_logs`.
+   - Tokens are compared in **constant time**; rejected attempts are answered with HTTP `401`, written to `audit_logs`, and after 8 failures per minute the client address is rate-limited with `429`.
+   - CORS reflects the requesting origin by default (the bearer token is the boundary, and that keeps the browser-based remote mode working) and locks down to the comma-separated `remote_allowed_origins` list as soon as it is set. WebSocket RPC frames are capped at 256 KiB and every RPC error is delivered to the client.
 
-6. **Audit log (`audit_logs`)**
+7. **Content Security Policy (`tauri.conf.json`)**
+   - The webview runs with a restrictive CSP: `default-src 'self'`, no inline scripts, no remote code, `object-src 'none'`, `form-action 'none'`. Model output is rendered as plain React nodes (`MessageContent`), never as HTML.
+
+8. **Audit log (`audit_logs`)**
    - The log is append-only: the code only inserts and reads rows.
-   - Recorded actions: agent create and delete, provider update and key removal, GitHub token and issue creation, remote access (rejected authentication, connected WebSocket, token reveal and rotation), terminal execution, workspace write and delete, agent file writes, memory storage, plugin installation, and computer control with its policy changes.
+   - Recorded actions: agent create and delete, provider update and key removal, GitHub token and issue creation, remote access (rejected authentication, connected WebSocket, token reveal and rotation), terminal execution (including the sandbox layer used), workspace write and delete, agent file writes, memory storage, plugin installation, and computer control with its policy changes.
    - Not recorded today: permission decisions, file reads, MCP tool calls.
 
-7. **Provider calls (`providers/`)**
+9. **Provider calls (`providers/`)**
    - Pages inspected for agents must use `http` or `https`, and provider requests go through `reqwest`, which refuses any other scheme.
    - Every turn is bounded: a connect timeout, a wait limit per provider and a total limit, and it can be stopped at any time.
    - `NUBI_DEBUG_STREAM=1` traces provider attempts and frames to stderr; it never prints the request or the key.
@@ -47,9 +61,9 @@ Nubi runs AI agents on the user's own machine and talks to AI providers with the
 
 These are known and not yet fixed. Reports about them are welcome, and they are already on the roadmap:
 
-- The Tauri Content Security Policy is disabled (`"csp": null` in `src-tauri/tauri.conf.json`).
-- Gateway tokens are compared with a plain equality check, not a constant-time one, and the gateway's CORS policy is permissive.
 - The ACP client does not surface `session/request_permission` requests from agents.
+- Trusted Types are not enabled in the CSP yet (the markdown renderer is already injection-safe).
+- On Windows, terminal commands have process-lifetime confinement only; there is no unprivileged filesystem sandbox in the OS to use.
 
 ## Reporting a Vulnerability
 

@@ -21,10 +21,11 @@ const ANTHROPIC_TRANSPORT: &str = "anthropic-http";
 const GEMINI_TRANSPORT: &str = "gemini-http";
 const OLLAMA_TRANSPORT: &str = "ollama-http";
 
-/// Roles every chat API understands; anything unusual is read as coming from the user.
+/// Roles every chat API understands; anything unusual (including orphan `tool` turns, which
+/// would need a `tool_call_id` OpenAI rejects without) is read as coming from the user.
 fn wire_role(role: &str) -> &str {
     match role {
-        "system" | "assistant" | "tool" => role,
+        "system" | "assistant" => role,
         _ => "user",
     }
 }

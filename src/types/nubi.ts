@@ -264,6 +264,8 @@ export interface TerminalExecResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  /** OS confinement layer that executed the command (e.g. "linux-landlock"). */
+  sandbox?: string;
 }
 
 export interface RemoteAccessStatus {

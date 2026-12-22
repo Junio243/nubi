@@ -75,6 +75,7 @@ One command layer serves both front ends: the `nubi_rpc` Tauri command inside th
 | `src-tauri/src/providers/` | Provider calls: `mod.rs` (entry point, limits, health probe), `stream.rs` (streaming driver), `wire.rs` (HTTP protocols), `cli.rs` (CLI adapters), `tests.rs` |
 | `src-tauri/src/protocols.rs` | ACP and MCP clients, Windows shim handling |
 | `src-tauri/src/storage.rs` | SQLite schema, migrations and queries |
+| `src-tauri/src/sandbox.rs` | OS-level command confinement (Landlock / Seatbelt / Job Object, sanitized env) |
 | `src-tauri/src/security.rs` | Credential vault |
 | `src-tauri/src/workspace.rs` | Per-agent workspace folders and path confinement |
 | `src-tauri/src/system_tools.rs` | Terminal, URL text extraction, computer control, GitHub, plugin hooks |
@@ -106,7 +107,7 @@ On start-up, `reset_transient_agent_statuses` returns every agent that was left 
 
 ### 4.2 Credential Vault (`security.rs`)
 
-Secrets (provider keys, the GitHub token, the gateway token) are never written in plaintext to SQLite or `localStorage`. Each one is stored under a name such as `provider:<id>` in the operating system's credential manager through `keyring` (Windows Credential Manager, macOS Keychain, Linux Secret Service). When the OS keychain is unavailable — headless CI sets `NUBI_DISABLE_OS_KEYCHAIN=1` — the vault falls back to a file encrypted with **AES-256-GCM** using a per-installation salt.
+Secrets (provider keys, the GitHub token, the gateway token) are never written in plaintext to SQLite or `localStorage`. Each one is stored under a name such as `provider:<id>` in the operating system's credential manager through `keyring` (Windows Credential Manager, macOS Keychain, Linux Secret Service). The AES-256-GCM master key is a random 32-byte value that lives **only inside the OS keychain** (`vault-master-key-v1`); the encrypted file is a backup sealed with it. When the OS keychain is unavailable - headless CI sets `NUBI_DISABLE_OS_KEYCHAIN=1` - the master key is derived with **PBKDF2-HMAC-SHA256 (600,000 iterations)** from a per-installation random salt and a host label. Vaults written by Nubi 0.1.0 (single SHA-256 key) are still readable and are re-sealed under the new key on the next write.
 
 ### 4.3 Workspace Isolation (`workspace.rs`)
 
@@ -157,7 +158,7 @@ Silence is measured with the clock, not with polling: frames that carry model ou
 
 Sixty-two RPC commands cover agents, providers, rooms and messages, memory, tasks, workspace files, the terminal, MCP servers, skills, plugins, schedules, computer control, GitHub, permissions, usage, audit logs, notifications and remote access. Each command is a match arm on the command name, shared by the Tauri command and the HTTP route.
 
-The gateway is an Axum server with `POST /api/rpc`, `GET /api/health` and `/ws`. It is enabled by default on `127.0.0.1:1425` with a 192-bit token (`nubi_…`) generated on first start and kept in the vault; the bind address, port and on/off state are changed from the **Remote Access** screen. A request must present the token as a bearer header (or, for the WebSocket, a query parameter), and rejected attempts are written to the audit log.
+The gateway is an Axum server with `POST /api/rpc`, `GET /api/health` and `/ws`. It is enabled by default on `127.0.0.1:1425` with a 192-bit token (`nubi_…`) generated on first start and kept in the vault; the bind address, port and on/off state are changed from the **Remote Access** screen. A request must present the token as a bearer header (or, for the WebSocket, a query parameter), compared in **constant time**; failed attempts are written to the audit log and, after 8 failures per minute, the client address is rate-limited with HTTP 429. CORS reflects the requesting origin by default - the bearer token is the boundary, and that keeps the browser-based remote mode working - and locks down to the comma-separated `remote_allowed_origins` list as soon as it is set. WebSocket RPC replies carry `{"ok":true|false}` per request, frames are capped at 256 KiB, and every RPC error is delivered to the client instead of being swallowed.
 
 ### 4.7 Orchestrator (`orchestrator.rs`, `orchestrator/turns.rs`)
 
@@ -170,7 +171,7 @@ The gateway is an Axum server with `POST /api/rpc`, `GET /api/health` and `/ws`.
 
 ### 4.8 System Tools (`system_tools.rs`)
 
-- **Terminal:** `run_workspace_terminal` runs one command inside an agent's workspace and returns its output and exit code.
+- **Terminal:** `run_workspace_terminal` runs one command inside a **real OS sandbox** (`sandbox.rs`): Landlock on Linux (writes refused outside the workspace and a private temp dir; on kernels 6.7+ all TCP refused), Seatbelt on macOS (deny-by-default profile, no network), a kill-on-close Job Object on Windows (whole process tree dies with the app; Windows has no unprivileged filesystem sandbox), a sanitized environment on every platform, 1 MiB output caps, process-tree kill on timeout, and `NUBI_TERMINAL_NO_SANDBOX=1` as the documented opt-out (audited in the result's `sandbox` field).
 - **URL reader:** `inspect_web_url` fetches a page and extracts its title and readable text.
 - **Computer control:** screen capture, clipboard read and write, opening a URL or application, and a system snapshot. The `computer_control_policy` setting is `authorized` (default) or `disabled`, and every run is audited.
 - **GitHub:** lists the open issues and pull requests of a repository and creates issues, with the token stored in the vault.
@@ -206,9 +207,8 @@ The gateway is an Axum server with `POST /api/rpc`, `GET /api/health` and `/ws`.
 
 Known constraints, to be honest about the current state:
 
-- The Tauri Content Security Policy is disabled (`"csp": null` in `tauri.conf.json`).
-- The gateway compares tokens with a plain equality check rather than a constant-time comparison, and its CORS policy is permissive (the token is still required).
-- The terminal runs single commands; there is no interactive PTY session yet.
-- The ACP client does not surface `session/request_permission` requests, and the UI-initiated terminal and file actions run as the user without the approval queue.
+- The Tauri Content Security Policy is restrictive (`default-src 'self'; script-src 'self'; …`) but styles still need `'unsafe-inline'`, and Trusted Types are not enabled yet.
+- The terminal runs single commands inside the OS sandbox; there is no interactive PTY session yet.
+- The ACP client does not surface `session/request_permission` requests, and the UI-initiated terminal and file actions run inside the OS sandbox but without the approval queue.
 - Audit records exist for agent, provider, GitHub, remote-access, terminal, workspace, memory, plugin and computer-control actions, but not for permission decisions.
 - The GitHub integration lists issues and pull requests and creates issues; it does not create pull requests or run local `git` operations.

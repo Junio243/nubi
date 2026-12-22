@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::models::*;
+use crate::sandbox::{self, SandboxSetup};
 use crate::workspace::WorkspaceManager;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -11,10 +12,16 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
 use sysinfo::{Pid, ProcessesToUpdate, System};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::time::{timeout, Duration};
 
-/// Executes a shell command confined to an agent's isolated workspace directory.
+const TERMINAL_TIMEOUT_SECS: u64 = 60;
+
+/// Executes a shell command inside a real OS sandbox confined to the agent's workspace:
+/// file writes outside the workspace/private temp dir are refused (Landlock on Linux,
+/// Seatbelt on macOS), the process tree dies with the sandbox (Job Object on Windows), and
+/// the child sees a sanitized environment instead of Nubi's own. See `sandbox.rs`.
 pub async fn run_workspace_terminal(
     workspace_dir: &Path,
     command_line: &str,
@@ -23,40 +30,105 @@ pub async fn run_workspace_terminal(
         return Err(NubiError::Validation("Command cannot be empty".into()));
     }
     std::fs::create_dir_all(workspace_dir)?;
+    let mut setup = sandbox::prepare(workspace_dir)?;
     let started = Instant::now();
 
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = Command::new("powershell.exe");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", command_line]);
-        c.creation_flags(0x08000000);
-        c
+    let mut cmd = build_confined_shell(command_line, &setup)?;
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| NubiError::Provider(format!("Could not start the terminal: {e}")))?;
+    sandbox::attach(&mut setup, &child);
+
+    // Drain both pipes concurrently so a chatty command can never deadlock on a full pipe,
+    // and cap what it may hand back so output cannot exhaust memory.
+    let stdout_pipe = child.stdout.take().map(|p| tokio::spawn(read_capped(p)));
+    let stderr_pipe = child.stderr.take().map(|p| tokio::spawn(read_capped(p)));
+
+    let status = match timeout(Duration::from_secs(TERMINAL_TIMEOUT_SECS), child.wait()).await {
+        Ok(status) => status?,
+        Err(_elapsed) => {
+            sandbox::terminate(&setup, &mut child).await;
+            return Err(NubiError::Provider(format!(
+                "Terminal command timed out after {TERMINAL_TIMEOUT_SECS}s and was stopped"
+            )));
+        }
     };
+
+    let stdout = collect_pipe(stdout_pipe).await;
+    let stderr = collect_pipe(stderr_pipe).await;
+
+    let result = TerminalExecResult {
+        command: command_line.to_string(),
+        cwd: workspace_dir.to_string_lossy().to_string(),
+        exit_code: status.code().unwrap_or(-1),
+        stdout,
+        stderr,
+        duration_ms: started.elapsed().as_millis(),
+        sandbox: setup.mode.to_string(),
+    };
+    Ok(result)
+}
+
+/// Builds the platform shell command wrapped in the OS sandbox launcher (macOS Seatbelt).
+fn build_confined_shell(command_line: &str, setup: &SandboxSetup) -> NubiResult<Command> {
+    #[cfg(target_os = "windows")]
+    let (program, args): (&str, Vec<String>) = (
+        "powershell.exe",
+        vec![
+            "-NoProfile".into(),
+            "-NonInteractive".into(),
+            "-Command".into(),
+            command_line.to_string(),
+        ],
+    );
 
     #[cfg(not(target_os = "windows"))]
-    let mut cmd = {
-        let mut c = Command::new("sh");
-        c.args(["-c", command_line]);
-        c
+    let (program, args): (&str, Vec<String>) = (
+        "sh",
+        vec!["-c".into(), command_line.to_string()],
+    );
+
+    let mut cmd = match sandbox::seatbelt_argv(setup) {
+        Some((launcher, launcher_args)) => {
+            let mut c = Command::new(launcher);
+            c.args(launcher_args).arg(program).args(args);
+            c
+        }
+        None => {
+            let mut c = Command::new(program);
+            c.args(args);
+            c
+        }
     };
 
-    cmd.current_dir(workspace_dir)
+    cmd.current_dir(setup.workspace_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    sandbox::configure(&mut cmd, setup);
 
-    let output = timeout(Duration::from_secs(60), cmd.output())
-        .await
-        .map_err(|_| NubiError::Provider("Terminal command timed out after 60s".into()))??;
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 
-    Ok(TerminalExecResult {
-        command: command_line.to_string(),
-        cwd: workspace_dir.to_string_lossy().to_string(),
-        exit_code: output.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-        duration_ms: started.elapsed().as_millis(),
-    })
+    Ok(cmd)
+}
+
+async fn read_capped(pipe: impl tokio::io::AsyncRead + Send + Unpin) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    let _ = pipe
+        .take(sandbox::MAX_STREAM_BYTES)
+        .read_to_end(&mut buffer)
+        .await;
+    buffer
+}
+
+async fn collect_pipe(task: Option<tokio::task::JoinHandle<Vec<u8>>>) -> String {
+    let bytes = match task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    String::from_utf8_lossy(&bytes).to_string()
 }
 
 /// Captures lightweight CPU & RAM telemetry to monitor Nubi's low resource footprint.
@@ -415,4 +487,31 @@ pub async fn run_plugin_hooks(
         }
     }
     logs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn terminal_runs_inside_the_os_sandbox_and_reports_it() {
+        std::env::remove_var("NUBI_TERMINAL_NO_SANDBOX");
+        let dir = tempfile::tempdir().unwrap();
+        let result = run_workspace_terminal(dir.path(), "echo nubi-sandboxed")
+            .await
+            .expect("sandboxed terminal ran");
+        assert_eq!(result.exit_code, 0);
+        assert!(result.stdout.contains("nubi-sandboxed"));
+        assert!(
+            !result.sandbox.is_empty() && !result.sandbox.contains("unsandboxed"),
+            "the terminal must report a real confinement layer, got: {}",
+            result.sandbox
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_rejects_empty_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(run_workspace_terminal(dir.path(), "   ").await.is_err());
+    }
 }

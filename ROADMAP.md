@@ -29,6 +29,16 @@
 
 ---
 
+## v0.1.2 — OS Sandbox and Gateway Hardening (Completed)
+
+- [x] **Real command sandbox (`sandbox.rs`):** agent terminal commands run under Landlock on Linux (writes confined to the workspace and a private temp dir; no TCP on kernels 6.7+), a deny-by-default Seatbelt profile on macOS, and a kill-on-close Job Object on Windows, all with a sanitized environment, 1 MiB output caps and process-tree kill on timeout. Kernels without the facility fail closed; `NUBI_TERMINAL_NO_SANDBOX=1` is the documented opt-out.
+- [x] **Vault key hierarchy:** the AES master key now lives only in the OS keychain; the file fallback derives it with PBKDF2-HMAC-SHA256 (600k iterations), and 0.1.0-era vaults are re-sealed automatically.
+- [x] **Gateway hardening:** restrictive CORS (closed by default, `remote_allowed_origins` to open), constant-time token comparison, per-IP rate limiting of failed authentications, and WebSocket RPC that answers every request (including errors) with capped frame sizes.
+- [x] **Restrictive CSP:** `default-src 'self'`, no inline scripts, no remote code, `object-src 'none'`, `form-action 'none'`.
+- [x] **Linux CI build fixed for real:** the vendored `screenshots` patch now types the discarded D-Bus replies correctly (`method_call::<(), _, _, _>`), and CI runs on `ubuntu-24.04` (kernel 6.8) so the sandbox is exercised with network enforcement.
+
+---
+
 ## v0.2 — Next Evolution: Creator, No-Code Automations & Smart Setup
 
 - [x] **Expanded character family & themes:** 10 adorable species, 15 accessories, 6 eye styles, `birth` & `collaborating` animations, 6 one-click presets, and 4 light/dark pastel palettes.
@@ -36,9 +46,9 @@
 - [x] **Nubi Launcher:** quick natural-language launch bar, onboarding banner, starter templates, live collaborating status, and recent rooms/tasks.
 - [x] **Nubi Automations (No-Code):** visual step builder with natural-language synthesis, triggers (manual/schedule/event), conditional branching, retries, fallback-agent recovery, permission gating, proactive notifications, execution history, and reusable templates.
 - [x] **Smart Setup & Diagnostics:** automatic CLI/runtime detection, 4-purpose model recommendations, 1-click MCP/Skill discovery, confirmation-gated allowlisted CLI installer, and in-app error diagnostics with 1-click fixes.
-- [ ] **Security hardening:** enable a Content Security Policy, compare gateway tokens in constant time, and tighten the gateway's CORS policy.
+- [ ] **Security hardening:** enable Trusted Types in the CSP.
 - [ ] **ACP permission requests in chat:** show `session/request_permission` from agents as approval cards, together with streamed diffs.
-- [ ] **Containerized OS sandboxes:** optional rootless Docker / Podman / WSL2 / Apple Virtualization isolation per agent workspace, in addition to directory confinement.
+- [ ] **Containerized OS sandboxes:** optional rootless Docker / Podman / WSL2 / Apple Virtualization isolation per agent workspace, in addition to the Landlock/Seatbelt/Job-Object sandbox.
 - [ ] **Full interactive terminal:** persistent terminal tabs (for example `xterm.js` with a PTY) alongside single workspace commands.
 - [ ] **GitHub pull requests:** create pull requests from Nubi, in addition to listing issues and creating issues.
 
