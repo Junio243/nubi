@@ -418,7 +418,7 @@ impl NubiCore {
                             &agent.name,
                             "memory.store",
                             &category,
-                            &content,
+                            "Saved agent memory",
                             "info",
                         );
                     }
@@ -452,10 +452,7 @@ impl NubiCore {
                 }
                 "run_command" => {
                     if let Some(command) = directive.command {
-                        if agent.autonomy_level != "autonomous"
-                            && !self
-                                .db
-                                .is_scope_approved_for_agent(&agent.id, "terminal_exec", &command)
+                        if !self.db.is_scope_approved_for_agent(&agent.id, "terminal_exec", &command)
                         {
                             let _ = self.db.create_permission_request(
                                 &agent.id,

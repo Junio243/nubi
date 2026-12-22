@@ -64,6 +64,7 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         env:
           NUBI_DISABLE_OS_KEYCHAIN: "1"
+          NUBI_ALLOWED_ORIGINS: "http://127.0.0.1:1420"
           NUBI_PORT: "1429"
           NUBI_REMOTE_TOKEN: "nubi_e2e_test_secret_token"
           NUBI_E2E_GATEWAY: "http://127.0.0.1:1429"

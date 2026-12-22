@@ -166,17 +166,24 @@ pub(crate) fn seatbelt_argv(setup: &SandboxSetup) -> Option<(String, Vec<String>
 }
 
 /// After-spawn attachment (Windows Job Object membership).
-pub(crate) fn attach(setup: &mut SandboxSetup, child: &tokio::process::Child) {
+pub(crate) fn attach(setup: &mut SandboxSetup, child: &tokio::process::Child) -> NubiResult<()> {
     #[cfg(target_os = "windows")]
-    if let (Some(job), Some(handle)) = (setup.job_handle, child.raw_handle()) {
-        unsafe {
-            windows::assign_process(job, handle as isize);
+    {
+        let assigned = match (setup.job_handle, child.raw_handle()) {
+            (Some(job), Some(handle)) => unsafe { windows::assign_process(job, handle as isize) },
+            _ => false,
+        };
+        if !assigned {
+            return Err(NubiError::Security(
+                "Terminal Job Object assignment failed".into(),
+            ));
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (setup, child);
     }
+    Ok(())
 }
 
 /// Ends the whole process tree (used on timeout, and best-effort on errors).
@@ -200,10 +207,7 @@ pub(crate) async fn terminate(setup: &SandboxSetup, child: &mut tokio::process::
 }
 
 fn make_private_tmp() -> NubiResult<PathBuf> {
-    let dir = std::env::temp_dir().join(format!(
-        "nubi-sandbox-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let dir = std::env::temp_dir().join(format!("nubi-sandbox-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir)?;
     #[cfg(unix)]
     {
@@ -225,7 +229,10 @@ pub(crate) fn sanitized_env(setup: &SandboxSetup) -> Vec<(String, String)> {
     // The agent cannot write outside the workspace/private tmp once sandboxed, so keeping the
     // user's PATH only hands over programs the user already chose to install.
     let path = std::env::var("PATH").unwrap_or_default();
-    let mut env = vec![("PATH".to_string(), path), ("NO_COLOR".to_string(), "1".into())];
+    let mut env = vec![
+        ("PATH".to_string(), path),
+        ("NO_COLOR".to_string(), "1".into()),
+    ];
 
     if cfg!(target_os = "windows") {
         for key in [
@@ -277,8 +284,8 @@ fn apply_sanitized_env(cmd: &mut tokio::process::Command, setup: &SandboxSetup) 
 mod landlock {
     use super::*;
     use ::landlock::{
-        Access, AccessFs, AccessNet, ABI, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
-        RulesetAttr, RulesetCreatedAttr,
+        Access, AccessFs, AccessNet, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
+        RulesetAttr, RulesetCreatedAttr, ABI,
     };
 
     /// Landlock reports whether the running kernel supports it at all. Built as a throwaway
@@ -358,7 +365,11 @@ fn write_seatbelt_profile(setup: &SandboxSetup) -> NubiResult<PathBuf> {
         .private_tmp
         .as_ref()
         .ok_or_else(|| NubiError::Security("Sandbox temp dir missing".into()))?;
-    let escape = |p: &Path| p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let escape = |p: &Path| {
+        p.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
     let profile = format!(
         r#"(version 1)
 (deny default)
@@ -445,12 +456,13 @@ mod windows {
         }
         let mut info = JobObjectExtendedLimitInformation {
             basic: JobObjectBasicLimitInformation {
-                limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | 0x8 | 0x200, // ACTIVE_PROCESS | JOB_MEMORY
+                active_process_limit: 32,
                 ..Default::default()
             },
             io: IoCounters::default(),
             process_memory_limit: 0,
-            job_memory_limit: 0,
+            job_memory_limit: 1024 * 1024 * 1024,
             peak_process_memory_used: 0,
             peak_job_memory_used: 0,
         };
@@ -469,8 +481,8 @@ mod windows {
         Ok(job)
     }
 
-    pub(super) unsafe fn assign_process(job: isize, process: isize) {
-        let _ = AssignProcessToJobObject(job, process);
+    pub(super) unsafe fn assign_process(job: isize, process: isize) -> bool {
+        AssignProcessToJobObject(job, process) != 0
     }
 
     pub(super) unsafe fn terminate_job(job: isize) {
@@ -503,9 +515,9 @@ mod unix {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[cfg(target_os = "linux")]
     use super::landlock::landlock_supported;
+    use super::*;
 
     /// One sequential test because `NUBI_TERMINAL_NO_SANDBOX` is process-wide environment.
     #[test]

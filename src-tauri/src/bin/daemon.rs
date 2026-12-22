@@ -26,11 +26,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    if let Ok(origins) = std::env::var("NUBI_ALLOWED_ORIGINS") {
+        core.db.set_setting("remote_allowed_origins", &origins)?;
+    }
     core.spawn_scheduler_loop();
     let addr = start_remote_gateway(core.clone()).await?;
-    let token = core.remote_config.read().await.token.clone();
     println!("Nubi daemon listening on http://{addr}");
-    println!("NUBI_ACTIVE_TOKEN={token}");
 
     tokio::signal::ctrl_c().await?;
     Ok(())

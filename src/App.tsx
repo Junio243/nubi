@@ -225,7 +225,14 @@ export const App: React.FC = () => {
 
   const handleRemoteLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    saveRemoteCredentials(remoteUrlInput, remoteTokenInput);
+    try {
+      saveRemoteCredentials(remoteUrlInput, remoteTokenInput);
+    } catch (error) {
+      const input = e.currentTarget.querySelector<HTMLInputElement>("#gateway-url");
+      input?.setCustomValidity(String(error));
+      input?.reportValidity();
+      return;
+    }
     await refreshCoreState();
   };
 
@@ -249,7 +256,7 @@ export const App: React.FC = () => {
                 id="gateway-url"
                 className="input"
                 value={remoteUrlInput}
-                onChange={(e) => setRemoteUrlInput(e.target.value)}
+                onChange={(e) => { e.target.setCustomValidity(""); setRemoteUrlInput(e.target.value); setRemoteTokenInput(""); }}
               />
             </div>
             <div className="form-group">

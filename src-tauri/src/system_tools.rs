@@ -38,7 +38,10 @@ pub async fn run_workspace_terminal(
     let mut child = cmd
         .spawn()
         .map_err(|e| NubiError::Provider(format!("Could not start the terminal: {e}")))?;
-    sandbox::attach(&mut setup, &child);
+    if let Err(error) = sandbox::attach(&mut setup, &child) {
+        child.kill().await?;
+        return Err(error);
+    }
 
     // Drain both pipes concurrently so a chatty command can never deadlock on a full pipe,
     // and cap what it may hand back so output cannot exhaust memory.
@@ -84,10 +87,7 @@ fn build_confined_shell(command_line: &str, setup: &SandboxSetup) -> NubiResult<
     );
 
     #[cfg(not(target_os = "windows"))]
-    let (program, args): (&str, Vec<String>) = (
-        "sh",
-        vec!["-c".into(), command_line.to_string()],
-    );
+    let (program, args): (&str, Vec<String>) = ("sh", vec!["-c".into(), command_line.to_string()]);
 
     let mut cmd = match sandbox::seatbelt_argv(setup) {
         Some((launcher, launcher_args)) => {
@@ -352,7 +352,9 @@ pub async fn github_list_repo_items(
         .user_agent("Nubi-Desktop-Agent/0.1")
         .build()?;
 
-    let mut req = client.get(&url).header("Accept", "application/vnd.github+json");
+    let mut req = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json");
     if let Some(tok) = github_token.filter(|s| !s.trim().is_empty()) {
         req = req.bearer_auth(tok);
     }
@@ -456,7 +458,10 @@ pub async fn run_plugin_hooks(
     workspaces: &WorkspaceManager,
 ) -> Vec<String> {
     let mut logs = Vec::new();
-    for plugin in plugins.iter().filter(|p| p.enabled && p.hook_event == hook_event) {
+    for plugin in plugins
+        .iter()
+        .filter(|p| p.enabled && p.hook_event == hook_event)
+    {
         if plugin.entrypoint_command.trim().is_empty() {
             continue;
         }

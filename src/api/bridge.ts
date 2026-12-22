@@ -12,26 +12,22 @@ export function isTauriDesktop(): boolean {
 }
 
 export function getRemoteConfig(): { baseUrl: string; token: string } {
-  const params = new URLSearchParams(window.location.search);
-  const urlFromQuery = params.get("gateway");
-  const tokenFromQuery = params.get("token");
-
-  if (urlFromQuery) {
-    localStorage.setItem("nubi_remote_url", urlFromQuery);
-  }
-  if (tokenFromQuery) {
-    localStorage.setItem("nubi_remote_token", tokenFromQuery);
-  }
-
+  localStorage.removeItem("nubi_remote_token");
   return {
-    baseUrl: localStorage.getItem("nubi_remote_url") || "http://127.0.0.1:1425",
-    token: localStorage.getItem("nubi_remote_token") || "",
+    baseUrl: sessionStorage.getItem("nubi_remote_url") || "http://127.0.0.1:1425",
+    token: sessionStorage.getItem("nubi_remote_token") || "",
   };
 }
 
 export function saveRemoteCredentials(baseUrl: string, token: string): void {
-  localStorage.setItem("nubi_remote_url", baseUrl.trim().replace(/\/+$/, ""));
-  localStorage.setItem("nubi_remote_token", token.trim());
+  const url = new URL(baseUrl);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) ||
+    url.username || url.password || url.search || url.hash) {
+    throw new Error("Use HTTPS or a local gateway URL.");
+  }
+  sessionStorage.setItem("nubi_remote_url", url.href.replace(/\/+$/, ""));
+  sessionStorage.setItem("nubi_remote_token", token.trim());
 }
 
 /**
@@ -143,7 +139,9 @@ export function subscribeNubiEvents(
   if (!token) return () => {};
 
   const wsBase = baseUrl.replace(/^http/, "ws");
-  const ws = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(token)}`);
+  const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(token)))
+    .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  const ws = new WebSocket(`${wsBase}/ws`, ["nubi", "auth." + encoded]);
   ws.onmessage = (msg) => {
     try {
       const parsed = JSON.parse(msg.data) as NubiRealtimeEvent;

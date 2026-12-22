@@ -351,9 +351,7 @@ fn pick_provider<'a>(
     preferred_id: Option<&str>,
 ) -> Option<&'a ProviderConfig> {
     if let Some(pid) = preferred_id.filter(|s| !s.trim().is_empty()) {
-        if let Some(found) = providers.iter().find(|p| p.id == pid) {
-            return Some(found);
-        }
+        return providers.iter().find(|p| p.enabled && p.id == pid);
     }
     providers
         .iter()
