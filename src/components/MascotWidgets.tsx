@@ -89,6 +89,7 @@ export const HeroCard: React.FC<{
   const anyReady = providers.some((p) => p.lastStatus === "ready" || p.hasSecret);
   const now = Date.now();
 
+  const [hearts, pet] = React.useReducer((count: number) => count + 1, 0);
   let tip = tr.overview.tipReady;
   if (!anyReady) tip = tr.overview.tipNoProvider;
   else if (busy !== "none" && agents.length > 0 && agents.every((a) => a.status !== "idle")) {
@@ -98,13 +99,14 @@ export const HeroCard: React.FC<{
 
   return (
     <section className="card card-static hero-card" aria-labelledby="nubi-hero-title">
-      <div className="mascot-stage" aria-hidden="true">
+      <button type="button" className="mascot-stage" aria-label={locale.startsWith("pt") ? "Fazer carinho no Nubi" : "Pet Nubi"} onClick={pet}>
         <span className="mascot-halo" />
         <span className="mascot-puff puff-a" />
         <span className="mascot-puff puff-b" />
         <span className="mascot-puff puff-c" />
-        <NubiMascot size={132} mood={look.mood} activity={look.activity} label={tr.mascot.label} />
-      </div>
+        <NubiMascot size={148} mood={look.mood} activity={look.activity} label={tr.mascot.label} />
+        {hearts > 0 && <span key={hearts} className="nubi-hearts" aria-hidden="true">{hearts % 3 ? "♡ ♥ ♡" : "✦ ★ ✦"}</span>}
+      </button>
       <div className="hero-copy">
         <h2 id="nubi-hero-title">
           {greeting(locale)}! {tr.overview.headline}

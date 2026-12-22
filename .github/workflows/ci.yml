@@ -77,3 +77,10 @@ jobs:
           sleep 2
           npm run test:e2e
           kill $DAEMON_PID || true
+
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.os == 'ubuntu-24.04'
+        with:
+          name: nubi-screens
+          path: test-results/*.png
+          retention-days: 7

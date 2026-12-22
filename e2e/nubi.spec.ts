@@ -19,6 +19,10 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     // 1. Verify brand slogan and seeded team load from real Rust SQLite database
     await expect(page.locator("h1.brand-title")).toHaveText("Nubi");
     await expect(page.locator("p.brand-slogan")).toBeVisible();
+    await expect(page.locator(".mascot-stage")).toBeVisible();
+    await page.screenshot({ path: "test-results/home.png", animations: "disabled" });
+    await page.locator(".mascot-stage").click();
+    await expect(page.locator(".nubi-hearts")).toHaveCount(1);
 
     // 2. Navigate to Agent Team and create a new custom agent
     await page.getByTestId("nav-agents").click();
@@ -85,6 +89,9 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
 
     await expect(page.getByTestId("blueprint-team-name")).toBeVisible();
     await expect(page.getByTestId("blueprint-agent-0")).toBeVisible();
+    await expect(page.getByTestId("activate-schedules")).not.toBeChecked();
+    await page.screenshot({ path: "test-results/team.png", animations: "disabled" });
+    await page.getByTestId("activate-schedules").check();
     await page.getByTestId("btn-activate-team").click();
 
     // Activation opens the newly created team room with its welcome message

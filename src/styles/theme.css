@@ -2541,3 +2541,29 @@ a {
     transform: none;
   }
 }
+
+/* Starlight */
+:root { --font-sans: ui-rounded, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }
+.hero-card, .remote-gate, .smart-setup-card {
+  background: radial-gradient(ellipse at 5% 10%, #b69cff45, transparent 53%),
+              radial-gradient(ellipse at 98% 95%, #71daca38, transparent 52%), var(--bg-surface);
+}
+button.mascot-stage { border: none; background: transparent; cursor: pointer; border-radius: 50%; }
+.mascot-stage .nubi-svg { transition: transform .25s var(--ease-spring); }
+.mascot-stage:is(:hover,:focus-visible) .nubi-svg { transform: rotate(-7deg) scale(1.09); }
+.nubi-hearts { position:absolute; top:8%; color:#c83b76; font-size:23px; pointer-events:none; animation: float-hearts 1.2s ease-out forwards; }
+@keyframes float-hearts { from {transform:translateY(22px) scale(.5)} 65% {opacity:1} to {opacity:0;transform:translateY(-24px) scale(1.3)} }
+.nav-btn-left > svg { box-sizing: content-box; padding:4px; border-radius:9px; background:#bda6ff42; stroke-width:2.2; }
+.nav-btn:nth-child(3n+2) svg { background:#ffadbb40; }
+.nav-btn:nth-child(3n) svg { background:#58d5be38; }
+.template-grid .template-card:nth-child(3n+1), .workflow-node.is-trigger { background:linear-gradient(125deg,#bb9afe26,transparent),var(--bg-surface); }
+.template-grid .template-card:nth-child(3n+2), .onboarding-banner { background:linear-gradient(125deg,#ffb69733,transparent),var(--bg-surface); }
+.template-grid .template-card:nth-child(3n), .chat-roombar { background:linear-gradient(125deg,#77dcca26,transparent),var(--bg-surface); }
+.workflow-node, .modal-panel, .launcher-quick-bar { border-radius:22px; box-shadow:0 6px 22px #4532860b; }
+.msg-row.agent .msg-bubble {border-radius:6px 21px 21px;}
+.msg-row.user .msg-bubble {border-radius:21px 6px 21px 21px;}
+:focus-visible { outline:3px solid var(--border-focus); outline-offset:3px; }
+@media(prefers-reduced-motion:reduce) {
+  .mascot-stage:is(:hover,:focus-visible) .nubi-svg {transform:none}
+  .nubi-hearts {animation:none;top:0}
+}
