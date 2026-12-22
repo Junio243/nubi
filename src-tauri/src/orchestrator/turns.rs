@@ -158,7 +158,7 @@ impl NubiCore {
     }
 
     /// Records and announces an agent's phase to every open window.
-    fn set_phase(&self, agent: &AgentProfile, room_id: Option<&str>, status: &str, mood: &str) {
+    pub(crate) fn set_phase(&self, agent: &AgentProfile, room_id: Option<&str>, status: &str, mood: &str) {
         let _ = self.db.set_agent_status(&agent.id, status, mood);
         self.emit_event(
             "agent.status",

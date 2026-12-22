@@ -223,6 +223,50 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS workflows (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                goal TEXT NOT NULL DEFAULT '',
+                trigger_kind TEXT NOT NULL DEFAULT 'manual',
+                trigger_config_json TEXT NOT NULL DEFAULT '{}',
+                room_id TEXT,
+                steps_json TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                proactive INTEGER NOT NULL DEFAULT 1,
+                generated_by TEXT NOT NULL DEFAULT 'manual',
+                last_run_at TEXT,
+                last_status TEXT NOT NULL DEFAULT 'idle',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS workflow_runs (
+                id TEXT PRIMARY KEY,
+                workflow_id TEXT NOT NULL,
+                workflow_name TEXT NOT NULL,
+                trigger_reason TEXT NOT NULL,
+                status TEXT NOT NULL,
+                step_results_json TEXT NOT NULL DEFAULT '[]',
+                summary TEXT NOT NULL DEFAULT '',
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                FOREIGN KEY (workflow_id) REFERENCES workflows(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS reusable_templates (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'general',
+                icon_species TEXT NOT NULL DEFAULT 'cloud',
+                accent_color TEXT NOT NULL DEFAULT '#8B76F6',
+                payload_json TEXT NOT NULL,
+                builtin INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             ",
         )?;
 
@@ -551,6 +595,243 @@ impl Database {
                     "INSERT INTO skills (id, slug, name, description, instructions, tags_json, installed, enabled, source)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 'official-catalog')",
                     params![id, slug, name, desc, instr, serde_json::to_string(&tags)?, installed],
+                )?;
+            }
+        }
+
+        // 4. Seed starter no-code automation workflows
+        let wf_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM workflows", [], |r| r.get(0))?;
+        if wf_count == 0 {
+            let daily_steps = serde_json::to_string(&vec![
+                WorkflowStep {
+                    id: "step-plan".into(),
+                    name: "Resumo de prioridades".into(),
+                    kind: "agent_task".into(),
+                    agent_id: "agent-nubi-lead".into(),
+                    instructions: "Organize as 3 prioridades mais importantes para hoje de forma clara e acolhedora.".into(),
+                    condition_kind: "always".into(),
+                    condition_value: String::new(),
+                    max_retries: 1,
+                    on_error: "continue".into(),
+                    fallback_agent_id: Some("agent-lyra".into()),
+                    require_approval: false,
+                    note_path: None,
+                },
+                WorkflowStep {
+                    id: "step-memory".into(),
+                    name: "Registrar na memória".into(),
+                    kind: "memory_save".into(),
+                    agent_id: "agent-nubi-lead".into(),
+                    instructions: "{{prev_output}}".into(),
+                    condition_kind: "previous_succeeded".into(),
+                    condition_value: String::new(),
+                    max_retries: 0,
+                    on_error: "continue".into(),
+                    fallback_agent_id: None,
+                    require_approval: false,
+                    note_path: None,
+                },
+                WorkflowStep {
+                    id: "step-notify".into(),
+                    name: "Avisar equipe".into(),
+                    kind: "notify".into(),
+                    agent_id: "agent-nubi-lead".into(),
+                    instructions: "Resumo diário pronto: {{prev_output}}".into(),
+                    condition_kind: "previous_succeeded".into(),
+                    condition_value: String::new(),
+                    max_retries: 0,
+                    on_error: "continue".into(),
+                    fallback_agent_id: None,
+                    require_approval: false,
+                    note_path: None,
+                },
+            ])?;
+            let daily_trigger = serde_json::to_string(&WorkflowTriggerConfig {
+                interval_seconds: Some(86400),
+                event_topic: None,
+                filter_keyword: None,
+            })?;
+            conn.execute(
+                "INSERT INTO workflows (id, name, description, goal, trigger_kind, trigger_config_json, room_id, steps_json, enabled, proactive, generated_by, last_status, created_at, updated_at)
+                 VALUES ('wf-daily-briefing', 'Resumo Diário da Equipe', 'Gera prioridades do dia, salva na memória FTS5 e envia uma notificação amigável.', 'Organizar meu dia com ajuda da equipe', 'schedule', ?1, 'room-hq', ?2, 0, 1, 'builtin', 'idle', ?3, ?3)",
+                params![daily_trigger, daily_steps, now],
+            )?;
+
+            let triage_steps = serde_json::to_string(&vec![
+                WorkflowStep {
+                    id: "step-check".into(),
+                    name: "Revisar pedido e riscos".into(),
+                    kind: "agent_task".into(),
+                    agent_id: "agent-lyra".into(),
+                    instructions: "Resuma o pedido do usuário em tópicos curtos: {{goal}}".into(),
+                    condition_kind: "always".into(),
+                    condition_value: String::new(),
+                    max_retries: 1,
+                    on_error: "fallback_agent".into(),
+                    fallback_agent_id: Some("agent-nubi-lead".into()),
+                    require_approval: false,
+                    note_path: None,
+                },
+                WorkflowStep {
+                    id: "step-handoff".into(),
+                    name: "Delegar revisão de segurança".into(),
+                    kind: "delegate_handoff".into(),
+                    agent_id: "agent-sentinel".into(),
+                    instructions: "Verifique cuidados importantes para: {{prev_output}}".into(),
+                    condition_kind: "previous_succeeded".into(),
+                    condition_value: String::new(),
+                    max_retries: 0,
+                    on_error: "continue".into(),
+                    fallback_agent_id: None,
+                    require_approval: false,
+                    note_path: None,
+                },
+                WorkflowStep {
+                    id: "step-note".into(),
+                    name: "Salvar nota no workspace".into(),
+                    kind: "write_note".into(),
+                    agent_id: "agent-nubi-lead".into(),
+                    instructions: "# Triagem Automática\n\n{{prev_output}}".into(),
+                    condition_kind: "previous_succeeded".into(),
+                    condition_value: String::new(),
+                    max_retries: 0,
+                    on_error: "continue".into(),
+                    fallback_agent_id: None,
+                    require_approval: false,
+                    note_path: Some("triagem-automatica.md".into()),
+                },
+            ])?;
+            let triage_trigger = serde_json::to_string(&WorkflowTriggerConfig {
+                interval_seconds: None,
+                event_topic: Some("on_message".into()),
+                filter_keyword: Some("urgente".into()),
+            })?;
+            conn.execute(
+                "INSERT INTO workflows (id, name, description, goal, trigger_kind, trigger_config_json, room_id, steps_json, enabled, proactive, generated_by, last_status, created_at, updated_at)
+                 VALUES ('wf-urgent-triage', 'Triagem de Mensagens Urgentes', 'Quando chega uma mensagem com \"urgente\", resume, delega revisão e salva uma nota.', 'Responder rapidamente pedidos urgentes', 'event', ?1, 'room-hq', ?2, 0, 1, 'builtin', 'idle', ?3, ?3)",
+                params![triage_trigger, triage_steps, now],
+            )?;
+        }
+
+        // 5. Seed reusable agent, team & workflow templates
+        let tpl_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM reusable_templates", [], |r| r.get(0))?;
+        if tpl_count == 0 {
+            let builtin_templates = vec![
+                (
+                    "tpl-agent-support",
+                    "agent",
+                    "Mia — Atendimento Carinhoso",
+                    "Especialista empática para responder dúvidas de clientes com clareza e boa energia.",
+                    "atendimento",
+                    "bunny",
+                    "#EC6D98",
+                    serde_json::json!({
+                        "name": "Mia",
+                        "role": "Atendimento & Pós-venda",
+                        "personality": "Empática, acolhedora, rápida e sempre clara nas respostas.",
+                        "avatarVariant": "bunny",
+                        "avatarAccessory": "headphones",
+                        "avatarEyes": "sparkle",
+                        "accentColor": "#EC6D98",
+                        "autonomyLevel": "supervised",
+                        "allowedTools": ["delegate_task", "remember_fact", "read_file"]
+                    }).to_string(),
+                ),
+                (
+                    "tpl-agent-copywriter",
+                    "agent",
+                    "Pip — Criador de Conteúdo",
+                    "Redator criativo para legendas, descrições de produto, e-mails e ideias semanais.",
+                    "marketing",
+                    "fox",
+                    "#F59376",
+                    serde_json::json!({
+                        "name": "Pip",
+                        "role": "Copywriter & Social Media",
+                        "personality": "Criativo, leve, persuasivo e sem jargões técnicos.",
+                        "avatarVariant": "fox",
+                        "avatarAccessory": "beret",
+                        "avatarEyes": "wink",
+                        "accentColor": "#F59376",
+                        "autonomyLevel": "balanced",
+                        "allowedTools": ["delegate_task", "remember_fact", "read_file", "write_file"]
+                    }).to_string(),
+                ),
+                (
+                    "tpl-team-ecommerce",
+                    "team",
+                    "Equipe Loja Virtual Completa",
+                    "Atendimento, descrições de produtos, campanhas semanais e checklist de pedidos.",
+                    "ecommerce",
+                    "bunny",
+                    "#EC6D98",
+                    serde_json::json!({
+                        "prompt": "Quero uma equipe de IAs para administrar minha loja virtual, cuidar do atendimento ao cliente, criar descrições de produtos e planejar campanhas."
+                    }).to_string(),
+                ),
+                (
+                    "tpl-team-study",
+                    "team",
+                    "Clube de Estudos & Pesquisa",
+                    "Tutor didático e assistente de resumos rápidos com flashcards e quizzes.",
+                    "estudos",
+                    "owl",
+                    "#66B2FF",
+                    serde_json::json!({
+                        "prompt": "Quero uma equipe de IAs para me ajudar a estudar, criar resumos simples, montar revisões diárias e responder dúvidas com exemplos."
+                    }).to_string(),
+                ),
+                (
+                    "tpl-wf-daily",
+                    "workflow",
+                    "Check-in Matinal com Memória",
+                    "Todos os dias organiza prioridades, guarda na memória e avisa você.",
+                    "produtividade",
+                    "cloud",
+                    "#8B76F6",
+                    serde_json::json!({
+                        "name": "Check-in Matinal",
+                        "description": "Resumo diário de prioridades com memória persistente.",
+                        "goal": "Organizar minhas prioridades diárias",
+                        "triggerKind": "schedule",
+                        "triggerConfig": { "intervalSeconds": 86400 },
+                        "proactive": true,
+                        "steps": [
+                            { "id": "s1", "name": "Listar prioridades", "kind": "agent_task", "agentId": "agent-nubi-lead", "instructions": "Liste as 3 prioridades do dia de forma objetiva e acolhedora.", "conditionKind": "always", "conditionValue": "", "maxRetries": 1, "onError": "continue", "requireApproval": false },
+                            { "id": "s2", "name": "Salvar na memória", "kind": "memory_save", "agentId": "agent-nubi-lead", "instructions": "{{prev_output}}", "conditionKind": "previous_succeeded", "conditionValue": "", "maxRetries": 0, "onError": "continue", "requireApproval": false },
+                            { "id": "s3", "name": "Notificar você", "kind": "notify", "agentId": "agent-nubi-lead", "instructions": "Bom dia! {{prev_output}}", "conditionKind": "previous_succeeded", "conditionValue": "", "maxRetries": 0, "onError": "continue", "requireApproval": false }
+                        ]
+                    }).to_string(),
+                ),
+                (
+                    "tpl-wf-content",
+                    "workflow",
+                    "Fábrica de Ideias de Posts",
+                    "Cria pauta, refina legenda e salva rascunho no workspace com segurança.",
+                    "marketing",
+                    "star",
+                    "#4BC29F",
+                    serde_json::json!({
+                        "name": "Ideias de Posts da Semana",
+                        "description": "Gera pautas criativas e salva em arquivo Markdown.",
+                        "goal": "Criar ideias de conteúdo semanal",
+                        "triggerKind": "manual",
+                        "triggerConfig": {},
+                        "proactive": true,
+                        "steps": [
+                            { "id": "s1", "name": "Propor pautas", "kind": "agent_task", "agentId": "agent-lyra", "instructions": "Sugira 3 ideias leves e práticas de postagens para esta semana.", "conditionKind": "always", "conditionValue": "", "maxRetries": 1, "onError": "stop", "requireApproval": false },
+                            { "id": "s2", "name": "Salvar rascunho", "kind": "write_note", "agentId": "agent-nubi-lead", "instructions": "# Ideias da Semana\n\n{{prev_output}}", "conditionKind": "previous_succeeded", "conditionValue": "", "maxRetries": 0, "onError": "continue", "requireApproval": false, "notePath": "ideias-semana.md" }
+                        ]
+                    }).to_string(),
+                ),
+            ];
+            for (id, kind, name, desc, cat, species, color, payload) in builtin_templates {
+                conn.execute(
+                    "INSERT INTO reusable_templates (id, kind, name, description, category, icon_species, accent_color, payload_json, builtin, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)",
+                    params![id, kind, name, desc, cat, species, color, payload, now],
                 )?;
             }
         }
@@ -1699,6 +1980,308 @@ impl Database {
             "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![key, value],
+        )?;
+        Ok(())
+    }
+
+    // --- No-Code Workflows & Execution History ---
+    pub fn list_workflows(&self) -> NubiResult<Vec<AutomationWorkflow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, goal, trigger_kind, trigger_config_json, room_id, steps_json,
+                    enabled, proactive, generated_by, last_run_at, last_status, created_at, updated_at
+             FROM workflows ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let trig_raw: String = r.get(5)?;
+            let steps_raw: String = r.get(7)?;
+            Ok(AutomationWorkflow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                goal: r.get(3)?,
+                trigger_kind: r.get(4)?,
+                trigger_config: serde_json::from_str(&trig_raw).unwrap_or_default(),
+                room_id: r.get(6)?,
+                steps: serde_json::from_str(&steps_raw).unwrap_or_default(),
+                enabled: r.get::<_, i64>(8)? != 0,
+                proactive: r.get::<_, i64>(9)? != 0,
+                generated_by: r.get(10)?,
+                last_run_at: r.get(11)?,
+                last_status: r.get(12)?,
+                created_at: r.get(13)?,
+                updated_at: r.get(14)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn get_workflow(&self, id: &str) -> NubiResult<AutomationWorkflow> {
+        self.list_workflows()?
+            .into_iter()
+            .find(|w| w.id == id)
+            .ok_or_else(|| NubiError::NotFound(format!("Workflow not found: {id}")))
+    }
+
+    pub fn create_workflow(&self, input: CreateWorkflowInput) -> NubiResult<AutomationWorkflow> {
+        if input.name.trim().is_empty() {
+            return Err(NubiError::Validation("Workflow name is required".into()));
+        }
+        if input.steps.is_empty() {
+            return Err(NubiError::Validation(
+                "Workflow needs at least one step".into(),
+            ));
+        }
+        let id = format!("wf-{}", &Uuid::new_v4().to_string()[..8]);
+        let now = Utc::now().to_rfc3339();
+        let trig_json = serde_json::to_string(&input.trigger_config)?;
+        let steps_json = serde_json::to_string(&input.steps)?;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO workflows (id, name, description, goal, trigger_kind, trigger_config_json, room_id, steps_json, enabled, proactive, generated_by, last_status, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'idle', ?12, ?12)",
+                params![
+                    id,
+                    input.name.trim(),
+                    input.description.trim(),
+                    input.goal.trim(),
+                    input.trigger_kind,
+                    trig_json,
+                    input.room_id,
+                    steps_json,
+                    if input.enabled { 1 } else { 0 },
+                    if input.proactive { 1 } else { 0 },
+                    input.generated_by,
+                    now
+                ],
+            )?;
+        }
+        self.get_workflow(&id)
+    }
+
+    pub fn update_workflow(
+        &self,
+        id: &str,
+        input: CreateWorkflowInput,
+    ) -> NubiResult<AutomationWorkflow> {
+        if input.name.trim().is_empty() {
+            return Err(NubiError::Validation("Workflow name is required".into()));
+        }
+        if input.steps.is_empty() {
+            return Err(NubiError::Validation(
+                "Workflow needs at least one step".into(),
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        let trig_json = serde_json::to_string(&input.trigger_config)?;
+        let steps_json = serde_json::to_string(&input.steps)?;
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE workflows SET name=?2, description=?3, goal=?4, trigger_kind=?5, trigger_config_json=?6,
+                 room_id=?7, steps_json=?8, enabled=?9, proactive=?10, updated_at=?11
+                 WHERE id=?1",
+                params![
+                    id,
+                    input.name.trim(),
+                    input.description.trim(),
+                    input.goal.trim(),
+                    input.trigger_kind,
+                    trig_json,
+                    input.room_id,
+                    steps_json,
+                    if input.enabled { 1 } else { 0 },
+                    if input.proactive { 1 } else { 0 },
+                    now
+                ],
+            )?;
+        }
+        self.get_workflow(id)
+    }
+
+    pub fn toggle_workflow(&self, id: &str, enabled: bool) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE workflows SET enabled=?2, updated_at=?3 WHERE id=?1",
+            params![id, if enabled { 1 } else { 0 }, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_workflow(&self, id: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM workflows WHERE id=?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn mark_workflow_run_meta(&self, id: &str, status: &str, set_last_run_at: bool) -> NubiResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        if set_last_run_at {
+            conn.execute(
+                "UPDATE workflows SET last_status=?2, last_run_at=?3, updated_at=?3 WHERE id=?1",
+                params![id, status, now],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE workflows SET last_status=?2, updated_at=?3 WHERE id=?1",
+                params![id, status, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn create_workflow_run(
+        &self,
+        workflow_id: &str,
+        workflow_name: &str,
+        trigger_reason: &str,
+    ) -> NubiResult<WorkflowRunRecord> {
+        let id = format!("wfr-{}", &Uuid::new_v4().to_string()[..8]);
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO workflow_runs (id, workflow_id, workflow_name, trigger_reason, status, step_results_json, summary, started_at)
+                 VALUES (?1, ?2, ?3, ?4, 'running', '[]', '', ?5)",
+                params![id, workflow_id, workflow_name, trigger_reason, now],
+            )?;
+        }
+        Ok(WorkflowRunRecord {
+            id,
+            workflow_id: workflow_id.into(),
+            workflow_name: workflow_name.into(),
+            trigger_reason: trigger_reason.into(),
+            status: "running".into(),
+            step_results: vec![],
+            summary: String::new(),
+            started_at: now,
+            finished_at: None,
+        })
+    }
+
+    pub fn update_workflow_run(
+        &self,
+        run_id: &str,
+        status: &str,
+        step_results: &[WorkflowStepResult],
+        summary: &str,
+        finished: bool,
+    ) -> NubiResult<()> {
+        let finished_at = if finished {
+            Some(Utc::now().to_rfc3339())
+        } else {
+            None
+        };
+        let steps_json = serde_json::to_string(step_results)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE workflow_runs SET status=?2, step_results_json=?3, summary=?4, finished_at=COALESCE(?5, finished_at)
+             WHERE id=?1",
+            params![run_id, status, steps_json, summary, finished_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_workflow_runs(
+        &self,
+        workflow_id: Option<&str>,
+        limit: usize,
+    ) -> NubiResult<Vec<WorkflowRunRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, workflow_id, workflow_name, trigger_reason, status, step_results_json, summary, started_at, finished_at
+             FROM workflow_runs
+             WHERE (?1 IS NULL OR workflow_id = ?1)
+             ORDER BY started_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![workflow_id, limit as i64], |r| {
+            let sr_raw: String = r.get(5)?;
+            Ok(WorkflowRunRecord {
+                id: r.get(0)?,
+                workflow_id: r.get(1)?,
+                workflow_name: r.get(2)?,
+                trigger_reason: r.get(3)?,
+                status: r.get(4)?,
+                step_results: serde_json::from_str(&sr_raw).unwrap_or_default(),
+                summary: r.get(6)?,
+                started_at: r.get(7)?,
+                finished_at: r.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    // --- Reusable Templates ---
+    pub fn list_templates(&self, kind: Option<&str>) -> NubiResult<Vec<ReusableTemplate>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, name, description, category, icon_species, accent_color, payload_json, builtin, created_at
+             FROM reusable_templates
+             WHERE (?1 IS NULL OR kind = ?1)
+             ORDER BY builtin DESC, created_at DESC",
+        )?;
+        let rows = stmt.query_map(params![kind], |r| {
+            Ok(ReusableTemplate {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                name: r.get(2)?,
+                description: r.get(3)?,
+                category: r.get(4)?,
+                icon_species: r.get(5)?,
+                accent_color: r.get(6)?,
+                payload_json: r.get(7)?,
+                builtin: r.get::<_, i64>(8)? != 0,
+                created_at: r.get(9)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn create_template(&self, input: CreateTemplateInput) -> NubiResult<ReusableTemplate> {
+        if input.name.trim().is_empty() {
+            return Err(NubiError::Validation("Template name is required".into()));
+        }
+        let id = format!("tpl-{}", &Uuid::new_v4().to_string()[..8]);
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO reusable_templates (id, kind, name, description, category, icon_species, accent_color, payload_json, builtin, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+                params![
+                    id,
+                    input.kind,
+                    input.name.trim(),
+                    input.description.trim(),
+                    input.category.trim(),
+                    input.icon_species.trim(),
+                    input.accent_color.trim(),
+                    input.payload_json,
+                    now
+                ],
+            )?;
+        }
+        Ok(ReusableTemplate {
+            id,
+            kind: input.kind,
+            name: input.name.trim().into(),
+            description: input.description.trim().into(),
+            category: input.category.trim().into(),
+            icon_species: input.icon_species.trim().into(),
+            accent_color: input.accent_color.trim().into(),
+            payload_json: input.payload_json,
+            builtin: false,
+            created_at: now,
+        })
+    }
+
+    pub fn delete_template(&self, id: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM reusable_templates WHERE id=?1 AND builtin=0",
+            params![id],
         )?;
         Ok(())
     }

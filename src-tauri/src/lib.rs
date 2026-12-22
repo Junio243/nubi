@@ -1,6 +1,7 @@
 // Copyright 2026 Nubi Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+pub mod automations;
 pub mod creator;
 pub mod gateway;
 pub mod models;
@@ -8,6 +9,7 @@ pub mod orchestrator;
 pub mod protocols;
 pub mod providers;
 pub mod security;
+pub mod smart_setup;
 pub mod storage;
 pub mod system_tools;
 pub mod workspace;

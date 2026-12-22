@@ -490,3 +490,309 @@ pub struct ActivateBlueprintResult {
     pub schedules_created: usize,
     pub skills_enabled: usize,
 }
+
+// --- Nubi No-Code Automations & Reusable Templates ---
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTriggerConfig {
+    #[serde(default)]
+    pub interval_seconds: Option<i64>,
+    #[serde(default)]
+    pub event_topic: Option<String>,
+    #[serde(default)]
+    pub filter_keyword: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStep {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_step_kind")]
+    pub kind: String, // "agent_task" | "delegate_handoff" | "write_note" | "memory_save" | "notify"
+    pub agent_id: String,
+    pub instructions: String,
+    #[serde(default = "default_condition_kind")]
+    pub condition_kind: String, // "always" | "previous_succeeded" | "previous_failed" | "previous_contains" | "previous_not_contains"
+    #[serde(default)]
+    pub condition_value: String,
+    #[serde(default)]
+    pub max_retries: u8,
+    #[serde(default = "default_on_error")]
+    pub on_error: String, // "stop" | "continue" | "fallback_agent"
+    #[serde(default)]
+    pub fallback_agent_id: Option<String>,
+    #[serde(default)]
+    pub require_approval: bool,
+    #[serde(default)]
+    pub note_path: Option<String>,
+}
+
+fn default_step_kind() -> String {
+    "agent_task".into()
+}
+fn default_condition_kind() -> String {
+    "always".into()
+}
+fn default_on_error() -> String {
+    "stop".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationWorkflow {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub goal: String,
+    pub trigger_kind: String, // "manual" | "schedule" | "event"
+    pub trigger_config: WorkflowTriggerConfig,
+    pub room_id: Option<String>,
+    pub steps: Vec<WorkflowStep>,
+    pub enabled: bool,
+    pub proactive: bool,
+    pub generated_by: String,
+    pub last_run_at: Option<String>,
+    pub last_status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateWorkflowInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default = "default_manual_trigger")]
+    pub trigger_kind: String,
+    #[serde(default)]
+    pub trigger_config: WorkflowTriggerConfig,
+    #[serde(default)]
+    pub room_id: Option<String>,
+    pub steps: Vec<WorkflowStep>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub proactive: bool,
+    #[serde(default = "default_generated_manual")]
+    pub generated_by: String,
+}
+
+fn default_manual_trigger() -> String {
+    "manual".into()
+}
+fn default_generated_manual() -> String {
+    "manual".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStepResult {
+    pub step_id: String,
+    pub step_name: String,
+    pub kind: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub status: String, // "completed" | "recovered" | "failed" | "skipped" | "awaiting_approval"
+    pub condition_passed: bool,
+    pub attempts: u32,
+    pub output: String,
+    pub error: Option<String>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowRunRecord {
+    pub id: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub trigger_reason: String,
+    pub status: String, // "running" | "completed" | "recovered" | "failed" | "awaiting_approval"
+    pub step_results: Vec<WorkflowStepResult>,
+    pub summary: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowBlueprintRequest {
+    pub goal: String,
+    #[serde(default = "default_locale")]
+    pub locale: String,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub room_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowBlueprintResponse {
+    pub workflow: CreateWorkflowInput,
+    #[serde(default)]
+    pub suggested_agents: Vec<BlueprintAgentSpec>,
+    #[serde(default)]
+    pub recommended_skills: Vec<String>,
+    pub explanation: String,
+    pub generated_by: String,
+    #[serde(default)]
+    pub model_used: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReusableTemplate {
+    pub id: String,
+    pub kind: String, // "agent" | "team" | "workflow"
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub icon_species: String,
+    pub accent_color: String,
+    pub payload_json: String,
+    pub builtin: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTemplateInput {
+    pub kind: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default = "default_template_cat")]
+    pub category: String,
+    #[serde(default = "default_avatar_variant")]
+    pub icon_species: String,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    pub payload_json: String,
+}
+
+fn default_template_cat() -> String {
+    "general".into()
+}
+
+// --- Smart Setup, Discovery & Diagnostics ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedCliTool {
+    pub id: String,
+    pub label: String,
+    pub binary: String,
+    pub installed: bool,
+    pub resolved_path: Option<String>,
+    pub category: String, // "ai_cli" | "mcp_runtime"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRuntimeProbe {
+    pub provider_id: String,
+    pub name: String,
+    pub base_url: String,
+    pub running: bool,
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRecommendation {
+    pub purpose: String, // "daily_fast" | "creative" | "coding_tools" | "private_local"
+    pub title: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub recommended_model: String,
+    pub cost_tier: String, // "free_local" | "cli_subscription" | "low_cost_api" | "premium_api"
+    pub availability: String, // "ready_now" | "needs_setup"
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentScanReport {
+    pub os: String,
+    pub arch: String,
+    pub clis: Vec<DetectedCliTool>,
+    pub local_runtimes: Vec<LocalRuntimeProbe>,
+    pub recommendations: Vec<ModelRecommendation>,
+    pub ready_provider_count: usize,
+    pub scanned_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverableMcpRecipe {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub transport: String,
+    pub command_or_url: String,
+    pub args: Vec<String>,
+    pub required_runtime: String,
+    pub runtime_available: bool,
+    pub already_added: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverableSkillPack {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    pub tags: Vec<String>,
+    pub already_installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyPlaybook {
+    pub id: String,
+    pub title: String,
+    pub binary: String,
+    pub installed: bool,
+    pub summary: String,
+    pub manual_command: String,
+    pub docs_url: String,
+    pub can_auto_install: bool,
+    pub auto_install_package: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EcosystemDiscoveryReport {
+    pub mcp_recipes: Vec<DiscoverableMcpRecipe>,
+    pub skill_packs: Vec<DiscoverableSkillPack>,
+    pub dependency_playbooks: Vec<DependencyPlaybook>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticIssue {
+    pub id: String,
+    pub severity: String, // "critical" | "warning" | "tip"
+    pub category: String,
+    pub title: String,
+    pub explanation: String,
+    pub suggested_fix: String,
+    pub fix_action: Option<String>,
+    pub fix_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemDiagnosticReport {
+    pub healthy: bool,
+    pub summary: String,
+    pub issues: Vec<DiagnosticIssue>,
+    pub checked_at: String,
+}
