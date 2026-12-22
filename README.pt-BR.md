@@ -33,6 +33,10 @@
 
 ---
 
+## Execução de objetivos na main
+
+Novos espaços começam vazios. Descreva o objetivo na tela inicial, revise a equipe e conecte um provedor. No chat, use **Executar** para exigir evidência. Experimente `/note relatorio.md`, pressione Shift+Enter e digite o texto para gravar e conferir o arquivo localmente. Veja [ferramentas, credenciais e limites](docs/goal-execution.md).
+
 ## Mascotes e Agentes 3D Vivos
 
 O WebGL 2 renderiza dez personagens articulados e configuráveis com iluminação e materiais dentro de um cenário ilustrado. Computadores sem suporte a WebGL mantêm automaticamente os retratos vetoriais. O renderizador compartilhado pausa animações ocultas e respeita `prefers-reduced-motion`. Passe o ponteiro sobre um personagem para vê-lo se virar.
