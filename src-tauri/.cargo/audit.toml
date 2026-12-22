@@ -1,0 +1,12 @@
+# Cargo audit configuration for Nubi.
+# Only verified unfixable transitive advisories from the retired `screenshots` 0.8.10 crate
+# (Linux Wayland path via `libwayshot` 0.2.0) are ignored here.
+
+[advisories]
+ignore = [
+    # quick-xml 0.28.2 via wayland-scanner 0.30.1 (build-time proc-macro parsing trusted bundled Wayland XML; not shipped in binaries).
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+    # memmap2 0.7.1 unsoundness warning via libwayshot 0.2.0 <- retired vendored screenshots 0.8.10 (Linux Wayland only).
+    "RUSTSEC-2026-0186",
+]

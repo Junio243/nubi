@@ -335,17 +335,35 @@ pub struct GitHubIssueOrPr {
     pub is_pull_request: bool,
 }
 
+fn validate_github_repo(repo_full_name: &str) -> NubiResult<String> {
+    let clean = repo_full_name.trim().trim_matches('/');
+    let mut parts = clean.split('/');
+    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(NubiError::Validation(
+            "Repository must be in 'owner/repo' format".into(),
+        ));
+    };
+    let valid_segment = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && !s.contains("..")
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    if !valid_segment(owner) || !valid_segment(repo) {
+        return Err(NubiError::Validation(
+            "Repository name contains invalid characters".into(),
+        ));
+    }
+    Ok(format!("{owner}/{repo}"))
+}
+
 /// Official GitHub REST API v3 integration: lists repository issues & PRs or creates an issue.
 pub async fn github_list_repo_items(
     repo_full_name: &str,
     github_token: Option<&str>,
 ) -> NubiResult<Vec<GitHubIssueOrPr>> {
-    let clean = repo_full_name.trim().trim_matches('/');
-    if !clean.contains('/') {
-        return Err(NubiError::Validation(
-            "Repository must be in 'owner/repo' format".into(),
-        ));
-    }
+    let clean = validate_github_repo(repo_full_name)?;
     let url = format!("https://api.github.com/repos/{clean}/issues?per_page=20&state=open");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -402,7 +420,7 @@ pub async fn github_create_issue(
     body: &str,
     github_token: &str,
 ) -> NubiResult<GitHubIssueOrPr> {
-    let clean = repo_full_name.trim().trim_matches('/');
+    let clean = validate_github_repo(repo_full_name)?;
     let url = format!("https://api.github.com/repos/{clean}/issues");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -518,5 +536,17 @@ mod tests {
     async fn terminal_rejects_empty_commands() {
         let dir = tempfile::tempdir().unwrap();
         assert!(run_workspace_terminal(dir.path(), "   ").await.is_err());
+    }
+
+    #[test]
+    fn github_repo_validation_accepts_owner_repo_and_rejects_traversal() {
+        assert_eq!(validate_github_repo("Junio243/nubi").unwrap(), "Junio243/nubi");
+        assert_eq!(validate_github_repo(" /org-1/repo_2.js/ ").unwrap(), "org-1/repo_2.js");
+        assert!(validate_github_repo("invalid").is_err());
+        assert!(validate_github_repo("a/b/c").is_err());
+        assert!(validate_github_repo("../secret").is_err());
+        assert!(validate_github_repo("owner/repo?foo=bar").is_err());
+        assert!(validate_github_repo("owner/repo#frag").is_err());
+        assert!(validate_github_repo("owner/re..po").is_err());
     }
 }

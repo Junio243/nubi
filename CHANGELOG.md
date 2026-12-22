@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-beta.3
+
+- **Open-source launch readiness:** added bilingual documentation (`README.md` in English and `README.pt-BR.md` in Portuguese), `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), issue and pull request templates, Dependabot configuration, and Alxia website (`https://alxia.me`) / contact (`contato@alxia.me`) details.
+- **Security hardening:** upgraded `rusqlite` to `0.41.1` (bundled `libsqlite3-sys` `0.39.1`, fixing `RUSTSEC-2026-0459` / CVE-2026-119375), restricted embedded browser URLs (`nubi_browser_dock`) to `http` and `https`, enforced shared `owner/repo` validation across GitHub API calls, and blocked `\r`/`\n` control newlines in Windows script shim arguments. Added `.gitleaks.toml`, `src-tauri/.cargo/audit.toml`, and a blocking CI security audit job.
+- **Release pipeline:** added automated `SHA256SUMS.txt` generation and upload to the GitHub Actions release workflow, bumped Windows WiX version to `0.1.0.3`, and added bilingual release notes in `docs/releases/v0.1.0-beta.3.md`.
+- **Documentation consistency:** updated `SECURITY.md`, `CONTRIBUTING.md`, and `ROADMAP.md` to document unsigned beta installers, checksum verification, DCO/Apache-2.0 contributions, and reproducible test commands.
+
 ## 0.1.0-beta.2
 
 - Ten configurable 3D companions share a WebGL 2 renderer. The launcher tracks activity, supports pointer and keyboard reordering, and stores preferences locally.

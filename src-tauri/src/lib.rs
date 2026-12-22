@@ -35,6 +35,19 @@ mod desktop_shell {
             .map_err(|e| e.to_string())
     }
 
+    fn validate_dock_url(url: &str) -> Result<tauri::Url, String> {
+        let parsed: tauri::Url = url
+            .trim()
+            .parse()
+            .map_err(|e| format!("Invalid URL '{url}': {e}"))?;
+        match parsed.scheme() {
+            "http" | "https" => Ok(parsed),
+            scheme => Err(format!(
+                "Unsupported URL scheme '{scheme}': only http and https are allowed in the embedded browser"
+            )),
+        }
+    }
+
     #[tauri::command]
     pub async fn nubi_browser_dock(
         app: tauri::AppHandle,
@@ -44,9 +57,7 @@ mod desktop_shell {
         width: f64,
         height: f64,
     ) -> Result<(), String> {
-        let parsed: tauri::Url = url
-            .parse()
-            .map_err(|e| format!("Invalid URL '{url}': {e}"))?;
+        let parsed = validate_dock_url(&url)?;
 
         if let Some(existing) = app.get_webview(EMBEDDED_BROWSER_LABEL) {
             let _ = existing.navigate(parsed);
@@ -124,6 +135,20 @@ mod desktop_shell {
             ])
             .run(tauri::generate_context!())
             .expect("error while running Nubi desktop application");
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::validate_dock_url;
+
+        #[test]
+        fn dock_url_allows_only_http_and_https() {
+            assert!(validate_dock_url("https://alxia.me").is_ok());
+            assert!(validate_dock_url("http://127.0.0.1:1420").is_ok());
+            assert!(validate_dock_url("file:///etc/passwd").is_err());
+            assert!(validate_dock_url("javascript:alert(1)").is_err());
+            assert!(validate_dock_url("data:text/html,hi").is_err());
+        }
     }
 }
 

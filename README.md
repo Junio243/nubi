@@ -1,4 +1,8 @@
 <p align="center">
+  English | <a href="README.pt-BR.md">Português (Brasil)</a>
+</p>
+
+<p align="center">
   <img src="public/nubi-icon.svg" width="112" height="112" alt="Nubi Robotic Cloud Mascot" />
 </p>
 
@@ -6,44 +10,65 @@
 <p align="center"><strong>Your little team of AI agents.</strong></p>
 
 <p align="center">
-  Lightweight cross-platform desktop workspace for chatting with, delegating to and running alongside a small team of AI agents — built with <strong>Tauri 2</strong>, <strong>Rust</strong>, <strong>React + TypeScript</strong>, and <strong>SQLite</strong>.
+  Open-source, lightweight cross-platform desktop workspace by <a href="https://alxia.me"><strong>Alxia</strong></a> for chatting with, delegating to, and automating alongside a small team of AI agents — built with <strong>Tauri 2</strong>, <strong>Rust</strong>, <strong>React + TypeScript</strong>, and <strong>SQLite</strong>.
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-8B76F6.svg" alt="License: Apache 2.0" /></a>
+  <img src="https://img.shields.io/badge/Status-Experimental_Beta_(v0.1.0--beta.3)-F59E0B.svg" alt="Status: Experimental Beta" />
   <img src="https://img.shields.io/badge/Tauri-2.x-66B2FF.svg" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-Stable-4BC29F.svg" alt="Rust" />
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-EDE8FF.svg" alt="Platforms" />
 </p>
 
+<p align="center">
+  <a href="https://github.com/Junio243/nubi/releases">Download installers</a> ·
+  <a href="https://alxia.me">alxia.me</a> ·
+  <a href="mailto:contato@alxia.me">contato@alxia.me</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+> **Experimental beta notice:** Nubi is currently in `v0.1.0-beta.3` (experimental pre-release). **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release.
+
 ---
 
-## Living Companions in 3D
+## Mascots & Living Companions in 3D
 
-[Download desktop installers](https://github.com/Junio243/nubi/releases) · [Private installer package](https://github.com/Junio243/nubi/pkgs/container/nubi-desktop-installers)
-
-WebGL 2 renders the characters with articulated geometry, lighting and materials. The room uses an illustrated backdrop. Hardware without WebGL keeps the vector portraits. The shared renderer pauses hidden animations and honors reduced motion. Move the pointer over a character to see it turn.
-
-The package at `ghcr.io/junio243/nubi-desktop-installers:v0.1.0-beta.2` is a file bundle for authenticated users. The installers and SHA256SUMS are under `/installers`. Use the release downloads for normal desktop installation.
+WebGL 2 renders ten configurable articulated characters with lighting and materials inside an illustrated room backdrop. Hardware without WebGL gracefully keeps the vector portraits. The shared renderer pauses hidden animations and honors `prefers-reduced-motion`. Move the pointer over a character to see it turn.
 
 ![Companion room connected to the Rust daemon](docs/screens/room.png)
 
-Select a companion to chat or customize its appearance. Drag it to another seat, use the move buttons or press Alt + Left or Right while focused. The order is saved on this device for the current gateway. The editor offers ten species and independent choices of eyes, expression, color and accessory. Activity briefly changes the pose. Two agents working in the same room share a collaboration reaction.
+Select a companion to chat or customize its appearance. Drag it to another seat, use the move buttons, or press Alt + Left or Right while focused. Seat order is saved locally on this device for the current gateway. The editor offers ten species and independent choices of eyes, expression, color, and accessory. Activity briefly changes the pose, and two agents working in the same room share a collaboration reaction.
 
-[Dark theme](docs/screens/night.png) · [Beta 1 launcher](docs/screens/home.png)
+[Dark theme](docs/screens/night.png) · [Launcher home](docs/screens/home.png) · [Private installer package](https://github.com/Junio243/nubi/pkgs/container/nubi-desktop-installers)
 
-## Beta 1 preview
+---
 
-Try “Prepare a weekly report for my online store”. Review the suggested agents, model, tools and interval. Scheduling is opt-in. With no AI connected, Nubi uses a local template for the proposal. A provider is needed for live model replies.
+## Natural-Language Team Creation
 
-[Review a team](docs/screens/team.png) · [Open its room](docs/screens/chat.png) · [Build a workflow](docs/screens/workflow.png) · [Validation and limitations](docs/BETA.md)
+Describe a goal in plain English or Portuguese — for example, *"Prepare a weekly report for my online store"*. Nubi proposes a ready-to-review team blueprint with suggested agents, model, tools, and optional interval. Scheduling is always opt-in. With no AI provider connected, Nubi falls back to a local `smart_template` proposal; a connected provider is required for live model replies.
+
+![Natural-language team creation review](docs/screens/team.png)
+
+[Open the team's room](docs/screens/chat.png) · [Verification notes and limitations](docs/BETA.md)
+
+---
+
+## No-Code Automations & Workflows
+
+Build multi-step automations visually with manual, schedule, or event triggers, conditional branching, retries, fallback-agent recovery, permission gating, proactive notifications, execution history, and reusable templates — or synthesize a draft workflow from natural language.
+
+![No-code workflow builder](docs/screens/workflow.png)
+
+---
 
 ## Why Nubi?
 
-- **Welcoming and expressive:** an animated robotic cloud mascot that reacts to what the team is doing, and a customizable avatar for every agent (shape, accessory, eyes, color), in a calming pastel palette with **Light** and **Dark** themes. The interface speaks `pt-BR` and `en`.
-- **Featherweight native performance:** built on **Tauri 2 + Rust + SQLite (WAL + FTS5)** instead of Electron. Low RAM/CPU at idle and **no dedicated GPU required**.
-- **Bring your own subscriptions, accounts and local models:** connects through official CLIs, **ACP (Agent Client Protocol)** and official REST APIs — never through a middleman subscription.
-- **Security and isolation:** credentials use an OS keychain with an encrypted fallback. Agents have separate workspaces. Terminal protections vary by platform. Windows limits processes and memory through Job Objects but retains the user's file and network access. Read [the security model](SECURITY.md) before granting tools.
+- **Welcoming and expressive:** an animated robotic cloud mascot that reacts to what the team is doing, and a customizable 3D/vector avatar for every agent in a calming pastel palette with **Light** and **Dark** themes. The interface speaks `en` and `pt-BR`.
+- **Featherweight native performance:** built on **Tauri 2 + Rust + SQLite (WAL + FTS5)** instead of Electron. Low idle footprint and **no dedicated GPU required**.
+- **Bring your own subscriptions, accounts, and local models:** connects through official CLIs, **ACP (Agent Client Protocol)**, and official REST APIs — never through a middleman subscription.
+- **Security and isolation:** credentials use the OS keychain with an AES-256-GCM encrypted fallback (PBKDF2-HMAC-SHA256, 600,000 iterations in release builds). Agents have separate confined workspaces. Terminal protections vary by platform: Landlock on Linux (kernel 5.13+, TCP blocked on 6.7+), Seatbelt on macOS, and a kill-on-close Job Object on Windows (32-process / 1 GiB limits, retaining the user's filesystem and network permissions). Read [SECURITY.md](SECURITY.md) before granting tools.
 
 ---
 
@@ -64,26 +89,26 @@ Try “Prepare a weekly report for my online store”. Review the suggested agen
 | **LM Studio** | Local LM Studio server (`http://127.0.0.1:1234/v1`) | None |
 | **OpenAI-Compatible** | Standard `/v1/chat/completions` (NVIDIA NIM, OpenRouter, DeepSeek, Groq, vLLM, …) | Custom base URL and API key |
 
-Every HTTP adapter streams the answer as it is written. A turn ends when the model finishes, when the user presses **Stop**, or when the provider stays silent for longer than the wait limit configured for that provider — see [When an agent does not answer](#when-an-agent-does-not-answer).
+Every HTTP adapter streams the answer as it is written. A turn ends when the model finishes, when the user presses **Stop**, or when the provider stays silent for longer than the configured wait limit — see [When an agent does not answer](#when-an-agent-does-not-answer).
 
 ---
 
 ## Key Capabilities
 
-- **Personalized agent team:** agents with their own name, role, personality, avatar, provider, model, autonomy tier and allowed tools.
-- **Live conversations, 1:1 and with the whole team:** replies stream into the chat as they are written; `@AgentName` routes work to one agent, `@team` asks everyone in the room at once, and any reply can be stopped halfway and kept as-is.
-- **Parallel tasks:** fan out independent subtasks to several agents and follow each one live in the task ledger.
-- **"Test conversation":** a real one-line chat with a provider and model, from the **AI Providers** screen — the only check that proves a model actually answers.
-- **Persistent contextual memory (SQLite FTS5):** relevant team facts, preferences and decisions are retrieved by full-text search and injected into agent turns.
-- **ACP, MCP and WebSocket protocols:** connect stdio or HTTP **Model Context Protocol (MCP)** servers to discover and invoke external tools, talk to agents over **Agent Client Protocol (ACP)**, and reach Nubi remotely through an authenticated HTTP and WebSocket gateway.
+- **Personalized agent team:** name, role, personality, avatar, provider, model, autonomy tier, and allowed tools per agent.
+- **Live conversations, 1:1 and team:** replies stream into chat as they are written; `@AgentName` routes to one agent, `@team` asks everyone in the room, and any reply can be stopped halfway and kept as-is.
+- **Parallel tasks:** fan out independent subtasks to several agents and follow each live in the task ledger.
+- **Natural-language team creator & no-code workflows:** reviewable proposals, opt-in scheduling, conditional steps, retries, and fallback agents.
+- **"Test conversation":** a real one-line chat check from **AI Providers** to confirm a model responds.
+- **Persistent contextual memory (SQLite FTS5):** relevant facts, preferences, and decisions are retrieved by full-text search and injected into agent turns.
+- **ACP, MCP, and WebSocket protocols:** connect stdio or HTTP **Model Context Protocol (MCP)** servers, talk to agents over **Agent Client Protocol (ACP)**, and reach Nubi remotely via an authenticated HTTP/WebSocket gateway.
 - **Integrated desktop workspace:**
-  - **Isolated file manager** per agent workspace, with path-traversal protection.
-  - **Workspace terminal** that runs a command inside the selected agent's workspace.
-  - **Integrated browser** (a native Tauri child webview) and a URL text extractor for agents.
+  - **Isolated file manager** per agent workspace, with path-traversal and symlink-escape protection.
+  - **Workspace terminal** inside the selected agent's workspace with OS sandbox confinement.
+  - **Integrated browser** (native Tauri child webview, restricted to `http`/`https`) and URL text extractor for agents.
   - **Authorized computer control** (screen capture, clipboard, system snapshot), which can be switched off entirely.
   - **GitHub integration** (list open issues and pull requests, create issues).
-  - **Skills catalog, plugin hooks and interval-based schedules.**
-  - **Token usage, permission queue and audit log.**
+  - **Skills catalog, plugin hooks, smart setup diagnostics, token usage, permission queue, and append-only audit log.**
 
 ---
 
@@ -104,12 +129,12 @@ npm run tauri dev
 
 ### 3. Connect an AI provider
 
-Open **AI Providers**, pick an adapter, choose **Configure Account / Key** and save a key (or leave a local runtime such as Ollama running). Then:
+Open **AI Providers**, pick an adapter, choose **Configure Account / Key**, and save a key (or leave a local runtime such as Ollama running). Then:
 
-1. **Verify Connection** checks that the endpoint or CLI answers and lists the models it offers.
-2. **Test conversation** sends a real one-line chat to the configured model and shows the reply, or the reason it failed.
+1. **Verify Connection** checks that the endpoint or CLI answers and lists available models.
+2. **Test conversation** sends a real one-line chat to the configured model and shows the reply or failure reason.
 
-The same screen holds the **max wait for a reply** of each provider (15 s to 1 h, 120 s by default).
+The same screen holds the **max wait for a reply** per provider (15 s to 1 h, 120 s by default).
 
 ### 4. Build production desktop installers
 
@@ -125,52 +150,49 @@ Produces native installers under `src-tauri/target/release/bundle/` (`.msi` / `.
 cargo run --manifest-path src-tauri/Cargo.toml --bin nubi-daemon
 ```
 
-For browser access, set a random bearer token through `NUBI_REMOTE_TOKEN` in the daemon environment. Set `NUBI_ALLOWED_ORIGINS` to the exact UI origin, for example `http://127.0.0.1:1420` for local preview. Run the daemon, open the UI and enter the gateway address and token in the sign-in form. Use HTTPS for non-local connections. Credentials last for the browser tab session.
+For browser access, set a random bearer token through `NUBI_REMOTE_TOKEN` in the daemon environment. Set `NUBI_ALLOWED_ORIGINS` to the exact UI origin, for example `http://127.0.0.1:1420` for local preview. Use HTTPS for non-local connections. Credentials last for the browser tab session.
 
 | Variable | Meaning | Default |
 | :--- | :--- | :--- |
-| `NUBI_DATA_DIR` | Folder for the database, vault and workspaces | `<temp dir>/nubi-daemon-data` |
+| `NUBI_DATA_DIR` | Folder for the database, vault, and workspaces | `<temp dir>/nubi-daemon-data` |
 | `NUBI_PORT` | Gateway port | `1425` |
-| `NUBI_ALLOWED_ORIGINS` | Comma-separated UI origins, saved to the daemon database on startup | No origins on first install |
-| `NUBI_REMOTE_TOKEN` | Gateway bearer token | generated on first start |
-| `NUBI_DEBUG_STREAM` | `1` traces every provider attempt and raw frame to stderr | off |
+| `NUBI_ALLOWED_ORIGINS` | Comma-separated UI origins saved on startup | No origins on first install |
+| `NUBI_REMOTE_TOKEN` | Gateway bearer token | Generated on first start |
+| `NUBI_DEBUG_STREAM` | `1` traces provider attempts and frames to stderr | off |
 | `NUBI_DISABLE_OS_KEYCHAIN` | `1` skips the OS keychain and uses the encrypted file vault only (for CI) | off |
-| `NUBI_TERMINAL_NO_SANDBOX` | `1` runs agent terminal commands without the OS sandbox layer (audit log says so); only for systems the sandbox cannot support (e.g. WSL1) | off |
+| `NUBI_TERMINAL_NO_SANDBOX` | `1` disables the OS sandbox layer (recorded in audit log); only for unsupported systems (e.g. WSL1) | off |
 
-The gateway binds to `127.0.0.1` by default. The daemon no longer prints secrets. Remove old credential links and rotate any tokens shared through URLs. See [security notes](SECURITY.md) before enabling remote access.
+The gateway binds to `127.0.0.1` by default. See [SECURITY.md](SECURITY.md) before enabling remote access.
 
 ---
 
 ## When an agent does not answer
 
-A failed reply always ends with a short explanation and two actions: **open the providers screen** and **try again**. These are the usual reasons:
-
 | What it says | What it means | What to do |
 | :--- | :--- | :--- |
-| *accepted the request but sent nothing back for Ns* | The provider took the request but the model produced nothing before the wait limit. | Try another model from the same provider, or raise the provider's wait limit if you know it is slow to start. |
+| *accepted the request but sent nothing back for Ns* | The provider took the request but the model produced nothing before the wait limit. | Try another model or raise the provider's wait limit. |
 | *No reply arrived … for Ns* | The answer started but the stream went silent. | Try again, pick a faster model, or raise the wait limit. |
 | *The provider answered HTTP 401 / 403* | The key is missing or not allowed to use the model. | Check the key saved for the provider. |
 | *The provider answered HTTP 404* | The address or the model name is wrong. | Check the base URL and the model. |
 | *Nothing is listening at …* | A local runtime (Ollama, LM Studio) is not running. | Start it, then verify the connection. |
-| *Install … and log in, or add an API key* | The CLI of a CLI-based adapter was not found. | Install the CLI and log in, or switch the adapter to an API key. |
+| *Install … and log in, or add an API key* | The CLI of a CLI-based adapter was not found. | Install the CLI and log in, or switch to an API key. |
 
-A hosted model can be queued, overloaded or unavailable even when the key and the address are right. **Test conversation** with another model on the same provider tells the two cases apart in seconds.
-
-To see exactly what a provider sends back, start the daemon with `NUBI_DEBUG_STREAM=1`. The trace contains the provider's status lines and frames, never the request or its credentials.
+To inspect provider frames, start the daemon with `NUBI_DEBUG_STREAM=1`.
 
 ---
 
 ## Verification & Testing
 
 ```bash
-# TypeScript check & Vitest unit tests
+# TypeScript check, Vitest unit tests & production bundle
 npm run lint
 npm test
+npm run build
 
-# Rust unit tests (provider protocols against local mock servers) & integration tests
-cd src-tauri && cargo test
+# Rust unit & integration tests (use NUBI_DISABLE_OS_KEYCHAIN=1 in headless CI)
+cd src-tauri && cargo test --locked --all-targets
 
-# End-to-end Playwright tests against a live daemon (see CONTRIBUTING.md for the setup)
+# End-to-end Playwright tests against a live daemon (see CONTRIBUTING.md)
 npm run test:e2e
 ```
 
@@ -179,15 +201,22 @@ npm run test:e2e
 ## Documentation
 
 - [Architecture & Technical Decisions](docs/ARCHITECTURE.md)
+- [Beta Verification Notes](docs/BETA.md)
 - [Contributing Guide](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Security Policy](SECURITY.md)
+- [Changelog](CHANGELOG.md)
 - [Product Roadmap](ROADMAP.md)
 
 ---
 
-## Contact
+## About Alxia & Contact
 
-Nubi is developed by [Alxia](https://alxia.me/). For general inquiries, feedback and partnerships, email [contato@alxia.me](mailto:contato@alxia.me). For security reports, follow the [security policy](SECURITY.md).
+Nubi is developed and maintained by [Alxia](https://alxia.me/). For general inquiries, feedback, and partnerships, email [contato@alxia.me](mailto:contato@alxia.me). For security reports, follow the [security policy](SECURITY.md).
+
+- **Website:** [https://alxia.me](https://alxia.me)
+- **Contact & security:** [contato@alxia.me](mailto:contato@alxia.me)
+- **Repository:** [https://github.com/Junio243/nubi](https://github.com/Junio243/nubi)
 
 ---
 
