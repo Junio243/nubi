@@ -203,6 +203,21 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             core.emit_event("agents.changed",json!({}));
             Ok(json!(r))
         }
+        "temporary_message"=>{
+            let agent=core.db.get_agent(&req_str(&args,"agentId")?)?;
+            let p=core.db.get_provider(&agent.provider_id,|k|core.vault.has_secret(k))?;
+            if !matches!(p.id.as_str(),"ollama"|"openai-compatible"|"lm-studio"|"grok"){
+                return Err(NubiError::Validation("Temporary chat needs an HTTP provider".into()))
+            }
+            let input=req_str(&args,"content")?;
+            crate::storage::reject_secret(&input)?;
+            let turns=[ChatTurn{role:"system".into(),content:"Temporary single-turn chat. No tools or memory available. Never claim actions.".into()},ChatTurn{role:"user".into(),content:input}];
+            let key=format!("temporary:{}",agent.id);
+            let active=core.register_turn(&key);
+            let result=execute_provider_turn(&p,&agent.model,&turns,std::path::Path::new(&agent.workspace_path),&core.vault,active.cancel_token(),&|_|{}).await;
+            core.release_turn(&key,active.cancel_token());
+            Ok(json!(result?.content))
+        }
         "goal_budget"=>Ok(json!(core.budget()?)),
         "set_goal_budget"=>{
             let b=serde_json::from_value::<crate::orchestrator::session::Budget>(args)?.validated()?;
@@ -265,6 +280,11 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 core.db
                     .store_memory(agent_id.as_deref(), &category, &content, tags, importance)?;
             Ok(serde_json::to_value(mem)?)
+        }
+        "edit_memory"=>{core.db.edit_memory(&req_str(&args,"id")?,&req_str(&args,"content")?)?; Ok(json!(true))}
+        "memory_privacy"=>{
+            if let Some(off)=args["disabled"].as_bool(){core.db.set_setting("memory_off",if off{"true"}else{"false"})?}
+            Ok(json!(core.db.get_setting("memory_off")?.as_deref()==Some("true")))
         }
         "delete_memory" => {
             let id = req_str(&args, "id")?;

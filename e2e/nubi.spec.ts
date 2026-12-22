@@ -264,3 +264,21 @@ test("executes a real no-model workflow and reads its output",async ({request})=
   expect((await rpc("read_workspace_file",{agentId,relativePath:"result.md"})).content).toBe("Verified workflow output");
   expect((await rpc("list_memories",{agentId,query:"workflowreceipt"}))[0].content).toContain("workflowreceipt");
 });
+
+test("personal coordinator creates, pauses and removes a daily schedule in chat",async ({page})=>{
+ const rpc=client(page.request);
+ await page.getByTestId("launcher-quick-input").fill("Todos os dias às 8h, prepare meu relatório");
+ await page.getByTestId("ask-nubi").click();
+ const approve=page.getByRole("button",{name:"Approve",exact:true});
+ await expect(page.locator('.goal-step[data-phase="approval"]').last()).toContainText("08:00");
+ await approve.click();
+ const own=async()=> (await rpc("list_schedules")).filter((j:{name:string})=>j.name==="prepare meu relatório");
+ await expect.poll(async()=> (await own())[0]?.cronExpr).toBe("daily@08:00");
+ for(const verb of ["Pause","Exclua"]){
+   await page.getByTestId("chat-composer-input").fill(verb+" a automação prepare meu relatório");
+   await page.getByTestId("chat-send-btn").click();
+   await approve.click();
+   if(verb==="Pause")await expect.poll(async()=> (await own())[0]?.enabled).toBe(false);
+   else await expect.poll(own).toEqual([]);
+ }
+});

@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 
 mod turns;
 mod goals;
+mod recurrence;
 pub mod session;
 
 #[derive(Clone)]
@@ -260,10 +261,10 @@ impl NubiCore {
         teammates: &[AgentProfile],
         user_query: &str,
     ) -> String {
-        let memories = self
+        let memories = if self.db.get_setting("memory_off").ok().flatten().as_deref()==Some("true"){vec![]}else{self
             .db
             .query_memories(Some(&agent.id), Some(user_query), 6)
-            .unwrap_or_default();
+            .unwrap_or_default()};
         let skills: Vec<SkillEntry> = self
             .db
             .list_skills()
@@ -322,7 +323,7 @@ impl NubiCore {
                 let now = chrono::Utc::now();
                 first_seen.retain(|id,_|jobs.iter().any(|j|j.enabled && &j.id==id));
                 for job in jobs.into_iter().filter(|j| j.enabled) {
-                    let due = match job.last_run_at.as_deref() {
+                    let due = recurrence::due(&job,now.with_timezone(&chrono::Local)).unwrap_or_else(|| match job.last_run_at.as_deref() {
                         None => (now - *first_seen.entry(job.id.clone()).or_insert(now)).num_seconds() >= job.interval_seconds,
                         Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
                             .map(|last| {
@@ -330,7 +331,7 @@ impl NubiCore {
                                     >= job.interval_seconds
                             })
                             .unwrap_or(false),
-                    };
+                    });
                     if due {
                         let _ = core.run_scheduled_job_now(&job.id).await;
                     }

@@ -17,3 +17,6 @@ node --test e2e/browser-acceptance.cjs passou localmente com Chrome real e site 
 
 ## Etapa 3
 actions.rs e google.rs implementam operações limitadas de Gmail, Calendar, Drive, GitHub, Telegram e Discord. O painel de arquivos recebe a configuração OAuth Desktop e o servidor Rust verifica state e PKCE no loopback, com renovação no cofre. Permissões de API distintas das antigas consultas de identidade. Sem contas externas para verificar Google ou bots. Validação autorizada — integração HTTP local para esses provedores e teste público de leitura GitHub no push do Ubuntu. Próximo passo — resolver qualquer regressão da matriz e testar agendamentos e memória.
+
+## Etapa 4
+Agendamento diário local, pausa, retomada e exclusão por nome no chat. Alterações em orchestrator/recurrence.rs, goals.rs, gateway.rs, storage.rs e ChatRoomsPanel. Conversa temporária HTTP sem histórico local, controle de memória e edição com FTS. Bandeja Tauri com comandos de exibição, ocultação e saída. Teste novo de terminal com aprovação, stdout e exit 7. TypeScript passou. A execução anterior 51187243112 aprovou a recuperação, as oito ações, o fluxo de integração corrigido e a gravação sem comandos. Próximo passo — testar o coordenador, tray e agendamentos no CI e verificar os instaladores.

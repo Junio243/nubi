@@ -82,6 +82,11 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   onTypingChange,
 }) => {
   const tr = t(locale);
+  const [temporary,setTemporary]=useState(false);
+  const [ephemeral,setEphemeral]=useState("");
+  const [memoryOff,setMemoryOff]=useState(false);
+  const [editing,setEditing]=useState<MemoryEntry>();
+  useEffect(()=>{nubiRpc<boolean>("memory_privacy").then(v=>setMemoryOff(v===true)).catch(()=>{});},[]);
   const [pending, setPending] = useState<string[]>([]);
   const refreshApprovals = () => nubiRpc<PermissionRequest[]>("list_permission_requests")
     .then(items => setPending(items.filter(item => item.status === "pending" && item.scope.startsWith("goal.")).map(item => item.id)));
@@ -95,6 +100,8 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const activeRoom = rooms.find((r) => r.id === activeRoomId) || rooms[0];
   const roomId = activeRoom?.id;
   const roomIdRef = useRef(roomId);
+  const ephemeralId=useRef(0);
+  useEffect(()=>{ephemeralId.current++;setTemporary(false);setEphemeral("");},[roomId]);
   roomIdRef.current = roomId;
 
   const [messages, setMessages] = useState<RoomMessage[]>([]);
@@ -299,6 +306,14 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     if (!text || awaitingEcho) return;
     setInput("");
     onTypingChange(false);
+    if(temporary && roomAgents[0]){
+      const id=++ephemeralId.current;
+      setEphemeral("…");
+      nubiRpc<string>("temporary_message",{agentId:roomAgents[0].id,content:text})
+        .then(reply=>{if(id===ephemeralId.current)setEphemeral(reply)})
+        .catch(e=>{if(id===ephemeralId.current)setEphemeral(String(e))});
+      return;
+    }
     send(text);
   };
 
@@ -616,6 +631,9 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         </div>
 
         <form className="composer-bar" onSubmit={handleSend}>
+          <label className="mention-chip"><input type="checkbox" checked={temporary} onChange={e=>{ephemeralId.current++;setTemporary(e.target.checked);setEphemeral("")}}/>
+            {locale==="pt-BR"?"Temporário · sem ferramentas":"Temporary · no tools"}</label>
+          {temporary && <div role="status" style={{maxHeight:160,overflow:"auto",whiteSpace:"pre-wrap"}}>{ephemeral || (locale==="pt-BR"?"Uma resposta sem histórico local. O provedor recebe a pergunta.":"One response without local history. Your provider receives the question.")}</div>}
           {roomId && <GoalControls key={roomId} room={roomId} pt={locale==="pt-BR"} onError={onNotify}/>}
           <div className="composer-mentions">
             <span className="composer-mentions-label">{tr.chat.mention}</span>
@@ -740,11 +758,14 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             </button>
           </form>
 
+          <label><input type="checkbox" checked={memoryOff} onChange={e=>nubiRpc<boolean>("memory_privacy",{disabled:e.target.checked}).then(setMemoryOff).catch(e=>onNotify(String(e)))}/>
+            {locale==="pt-BR"?"Pausar memória dos agentes":"Pause agent memory"}</label>
           <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
             {memories.slice(0, 12).map((mem) => (
               <div key={mem.id} className="memory-card">
                 <div className="memory-card-head">
                   <span className="badge badge-lavender">{mem.category}</span>
+                  <button type="button" className="btn btn-sm" onClick={()=>setEditing(mem)}>{locale==="pt-BR"?"Editar":"Edit"}</button>
                   <button
                     className="btn btn-sm btn-icon btn-plain"
                     onClick={() => handleDeleteMemory(mem.id)}
@@ -754,7 +775,14 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                     <Trash2 size={12} />
                   </button>
                 </div>
-                <div style={{ color: "var(--text-primary)", lineHeight: 1.45 }}>{mem.content}</div>
+                {editing?.id===mem.id ? <form onSubmit={e=>{
+                  e.preventDefault();
+                  nubiRpc("edit_memory",{id:mem.id,content:editing.content}).then(()=>{setEditing(undefined);loadMemories()}).catch(e=>onNotify(String(e)));
+                }}>
+                  <textarea className="input" aria-label={tr.chat.newMemory} value={editing.content} onChange={e=>setEditing({...editing,content:e.target.value})}/>
+                  <button className="btn btn-sm" type="submit">{tr.actions.save}</button>
+                  <button className="btn btn-sm" type="button" onClick={()=>setEditing(undefined)}>{tr.actions.cancel}</button>
+                </form>: <div style={{ color: "var(--text-primary)", lineHeight: 1.45 }}>{mem.content}</div>}
               </div>
             ))}
           </div>

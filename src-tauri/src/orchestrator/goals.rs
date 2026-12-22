@@ -60,6 +60,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "automation",
         "title, instructions, arguments {interval_seconds: number}",
     ),
+    ("manage_schedule","automation","title (exact name), arguments {op: pause/resume/delete}"),
     ("list_schedules", "automation", ""),
 ];
 
@@ -353,17 +354,31 @@ impl NubiCore {
         let mut last_error = String::from("No verified result");
         // Explicit local command. File contents are data, never parsed as action blocks.
         let note = local_note(goal);
-        if depth == 0 && !team.is_empty() && room.is_some() && note.is_some() {
-            let (path, body) = note.unwrap();
-            let d: Action = serde_json::from_value(
-                json!({"action":"write_file","path":path.trim(),"content":body,"plan":"Save and read back"}),
-            )?;
-            let result = self.step(a, &d, room, team, depth, cancel).await?;
+        let recurring = super::recurrence::parse(goal)?;
+        if depth == 0
+            && !team.is_empty()
+            && room.is_some()
+            && (note.is_some() || recurring.is_some())
+        {
+            let d: Action = if let Some(parsed) = recurring {
+                parsed
+            } else {
+                let (path, body) = note.unwrap();
+                serde_json::from_value(
+                    json!({"action":"write_file","path":path.trim(),"content":body,"plan":"Save and read back"}),
+                )?
+            };
+            c.pending = Some(d.action.clone());
+            c.calls += 1;
+            self.save_run(c)?;
+            let outcome = self.step(a, &d, room, team, depth, cancel).await;
+            c.pending = None;
+            let result = outcome?;
             return Ok(InferenceOutput {
                 content: result,
                 prompt_tokens: 0,
                 completion_tokens: 0,
-                transport_used: "workspace".into(),
+                transport_used: d.action,
                 stopped: false,
                 truncated: false,
                 first_token_ms: 0,
@@ -581,12 +596,20 @@ impl NubiCore {
         } else {
             None
         };
+        if matches!(name, "remember_fact" | "recall")
+            && self.db.get_setting("memory_off")?.as_deref() == Some("true")
+        {
+            return Err(NubiError::PermissionDenied("Memory disabled".into()));
+        }
         let api = crate::actions::OPS.iter().any(|(op, _, _)| *op == name);
         let review = api
             || blueprint.is_some()
             || draft.is_some()
             || crate::connectors::SERVICES.contains(&name)
-            || name == "create_schedule"
+            || matches!(
+                name,
+                "create_schedule" | "manage_schedule" | "remember_fact"
+            )
             || matches!(
                 name,
                 "browser"
@@ -607,7 +630,10 @@ impl NubiCore {
             let target = match name {
                 "create_team" => serde_json::to_string_pretty(&blueprint)?,
                 "draft_workflow" => serde_json::to_string_pretty(&draft)?,
-                "create_schedule" => json!([d.title, d.instructions, d.arguments]).to_string(),
+                "remember_fact" => required(&d.content)?.to_owned(),
+                "manage_schedule" | "create_schedule" => {
+                    json!([d.title, d.instructions, d.arguments]).to_string()
+                }
                 _ if api => serde_json::to_string_pretty(&d.arguments)?,
                 op if crate::connectors::SERVICES.contains(&op) => format!("Read {op}"),
                 "run_command" => required(&d.command)?.to_owned(),
@@ -712,6 +738,7 @@ impl NubiCore {
                     "write_file"
                         | "create_pdf"
                         | "create_team"
+                        | "manage_schedule"
                         | "create_schedule"
                         | "draft_workflow"
                 ) {
@@ -844,6 +871,29 @@ impl NubiCore {
             op if crate::connectors::SERVICES.contains(&op) => {
                 Ok(crate::connectors::read(self, op).await?.to_string())
             }
+            "manage_schedule" => {
+                let title = required(&d.title)?;
+                let jobs: Vec<_> = self
+                    .db
+                    .list_schedules()?
+                    .into_iter()
+                    .filter(|j| j.agent_id == a.id && j.name == title)
+                    .collect();
+                let [job] = jobs.as_slice() else {
+                    return Err(failed());
+                };
+                let op = d
+                    .arguments
+                    .as_ref()
+                    .and_then(|v| v["op"].as_str())
+                    .ok_or_else(failed)?;
+                match op {
+                    "pause" | "resume" => self.db.toggle_schedule(&job.id, op == "resume")?,
+                    "delete" => self.db.delete_schedule(&job.id)?,
+                    _ => return Err(failed()),
+                }
+                Ok(format!("{} · {op} ✓", job.name))
+            }
             "create_schedule" => {
                 let seconds = d
                     .arguments
@@ -851,23 +901,52 @@ impl NubiCore {
                     .and_then(|v| v["interval_seconds"].as_i64())
                     .filter(|s| *s >= 60 && *s <= 31536000)
                     .ok_or_else(failed)?;
+                let title = required(&d.title)?;
+                if self
+                    .db
+                    .list_schedules()?
+                    .iter()
+                    .any(|j| j.agent_id == a.id && j.name == title.trim())
+                {
+                    return Err(NubiError::Validation("Schedule already exists".into()));
+                }
+                let clock = d
+                    .arguments
+                    .as_ref()
+                    .and_then(|v| v["local_time"].as_str())
+                    .map(|t| {
+                        chrono::NaiveTime::parse_from_str(t, "%H:%M")
+                            .map(|v| format!("daily@{}", v.format("%H:%M")))
+                            .map_err(|_| failed())
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
                 let job = self.db.create_schedule(
-                    required(&d.title)?,
-                    "",
+                    title,
+                    &clock,
                     seconds,
                     &a.id,
                     room,
                     required(&d.instructions)?,
                     true,
                 )?;
-                Ok(job.id)
+                Ok(format!(
+                    "{} · {} · {}",
+                    job.id,
+                    job.name,
+                    if clock.is_empty() {
+                        format!("{seconds}s")
+                    } else {
+                        clock
+                    }
+                ))
             }
             "list_schedules" => Ok(json!(self
                 .db
                 .list_schedules()?
                 .into_iter()
                 .filter(|j| j.agent_id == a.id)
-                .map(|j| (j.name, j.interval_seconds, j.enabled))
+                .map(|j| (j.name, j.interval_seconds, j.cron_expr, j.enabled))
                 .collect::<Vec<_>>())
             .to_string()),
             "delegate_task" if depth < 2 => {
@@ -918,6 +997,47 @@ impl NubiCore {
 mod tests {
     use super::*;
     use axum::{routing::post, Json, Router};
+
+    #[tokio::test]
+    async fn approved_commands_interpret_real_exit_status() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let mut a = core.db.test_agent(&core.workspaces);
+        a.allowed_tools.push("terminal_exec".into());
+        let a = core
+            .db
+            .update_agent(&a.id, serde_json::from_value(json!(a)).unwrap())
+            .unwrap();
+        for (cmd, ok) in [("echo NUBI_COMMAND_RECEIPT", true), ("exit 7", false)] {
+            let d: Action =
+                serde_json::from_value(json!({"action":"run_command","command":cmd})).unwrap();
+            let cancel = CancelToken::default();
+            let call = core.step(&a, &d, None, &[], 0, &cancel);
+            let approval = async {
+                for _ in 0..100 {
+                    if let Some(p) = core
+                        .db
+                        .list_permission_requests()
+                        .unwrap()
+                        .into_iter()
+                        .find(|p| p.target == cmd && p.status == "pending")
+                    {
+                        core.db.resolve_permission(&p.id, true).unwrap();
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                panic!("Missing approval")
+            };
+            let (r, _) = tokio::join!(call, approval);
+            if ok {
+                assert!(r.unwrap().contains("NUBI_COMMAND_RECEIPT"))
+            } else {
+                assert!(r.unwrap_err().to_string().contains("Exit 7"))
+            }
+        }
+    }
 
     #[tokio::test]
     async fn eight_verified_actions_then_finish() {

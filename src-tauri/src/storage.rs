@@ -905,6 +905,7 @@ impl Database {
 
     pub fn delete_room(&self, room_id: &str) -> NubiResult<()> {
         let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM goal_runs WHERE room=?1",params![room_id])?;
         conn.execute("DELETE FROM rooms WHERE id=?1", params![room_id])?;
         Ok(())
     }
@@ -1095,6 +1096,16 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    pub fn edit_memory(&self,id:&str,content:&str)->NubiResult<()> {
+        reject_secret(content)?;
+        if content.trim().is_empty(){return Err(NubiError::Validation("Empty memory".into()))}
+        let mut conn=self.conn.lock().unwrap();
+        let tx=conn.transaction()?;
+        if tx.execute("UPDATE memories SET content=?2 WHERE id=?1",params![id,content])?!=1{return Err(NubiError::NotFound("Memory".into()))}
+        tx.execute("UPDATE memories_fts SET content=?2 WHERE memory_id=?1",params![id,content])?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn delete_memory(&self, id: &str) -> NubiResult<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM memories WHERE id=?1", params![id])?;

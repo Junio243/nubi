@@ -130,6 +130,23 @@ mod desktop_shell {
                     }
                 });
 
+                // Explicit hide keeps the scheduler alive. Native close still exits.
+                use tauri::menu::{Menu,MenuItem};
+                let show=MenuItem::with_id(app,"show","Abrir / Open",true,None::<&str>)?;
+                let hide=MenuItem::with_id(app,"hide","Ocultar / Hide",true,None::<&str>)?;
+                let exit=MenuItem::with_id(app,"quit","Sair / Quit",true,None::<&str>)?;
+                let menu=Menu::with_items(app,&[&show,&hide,&exit])?;
+                if let Some(icon)=app.default_window_icon(){
+                    let result=tauri::tray::TrayIconBuilder::new().icon(icon.clone()).tooltip("Nubi").menu(&menu)
+                        .on_menu_event(|app,event|{
+                            if event.id.as_ref()=="quit"{app.exit(0);return}
+                            if let Some(w)=app.get_webview_window("main"){
+                                if event.id.as_ref()=="hide"{let _=w.hide();}
+                                if event.id.as_ref()=="show"{let _=w.show();let _=w.unminimize();let _=w.set_focus();}
+                            }
+                        }).build(app);
+                    if let Ok(tray)=result{app.manage(tray);}
+                }
                 app.manage(core);
                 Ok(())
             })
