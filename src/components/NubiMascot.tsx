@@ -429,8 +429,8 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
       case "working":
         return (
           <>
-            <path d="M39 50L44 53L39 56" stroke={EYE_LEFT} strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-            <path d="M61 50L56 53L61 56" stroke={EYE_RIGHT} strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+            {openEye(41, 53, 3.5, EYE_LEFT, [0.6, 1.4])}
+            {openEye(59, 53, 3.5, EYE_RIGHT, [-0.6, 1.4])}
             <path d="M37 47L44.4 48.2" stroke={EYE_LEFT} strokeWidth="1.6" strokeLinecap="round" />
             <path d="M63 47L55.6 48.2" stroke={EYE_RIGHT} strokeWidth="1.6" strokeLinecap="round" />
           </>

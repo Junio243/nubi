@@ -188,6 +188,6 @@
 }
 
 @media (max-width: 1150px) {
-  .nav-btn-text { white-space: normal; text-align: left; }
+  .sidebar .nav-btn-text { white-space: normal; text-align: left; }
   .nav-btn-left > svg { flex: none; }
 }

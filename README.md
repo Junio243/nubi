@@ -18,9 +18,15 @@
 
 ---
 
-## Beta 1 preview
+## Living Companions
 
-![Launcher connected to a fresh Rust daemon](docs/screens/home.png)
+![Companion room connected to the Rust daemon](docs/screens/room.png)
+
+Select a companion to chat or customize its appearance. Drag it to another seat, use the move buttons or press Alt + Left or Right while focused. The order is saved on this device for the current gateway. The editor offers ten species and independent choices of eyes, expression, color and accessory. Activity briefly changes the pose. Two agents working in the same room share a collaboration reaction.
+
+[Dark theme](docs/screens/night.png) · [Beta 1 launcher](docs/screens/home.png)
+
+## Beta 1 preview
 
 Try “Prepare a weekly report for my online store”. Review the suggested agents, model, tools and interval. Scheduling is opt-in. With no AI connected, Nubi uses a local template for the proposal. A provider is needed for live model replies.
 
