@@ -58,7 +58,7 @@ describe("NubiMascot", () => {
   });
 
   it("draws every species, accessory and eye style, and each species has its own shape", () => {
-    expect(SPECIES_OPTIONS.length).toBeGreaterThanOrEqual(6);
+    expect(SPECIES_OPTIONS.length).toBeGreaterThanOrEqual(10);
     const shapes = new Set<string>();
     for (const species of SPECIES_OPTIONS) {
       const { container, unmount } = render(
@@ -83,6 +83,16 @@ describe("NubiMascot", () => {
       expect(svgMarkup(container)).not.toBe("");
       unmount();
     }
+  });
+
+  it("supports birth and collaborating activities", () => {
+    const { container, rerender } = render(<NubiMascot size={48} activity="birth" animated label="Born" />);
+    expect(container.querySelector("svg")).toHaveAttribute("data-activity", "birth");
+    expect(container.querySelectorAll(".nubi-birth, .nubi-birth-ring").length).toBeGreaterThan(0);
+
+    rerender(<NubiMascot size={48} activity="collaborating" animated label="Collaborating" />);
+    expect(container.querySelector("svg")).toHaveAttribute("data-activity", "collaborating");
+    expect(container.querySelectorAll(".nubi-collab, .nubi-collab-link").length).toBeGreaterThan(0);
   });
 
   it("changes with the activity the agent is doing", () => {
