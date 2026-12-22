@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.1.x   | Yes       |
+| 0.1.0-beta.x | Yes (experimental beta) |
 
 ## Security Architecture
 
@@ -65,6 +65,16 @@ These are known and not yet fixed. Reports about them are welcome, and they are 
 - Trusted Types are not enabled in the CSP yet (the markdown renderer is already injection-safe).
 - On Windows use a dedicated standard account or a disposable VM for untrusted commands.
 
+- **GitHub repository & advisories:** https://github.com/Junio243/nubi/security/advisories/new
+- **Organization:** Alxia — https://alxia.me
+
+## Unsigned Installers & Checksum Verification
+
+Desktop installers produced during the `0.1.0-beta.x` experimental beta are **not yet digitally signed** (Windows SmartScreen and macOS Gatekeeper may display warnings, and macOS builds are not notarized). Before installing, download `SHA256SUMS.txt` from the GitHub release page and verify the installer hash:
+
+- **Windows (PowerShell):** `Get-FileHash -Algorithm SHA256 .\Nubi_*.msi`
+- **macOS / Linux:** `shasum -a 256 -c SHA256SUMS.txt` (or `sha256sum -c SHA256SUMS.txt`)
+
 ## Reporting a Vulnerability
 
-Please **do not** open a public issue for a security problem. Use GitHub's private vulnerability reporting instead: open the repository, go to **Security → Report a vulnerability**, and include the steps to reproduce and the impact. Reports reach the maintainers directly and are not visible to anyone else. We aim to acknowledge reports within 48 hours.
+Please **do not** open a public issue for a security problem. Use GitHub's private vulnerability reporting instead: open the repository, go to **Security → Report a vulnerability** (or https://github.com/Junio243/nubi/security/advisories/new), and include steps to reproduce and impact. As a secondary private channel, you can email **[contato@alxia.me](mailto:contato@alxia.me)**. Reports reach the maintainers directly and are not visible to anyone else. We aim to acknowledge reports within 48 hours.

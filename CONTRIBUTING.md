@@ -7,7 +7,8 @@ Thank you for your interest in contributing to **Nubi — Your little team of AI
 1. **Real engineering only:** no simulated placeholders disguised as features, and no decorative buttons. If a CLI or a key is missing, say so with a clear diagnostic.
 2. **Lightweight by design:** keep Nubi fast and light on RAM/CPU, with no dedicated GPU requirement and no heavy runtime dependencies.
 3. **Security and isolation first:** never store secrets in plaintext SQLite or `localStorage`. Credentials go through `CredentialVault` (`security.rs`), and agent file operations go through `WorkspaceManager::resolve_confined_path`.
-4. **Apache 2.0 licensing:** all original contributions are licensed under the [Apache License 2.0](LICENSE).
+4. **Apache 2.0 licensing:** all original contributions are licensed under the [Apache License 2.0](LICENSE). By submitting a pull request, you certify that you have the right to contribute your changes under the Apache License 2.0 (Developer Certificate of Origin).
+5. **Community standards:** please read and follow our [Code of Conduct](CODE_OF_CONDUCT.md) and [Security Policy](SECURITY.md).
 
 ## Local Development Setup
 
@@ -23,14 +24,15 @@ Thank you for your interest in contributing to **Nubi — Your little team of AI
 ### Commands
 
 ```bash
-npm install                 # frontend packages
+npm ci                      # frontend packages (reproducible install)
 npm run tauri dev           # the full desktop app, with hot reload
 
 npm run lint                # TypeScript check
 npm test                    # Vitest unit tests
 npm run build               # production bundle
 
-cd src-tauri && cargo test  # Rust unit and integration tests
+# Rust unit and integration tests (use NUBI_DISABLE_OS_KEYCHAIN=1 in headless CI)
+cd src-tauri && NUBI_DISABLE_OS_KEYCHAIN=1 cargo test --locked --all-targets
 ```
 
 ### End-to-end test

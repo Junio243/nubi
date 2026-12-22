@@ -1,0 +1,185 @@
+<p align="center">
+  <a href="README.md">English</a> | Português (Brasil)
+</p>
+
+<p align="center">
+  <img src="public/nubi-icon.svg" width="112" height="112" alt="Mascote nuvem robótica Nubi" />
+</p>
+
+<h1 align="center">Nubi</h1>
+<p align="center"><strong>Your little team of AI agents.</strong><br/><em>Seu pequeno time de agentes de IA.</em></p>
+
+<p align="center">
+  Espaço de trabalho desktop open-source, leve e multiplataforma da <a href="https://alxia.me"><strong>Alxia</strong></a> para conversar, delegar tarefas e automatizar rotinas ao lado de um pequeno time de agentes de IA — construído com <strong>Tauri 2</strong>, <strong>Rust</strong>, <strong>React + TypeScript</strong> e <strong>SQLite</strong>.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-8B76F6.svg" alt="Licença: Apache 2.0" /></a>
+  <img src="https://img.shields.io/badge/Status-Beta_Experimental_(v0.1.0--beta.3)-F59E0B.svg" alt="Status: Beta Experimental" />
+  <img src="https://img.shields.io/badge/Tauri-2.x-66B2FF.svg" alt="Tauri 2" />
+  <img src="https://img.shields.io/badge/Rust-Stable-4BC29F.svg" alt="Rust" />
+  <img src="https://img.shields.io/badge/Plataforma-Windows%20%7C%20macOS%20%7C%20Linux-EDE8FF.svg" alt="Plataformas" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/Junio243/nubi/releases">Baixar instaladores</a> ·
+  <a href="https://alxia.me">alxia.me</a> ·
+  <a href="mailto:contato@alxia.me">contato@alxia.me</a> ·
+  <a href="SECURITY.md">Segurança</a> ·
+  <a href="CONTRIBUTING.md">Contribuir</a>
+</p>
+
+> **Aviso de beta experimental:** O Nubi está atualmente na versão `v0.1.0-beta.3` (pré-lançamento experimental). **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
+
+---
+
+## Mascotes e Agentes 3D Vivos
+
+O WebGL 2 renderiza dez personagens articulados e configuráveis com iluminação e materiais dentro de um cenário ilustrado. Computadores sem suporte a WebGL mantêm automaticamente os retratos vetoriais. O renderizador compartilhado pausa animações ocultas e respeita `prefers-reduced-motion`. Passe o ponteiro sobre um personagem para vê-lo se virar.
+
+![Sala dos companheiros conectada ao daemon Rust](docs/screens/room.png)
+
+Selecione um companheiro para conversar ou personalizar sua aparência. Arraste-o para outro assento, use os botões de movimento ou pressione Alt + Esquerda ou Direita com foco no item. A ordem é salva localmente neste dispositivo para o gateway atual. O editor oferece dez espécies e escolhas independentes de olhos, expressão, cor e acessório. A atividade muda a pose brevemente, e dois agentes trabalhando na mesma sala compartilham uma reação de colaboração.
+
+[Tema escuro](docs/screens/night.png) · [Tela inicial](docs/screens/home.png) · [Pacote privado de instaladores](https://github.com/Junio243/nubi/pkgs/container/nubi-desktop-installers)
+
+---
+
+## Criação de Equipes por Linguagem Natural
+
+Descreva um objetivo em português ou inglês — por exemplo, *"Prepare a weekly report for my online store"*. O Nubi propõe um esboço de equipe para revisão com agentes sugeridos, modelo, ferramentas e intervalo opcional. O agendamento é sempre opcional (opt-in). Sem provedor de IA conectado, o Nubi usa o modelo local `smart_template` para gerar a proposta; um provedor conectado é necessário para respostas reais de modelos.
+
+![Revisão de equipe criada por linguagem natural](docs/screens/team.png)
+
+[Abrir a sala da equipe](docs/screens/chat.png) · [Notas de verificação e limitações](docs/BETA.md)
+
+---
+
+## Automações e Workflows No-Code
+
+Construa automações de múltiplas etapas visualmente, com gatilhos manuais, agendados ou por evento, ramificação condicional, retentativas, agente reserva em caso de falha, aprovação de permissões, notificações proativas, histórico de execuções e templates reutilizáveis — ou gere um rascunho de workflow por linguagem natural.
+
+![Construtor visual de automações no-code](docs/screens/workflow.png)
+
+---
+
+## Por que o Nubi?
+
+- **Acolhedor e expressivo:** mascote nuvem robótica animado que reage ao trabalho da equipe e avatares 3D/vetoriais personalizáveis em paleta pastel suave, com temas **Claro** e **Escuro**. Interface bilíngue em `pt-BR` e `en`.
+- **Desempenho nativo e leve:** construído em **Tauri 2 + Rust + SQLite (WAL + FTS5)** em vez de Electron. Baixo consumo em repouso e **sem exigir GPU dedicada**.
+- **Traga suas próprias contas, assinaturas e modelos locais:** conecta-se via CLIs oficiais, **ACP (Agent Client Protocol)** e APIs REST oficiais — sem assinaturas intermediárias.
+- **Segurança e isolamento:** credenciais usam o chaveiro do sistema operacional com fallback criptografado AES-256-GCM (PBKDF2-HMAC-SHA256 com 600.000 iterações em release). Cada agente tem seu workspace confinado. A proteção do terminal varia por plataforma: Landlock no Linux (kernel 5.13+, TCP bloqueado no 6.7+), Seatbelt no macOS e Job Object no Windows (limite de 32 processos / 1 GiB, mantendo as permissões de arquivos e rede da conta Windows). Leia [SECURITY.md](SECURITY.md) antes de conceder ferramentas.
+
+---
+
+## Integrações de IA Suportadas (12 Adaptadores Oficiais)
+
+| Provedor | Interface oficial | Autenticação suportada |
+| :--- | :--- | :--- |
+| **OpenAI Codex** | CLI `@openai/codex` (`codex exec`) e OpenAI API | Assinatura ChatGPT (CLI) ou `OPENAI_API_KEY` |
+| **Claude Code** | CLI `claude` (`claude -p`) e Anthropic Messages API | Assinatura Claude (CLI) ou `ANTHROPIC_API_KEY` |
+| **Google Gemini** | CLI `@google/gemini-cli` (`gemini -p`) e Gemini REST v1beta | Conta Google (CLI) ou `GEMINI_API_KEY` |
+| **xAI Grok** | xAI REST API (`https://api.x.ai/v1`) | `XAI_API_KEY` |
+| **Hermes Agent** | CLI Nous Research `hermes` e gateway compatível com OpenAI | Perfil Hermes local ou chave de API |
+| **OpenCode** | CLI `opencode` (`opencode run`) e daemon HTTP OpenCode | Conta OpenCode CLI ou chave de API |
+| **ZCode** | CLI Z.ai `zcode` e GLM REST API | Login ZCode CLI ou chave de API Z.ai |
+| **GitHub Copilot** | `gh copilot` / `github-copilot-cli` e GitHub Models API | Conta GitHub (`gh auth`) ou token GitHub |
+| **Cursor** | Cursor Agent CLI (`cursor-agent`) | Conta Cursor ou `CURSOR_API_KEY` |
+| **Ollama** | API HTTP local do Ollama (`http://127.0.0.1:11434/api/chat`) | Nenhuma |
+| **LM Studio** | Servidor local do LM Studio (`http://127.0.0.1:1234/v1`) | Nenhuma |
+| **OpenAI-Compatible** | `/v1/chat/completions` padrão (NVIDIA NIM, OpenRouter, DeepSeek, Groq, vLLM, …) | URL base e chave de API customizadas |
+
+---
+
+## Principais Recursos
+
+- **Time de agentes personalizado:** nome, função, personalidade, avatar, provedor, modelo, nível de autonomia e ferramentas permitidas por agente.
+- **Conversas ao vivo (1:1 e em equipe):** respostas em streaming; `@NomeDoAgente` direciona a um agente, `@team` chama todos na sala, e qualquer resposta pode ser interrompida preservando o texto já escrito.
+- **Tarefas em paralelo:** distribua subtarefas independentes para vários agentes e acompanhe ao vivo.
+- **Criador de equipes em linguagem natural e automações no-code:** propostas revisáveis, agendamentos opt-in, etapas condicionais, retentativas e fallback.
+- **"Testar conversa":** verificação real de uma linha na tela **Provedores de IA**.
+- **Memória contextual persistente (SQLite FTS5):** busca textual completa de fatos, preferências e decisões.
+- **Protocolos ACP, MCP e WebSocket:** conecte servidores **MCP** (`stdio` ou `http`), agentes via **ACP** e acesse o Nubi remotamente pelo gateway autenticado.
+- **Ferramentas integradas:** gerenciador de arquivos isolado por workspace, terminal com sandbox do SO, navegador integrado (restrito a `http`/`https`), controle autorizado do computador (desativável), integração com GitHub (issues e PRs), catálogo de skills, hooks de plugins, diagnóstico inteligente, uso de tokens, fila de permissões e log de auditoria append-only.
+
+---
+
+## Início Rápido
+
+### 1. Pré-requisitos
+
+- **Rust** (stable, via [rustup.rs](https://rustup.rs))
+- **Node.js** 20+ e `npm`
+- Dependências de SO do Tauri 2 ([pré-requisitos do Tauri](https://v2.tauri.app/start/prerequisites/))
+
+### 2. Executar em modo de desenvolvimento
+
+```bash
+npm install
+npm run tauri dev
+```
+
+### 3. Conectar um provedor de IA
+
+Abra **Provedores de IA**, escolha um adaptador, selecione **Configurar Conta / Chave** e salve uma chave (ou mantenha um runtime local como o Ollama em execução). Depois use **Verificar Conexão** e **Testar conversa**.
+
+### 4. Gerar instaladores de produção
+
+```bash
+npm run tauri build
+```
+
+Gera instaladores nativos em `src-tauri/target/release/bundle/` (`.msi` / `.exe` no Windows, `.dmg` / `.app` no macOS, `.deb` / `.rpm` / `.AppImage` no Linux).
+
+### 5. Modo daemon headless / acesso remoto
+
+```bash
+cargo run --manifest-path src-tauri/Cargo.toml --bin nubi-daemon
+```
+
+Para acesso pelo navegador, defina um token aleatório em `NUBI_REMOTE_TOKEN` e a origem exata da UI em `NUBI_ALLOWED_ORIGINS` (ex.: `http://127.0.0.1:1420`). Use HTTPS fora de `127.0.0.1`. Consulte [SECURITY.md](SECURITY.md) antes de expor o gateway remotamente.
+
+---
+
+## Verificação e Testes
+
+```bash
+# TypeScript, testes unitários Vitest e bundle de produção
+npm run lint
+npm test
+npm run build
+
+# Testes unitários e de integração Rust (use NUBI_DISABLE_OS_KEYCHAIN=1 em CI headless)
+cd src-tauri && cargo test --locked --all-targets
+
+# Testes E2E Playwright contra o daemon real (veja CONTRIBUTING.md)
+npm run test:e2e
+```
+
+---
+
+## Documentação
+
+- [Arquitetura e Decisões Técnicas](docs/ARCHITECTURE.md)
+- [Notas de Verificação da Beta](docs/BETA.md)
+- [Guia de Contribuição](CONTRIBUTING.md)
+- [Código de Conduta](CODE_OF_CONDUCT.md)
+- [Política de Segurança](SECURITY.md)
+- [Changelog](CHANGELOG.md)
+- [Roadmap do Produto](ROADMAP.md)
+
+---
+
+## Sobre a Alxia e Contato
+
+O Nubi é criado e mantido pela **Alxia**.
+
+- **Site oficial:** [https://alxia.me](https://alxia.me)
+- **Contato e segurança:** [contato@alxia.me](mailto:contato@alxia.me)
+- **Repositório:** [https://github.com/Junio243/nubi](https://github.com/Junio243/nubi)
+
+---
+
+## Licença
+
+O código-fonte e os recursos visuais originais do **Nubi** são licenciados sob a [Licença Apache, Versão 2.0](LICENSE).

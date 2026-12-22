@@ -55,6 +55,7 @@
 - [x] **Nubi Automations (No-Code):** visual step builder with natural-language synthesis, triggers (manual/schedule/event), conditional branching, retries, fallback-agent recovery, permission gating, proactive notifications, execution history, and reusable templates.
 - [x] **Smart Setup & Diagnostics:** automatic CLI/runtime detection, 4-purpose model recommendations, 1-click MCP/Skill discovery, confirmation-gated allowlisted CLI installer, and in-app error diagnostics with 1-click fixes.
 - [ ] **Security hardening:** enable Trusted Types in the CSP.
+- [ ] **Code signing & notarization:** sign Windows installers and sign/notarize macOS builds once release certificates are provisioned.
 - [ ] **ACP permission requests in chat:** show `session/request_permission` from agents as approval cards, together with streamed diffs.
 - [ ] **Containerized OS sandboxes:** optional rootless Docker / Podman / WSL2 / Apple Virtualization isolation per agent workspace, in addition to the Landlock/Seatbelt/Job-Object sandbox.
 - [ ] **Full interactive terminal:** persistent terminal tabs (for example `xterm.js` with a PTY) alongside single workspace commands.
