@@ -1515,13 +1515,17 @@ impl Database {
         })
     }
 
+    pub fn approval_state(&self, id: &str) -> NubiResult<String> {
+        Ok(self.conn.lock().unwrap().query_row("SELECT status FROM permission_requests WHERE id=?1", [id], |r| r.get(0))?)
+    }
+
     pub fn resolve_permission(&self, id: &str, approved: bool) -> NubiResult<PermissionRequest> {
         let status = if approved { "approved" } else { "denied" };
         let now = Utc::now().to_rfc3339();
         {
             let conn = self.conn.lock().unwrap();
             conn.execute(
-                "UPDATE permission_requests SET status=?2, resolved_at=?3 WHERE id=?1",
+                "UPDATE permission_requests SET status=?2, resolved_at=?3 WHERE id=?1 AND status='pending'",
                 params![id, status, now],
             )?;
         }

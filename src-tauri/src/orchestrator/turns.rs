@@ -6,11 +6,9 @@
 
 use super::{AgentActionDirective, NubiCore};
 use crate::models::*;
-use crate::providers::{execute_provider_turn, CancelToken, ChatTurn};
-use crate::system_tools::run_workspace_terminal;
-use serde_json::{json, Value};
+use crate::providers::{ CancelToken, ChatTurn};
+use serde_json::json;
 use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -113,7 +111,7 @@ impl NubiCore {
 
     /// One turn at a time per agent per scope: a queued turn re-reads the history and answers
     /// everything that arrived meanwhile, instead of racing the turn before it.
-    async fn turn_gate(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(super) async fn turn_gate(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let gate = self
             .turn_gates
             .lock()
@@ -180,43 +178,23 @@ impl NubiCore {
             let key = format!("{room_id}:{}", agent.id);
             let turn = self.register_turn(&key);
 
-            // The gate only covers "read history → answer → save": delegations spawned by the
-            // answer run outside it, so teammates may delegate back without deadlocking.
-            let answered = {
-                let _gate = self.turn_gate(&key).await;
-                self.answer_in_room(room_id, agent, teammates, trigger_query, &turn)
-                    .await
+            // A delegated turn must never wait on a sibling that might be waiting for us.
+            let gate = if delegation_depth == 0 {
+                Some(self.turn_gate(&key).await)
+            } else {
+                self.turn_gates.lock().unwrap().entry(key.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone().try_lock_owned().ok()
             };
-
-            let (mut emitted, directives) = match answered {
-                Ok(answered) => answered,
-                Err(err) => {
-                    self.set_phase(agent, Some(room_id), "idle", "alert");
-                    self.emit_event(
-                        "agent.turn",
-                        json!({ "roomId": room_id, "agentId": agent.id, "phase": "failed" }),
-                    );
-                    self.release_turn(&key, &turn.cancel);
-                    return Err(err);
-                }
+            let result = if let Some(_guard) = gate {
+                self.answer_in_room(room_id, agent, teammates, trigger_query, &turn, delegation_depth).await
+            } else {
+                Err(NubiError::Validation("Teammate is busy".into()))
             };
-
-            if let Some(directives) = directives {
-                if delegation_depth < 2 {
-                    let followups = self
-                        .run_directives(room_id, agent, teammates, directives, delegation_depth)
-                        .await;
-                    emitted.extend(followups);
-                }
-            }
-
             self.release_turn(&key, &turn.cancel);
-            Ok(emitted)
+            result
         })
     }
 
-    /// Asks the provider for one answer and stores it. Returns the messages it produced plus the
-    /// autonomous directives the answer contained (`None` when there is nothing left to run).
     #[allow(clippy::too_many_arguments)]
     async fn answer_in_room(
         &self,
@@ -225,7 +203,8 @@ impl NubiCore {
         teammates: &[AgentProfile],
         trigger_query: &str,
         turn: &ActiveTurn,
-    ) -> NubiResult<(Vec<RoomMessage>, Option<Vec<AgentActionDirective>>)> {
+        depth: u8,
+    ) -> NubiResult<Vec<RoomMessage>> {
         self.set_phase(agent, Some(room_id), "thinking", "thinking");
         self.emit_event(
             "agent.turn",
@@ -242,6 +221,7 @@ impl NubiCore {
         // The most recent 14 room messages give every agent the same shared context.
         let start = history.len().saturating_sub(14);
         for message in &history[start..] {
+            if message.sender_kind == "tool" { continue; }
             let own = message.sender_kind == "agent"
                 && message.sender_id.as_deref() == Some(agent.id.as_str());
             let prefix = if message.sender_kind == "user" {
@@ -258,7 +238,9 @@ impl NubiCore {
         let provider = self
             .db
             .get_provider(&agent.provider_id, |key| self.vault.has_secret(key))?;
-        let workspace = PathBuf::from(&agent.workspace_path);
+        if depth > 0 {
+            turns.push(ChatTurn {role:"user".into(),content:trigger_query.into()});
+        }
         let elapsed_ms = || turn.started.elapsed().as_millis() as u64;
 
         // Forward the streamed answer to the room as throttled `agent.delta` events.
@@ -283,35 +265,10 @@ impl NubiCore {
             }
         };
 
-        let outcome = execute_provider_turn(
-            &provider,
-            &agent.model,
-            &turns,
-            &workspace,
-            &self.vault,
-            &turn.cancel,
-            &on_delta,
-        )
-        .await;
-
+        let outcome = self.execute_goal(agent, &provider, turns, trigger_query, Some(room_id), teammates, depth, &turn.cancel, &on_delta).await;
         match outcome {
             Ok(out) => {
-                let _ = self.db.record_token_usage(
-                    &provider.id,
-                    &agent.model,
-                    &agent.id,
-                    &agent.name,
-                    Some(room_id),
-                    out.prompt_tokens,
-                    out.completion_tokens,
-                );
-                let (visible, directives, unparsed) = split_action_blocks(&out.content);
-                let actions: Vec<Value> = directives.iter().map(describe_directive).collect();
-                let mut content = if visible.is_empty() {
-                    "_(The agent only performed actions, without a message.)_".to_string()
-                } else {
-                    visible
-                };
+                let mut content = out.content;
                 if out.stopped {
                     content = format!(
                         "{}…\n\n_Stopped before the answer was complete._",
@@ -330,8 +287,7 @@ impl NubiCore {
                     "firstTokenMs": out.first_token_ms,
                     "truncated": out.truncated,
                     "stopped": out.stopped,
-                    "actions": actions,
-                    "unparsedActions": unparsed
+                    "actions": []
                 });
                 let message = self.db.append_message(
                     room_id,
@@ -351,19 +307,18 @@ impl NubiCore {
                     json!({
                         "roomId": room_id,
                         "agentId": agent.id,
-                        "phase": if out.stopped { "stopped" } else { "completed" }
+                        "phase": if out.stopped { "stopped" } else if out.truncated { "failed" } else { "completed" }
                     }),
                 );
-                let directives = if out.stopped { None } else { Some(directives) };
-                Ok((vec![message], directives))
+                Ok(vec![message])
             }
             Err(err) => {
                 // A real diagnostic, never a made-up answer: say exactly why the provider failed.
                 let reason = err.to_string();
-                let diagnostic = format!(
+                let diagnostic = if matches!(err, NubiError::Provider(_)) {format!(
                     "**{}** could not answer just now.\n\n{reason}\n\nOpen **AI Providers** to check **{}** (`{}`), then use **Test Conversation**.",
                     agent.name, provider.display_name, agent.model
-                );
+                )}else{reason.clone()};
                 let meta = json!({
                     "error": true,
                     "providerId": provider.id,
@@ -387,186 +342,9 @@ impl NubiCore {
                     "agent.turn",
                     json!({ "roomId": room_id, "agentId": agent.id, "phase": "failed" }),
                 );
-                Ok((vec![message], None))
+                Ok(vec![message])
             }
         }
-    }
-
-    /// Runs the autonomous blocks an agent embedded in its answer: memory, workspace files,
-    /// workspace commands and delegations to teammates (which run concurrently).
-    async fn run_directives(
-        &self,
-        room_id: &str,
-        agent: &AgentProfile,
-        teammates: &[AgentProfile],
-        directives: Vec<AgentActionDirective>,
-        depth: u8,
-    ) -> Vec<RoomMessage> {
-        let mut results = Vec::new();
-        let mut delegated_tasks = Vec::new();
-        let workspace = Path::new(&agent.workspace_path);
-
-        for directive in directives {
-            let required = match directive.action.as_str() {
-                "run_command" => "terminal_exec",
-                action => action,
-            };
-            if !agent.allowed_tools.iter().any(|tool| tool == required) {
-                let _ = self.db.record_audit(
-                    &agent.name, "agent.tool_denied", "allowlist",
-                    "Action outside agent permissions", "warning",
-                );
-                continue;
-            }
-            match directive.action.as_str() {
-                "remember_fact" => {
-                    if let Some(content) = directive.content {
-                        let category = directive.category.unwrap_or_else(|| "fact".into());
-                        let _ = self
-                            .db
-                            .store_memory(Some(&agent.id), &category, &content, vec!["auto-memory".into()], 4);
-                        let _ = self.db.record_audit(
-                            &agent.name,
-                            "memory.store",
-                            &category,
-                            "Saved agent memory",
-                            "info",
-                        );
-                    }
-                }
-                "write_file" => {
-                    if let (Some(rel_path), Some(file_content)) = (directive.path, directive.content) {
-                        if agent.autonomy_level == "supervised"
-                            && !self
-                                .db
-                                .is_scope_approved_for_agent(&agent.id, "filesystem_write", &rel_path)
-                        {
-                            let _ = self.db.create_permission_request(
-                                &agent.id,
-                                &agent.name,
-                                "filesystem_write",
-                                &rel_path,
-                                "Agent requested writing a file in supervised mode",
-                            );
-                        } else if let Ok(written) =
-                            self.workspaces.write_text_file(workspace, &rel_path, &file_content)
-                        {
-                            let _ = self.db.record_audit(
-                                &agent.name,
-                                "workspace.write_file",
-                                &rel_path,
-                                &written,
-                                "info",
-                            );
-                        }
-                    }
-                }
-                "run_command" => {
-                    if let Some(command) = directive.command {
-                        if !self.db.is_scope_approved_for_agent(&agent.id, "terminal_exec", &command)
-                        {
-                            let _ = self.db.create_permission_request(
-                                &agent.id,
-                                &agent.name,
-                                "terminal_exec",
-                                &command,
-                                "Agent requested a shell command",
-                            );
-                        } else if let Ok(exec) =
-                            run_workspace_terminal(workspace, &command).await
-                        {
-                            let _ = self.db.record_audit(
-                                &agent.name,
-                                "terminal.exec",
-                                &command,
-                                &format!("Exit {}", exec.exit_code),
-                                "info",
-                            );
-                        }
-                    }
-                }
-                "delegate_task" => {
-                    if let (Some(target_name), Some(instructions)) =
-                        (directive.target_agent, directive.instructions)
-                    {
-                        if let Some(target) = teammates
-                            .iter()
-                            .find(|teammate| teammate.name.eq_ignore_ascii_case(target_name.trim()))
-                        {
-                            let title = directive
-                                .title
-                                .unwrap_or_else(|| format!("Delegated from {}", agent.name));
-                            delegated_tasks.push((target.clone(), title, instructions));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        // Run all delegated subtasks concurrently.
-        if !delegated_tasks.is_empty() {
-            let group_id = format!("pg-{}", &Uuid::new_v4().to_string()[..6]);
-            let room = room_id.to_string();
-            let mut join_set = JoinSet::new();
-            for (target_agent, title, instructions) in delegated_tasks {
-                let task = self.db.create_task(
-                    None,
-                    Some(room_id),
-                    &target_agent.id,
-                    &target_agent.name,
-                    &title,
-                    &instructions,
-                    Some(&group_id),
-                );
-                let core = self.clone();
-                let room = room.clone();
-                let team = teammates.to_vec();
-                let from_name = agent.name.clone();
-                join_set.spawn(async move {
-                    let task_id = task.ok().map(|task| task.id);
-                    if let Some(id) = task_id.as_deref() {
-                        let _ = core.db.update_task_state(id, "running", None);
-                    }
-                    let delegation_prompt = format!(
-                        "Teammate {from_name} delegated the task '{title}' to you:\n{instructions}"
-                    );
-                    let result = core
-                        .run_single_agent_in_room(
-                            &room,
-                            &target_agent,
-                            &team,
-                            &delegation_prompt,
-                            depth + 1,
-                        )
-                        .await;
-                    if let Some(id) = task_id.as_deref() {
-                        match &result {
-                            Ok(messages) => {
-                                let combined = messages
-                                    .iter()
-                                    .map(|message| message.content.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                let _ = core.db.update_task_state(id, "completed", Some(&combined));
-                            }
-                            Err(err) => {
-                                let _ = core.db.update_task_state(id, "failed", Some(&err.to_string()));
-                            }
-                        }
-                    }
-                    result
-                });
-            }
-
-            while let Some(joined) = join_set.join_next().await {
-                if let Ok(Ok(mut sub_messages)) = joined {
-                    results.append(&mut sub_messages);
-                }
-            }
-        }
-
-        results
     }
 
     /// Executes a batch of tasks across agents in parallel (`tokio::task::JoinSet`).
@@ -650,29 +428,9 @@ impl NubiCore {
                                 content: format!("Task: {}\n\nInstructions:\n{}", task.title, task.instructions),
                             },
                         ];
-                        let workspace = PathBuf::from(&agent.workspace_path);
-                        match execute_provider_turn(
-                            &prov,
-                            &agent.model,
-                            &turns,
-                            &workspace,
-                            &core.vault,
-                            &turn.cancel,
-                            &on_delta,
-                        )
-                        .await
-                        {
+                        match core.execute_goal(&agent, &prov, turns, &task.instructions, room.as_deref(), &[], 0, &turn.cancel, &on_delta).await {
                             Ok(out) => {
-                                let _ = core.db.record_token_usage(
-                                    &prov.id,
-                                    &agent.model,
-                                    &agent.id,
-                                    &agent.name,
-                                    room.as_deref(),
-                                    out.prompt_tokens,
-                                    out.completion_tokens,
-                                );
-                                if out.stopped {
+                                if out.stopped || out.truncated {
                                     let _ = core.db.update_task_state(
                                         &task.id,
                                         "failed",
@@ -723,17 +481,6 @@ impl NubiCore {
     }
 }
 
-fn describe_directive(directive: &AgentActionDirective) -> Value {
-    let target = directive
-        .target_agent
-        .as_deref()
-        .or(directive.path.as_deref())
-        .or(directive.command.as_deref())
-        .or(directive.category.as_deref())
-        .unwrap_or("");
-    json!({ "action": directive.action, "target": target, "title": directive.title })
-}
-
 /// Separates the text a person should read from the agent's `nubi-action` blocks, so tool
 /// calls never show up as raw JSON in the chat. Returns the visible text, the parsed directives
 /// and how many blocks could not be understood.
@@ -750,7 +497,7 @@ pub(super) fn split_action_blocks(text: &str) -> (String, Vec<AgentActionDirecti
         let after = &rest[start + MARKER.len()..];
         let (block, remainder) = match after.find("```") {
             Some(end) => (&after[..end], &after[end + 3..]),
-            None => (after, ""),
+            None => { unparsed += 1; break; },
         };
         let json = block.trim().trim_start_matches("json").trim();
         match serde_json::from_str::<AgentActionDirective>(json) {
@@ -804,8 +551,8 @@ mod tests {
             "On it.\n```nubi-action\n{\"action\":\"delegate_task\",\"target_agent\":\"Aurora\",\"instructions\":\"go\"}",
         );
         assert_eq!(visible, "On it.");
-        assert_eq!(directives.len(), 1);
-        assert_eq!(unparsed, 0);
+        assert!(directives.is_empty());
+        assert_eq!(unparsed, 1);
     }
 
     #[test]

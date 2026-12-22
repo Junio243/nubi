@@ -355,7 +355,7 @@ async fn discover_mcp_stdio(command: &str, args: &[String]) -> NubiResult<Vec<Di
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().map_err(|e| {
+    let mut child = cmd.kill_on_drop(true).spawn().map_err(|e| {
         NubiError::Provider(format!("Failed to start MCP server '{command}': {e}"))
     })?;
     let result = async {
@@ -389,7 +389,7 @@ pub async fn invoke_mcp_tool(
             .await?
             .json()
             .await?;
-        return Ok(resp.get("result").cloned().unwrap_or(resp));
+        return Ok(resp.get("result").cloned().ok_or_else(|| NubiError::Provider("Missing MCP result".into()))?);
     }
 
     let mut cmd = cli_command(&server.command_or_url, &server.args)?;
@@ -397,7 +397,7 @@ pub async fn invoke_mcp_tool(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().map_err(|e| {
+    let mut child = cmd.kill_on_drop(true).spawn().map_err(|e| {
         NubiError::Provider(format!(
             "Failed to start MCP server '{}': {e}",
             server.command_or_url
@@ -406,7 +406,7 @@ pub async fn invoke_mcp_tool(
     let params = json!({ "name": tool_name, "arguments": arguments });
     let result = async {
         let resp = mcp_stdio_handshake(&mut child, "tools/call", params).await?;
-        Ok(resp.get("result").cloned().unwrap_or(resp))
+        Ok(resp.get("result").cloned().ok_or_else(|| NubiError::Provider("Missing MCP result".into()))?)
     }
     .await;
     let _ = child.kill().await;

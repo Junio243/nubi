@@ -96,6 +96,15 @@ pub async fn execute_workflow(
         ));
     }
 
+    for step in &wf.steps {
+        let a=agents.iter().find(|a|a.id==step.agent_id).ok_or_else(||NubiError::Validation("Select an existing agent for each step".into()))?;
+        let permission=match step.kind.as_str(){
+            "memory_save"=>Some("remember_fact"), "write_note"=>Some("write_file"), _=>None
+        };
+        if permission.is_some_and(|p|!a.allowed_tools.iter().any(|t|t==p)){
+            return Err(NubiError::PermissionDenied(format!("{} lacks permission for {}",a.name,step.kind)))
+        }
+    }
     let run = core
         .db
         .create_workflow_run(&wf.id, &wf.name, trigger_reason)?;
@@ -265,6 +274,7 @@ pub async fn execute_workflow(
                             succeeded_text = Some(txt);
                             break;
                         }
+                        Err(err @ (NubiError::PermissionDenied(_) | NubiError::Cancelled)) => { last_err=err.to_string(); break; }
                         Err(err) => {
                             last_err = err.to_string();
                         }
@@ -458,18 +468,12 @@ async fn run_agent_step(
             content: format!("Automation step: {step_name}\n\n{prompt}"),
         },
     ];
-    let ws = PathBuf::from(&agent.workspace_path);
-    let cancel = CancelToken::default();
-    let out = execute_provider_turn(&provider, &agent.model, &turns, &ws, &core.vault, &cancel, &|_| {}).await?;
-    let _ = core.db.record_token_usage(
-        &provider.id,
-        &agent.model,
-        &agent.id,
-        &agent.name,
-        room_id,
-        out.prompt_tokens,
-        out.completion_tokens,
-    );
+    let key = format!("{}:{}", room_id.unwrap_or("tasks"), agent.id);
+    let turn = core.register_turn(&key);
+    let result = core.execute_goal(agent, &provider, turns, prompt, room_id, &[], 0, turn.cancel_token(), &|_| {}).await;
+    core.release_turn(&key, turn.cancel_token());
+    let out = result?;
+    if out.stopped || out.truncated {return Err(NubiError::Cancelled);}
     Ok(out.content)
 }
 

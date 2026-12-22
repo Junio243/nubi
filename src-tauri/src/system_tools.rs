@@ -35,7 +35,7 @@ pub async fn run_workspace_terminal(
 
     let mut cmd = build_confined_shell(command_line, &setup)?;
 
-    let mut child = cmd
+    let mut child = cmd.kill_on_drop(true)
         .spawn()
         .map_err(|e| NubiError::Provider(format!("Could not start the terminal: {e}")))?;
     if let Err(error) = sandbox::attach(&mut setup, &child) {
@@ -265,6 +265,7 @@ pub async fn inspect_web_url(url: &str) -> NubiResult<BrowserPageExtract> {
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent("NubiDesktopBrowser/0.1")
         .build()?;
     let resp = client.get(trimmed).send().await?;
@@ -284,7 +285,7 @@ pub async fn inspect_web_url(url: &str) -> NubiResult<BrowserPageExtract> {
 }
 
 fn extract_tag_inner(html: &str, tag: &str) -> Option<String> {
-    let lower = html.to_lowercase();
+    let lower = html.to_ascii_lowercase();
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
     let start_tag = lower.find(&open)?;

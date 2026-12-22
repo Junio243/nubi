@@ -16,6 +16,7 @@ use tokio::sync::{broadcast, RwLock};
 use tokio::task::JoinSet;
 
 mod turns;
+mod goals;
 
 #[derive(Clone)]
 pub struct NubiCore {
@@ -40,8 +41,13 @@ pub struct RemoteGatewayState {
     pub token: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 struct AgentActionDirective {
+    plan: Option<String>,
+    server: Option<String>,
+    tool: Option<String>,
+    arguments: Option<Value>,
     action: String,
     #[serde(default)]
     target_agent: Option<String>,
@@ -192,9 +198,8 @@ impl NubiCore {
 
         let mut produced = vec![user_msg];
         while let Some(joined) = join_set.join_next().await {
-            if let Ok(Ok(mut msgs)) = joined {
-                produced.append(&mut msgs);
-            }
+            let mut msgs = joined.map_err(|_| NubiError::Provider("Agent interrupted".into()))??;
+            produced.append(&mut msgs);
         }
 
         // Fire `on_message` plugin hooks & event-triggered no-code workflows asynchronously
@@ -296,14 +301,7 @@ impl NubiCore {
             }
         }
 
-        prompt.push_str(
-            "\nOptional Autonomous Actions: When you need to persist an important memory, write a workspace file, run a workspace command, or delegate a subtask to a teammate, you may include fenced `nubi-action` JSON blocks:\n\
-            ```nubi-action\n\
-            {\"action\": \"remember_fact\", \"category\": \"decision\", \"content\": \"...\"}\n\
-            ```\n\
-            or `{\"action\": \"delegate_task\", \"target_agent\": \"Aurora\", \"title\": \"...\", \"instructions\": \"...\"}`\n\
-            or `{\"action\": \"write_file\", \"path\": \"notes.md\", \"content\": \"...\"}`.\n",
-        );
+        prompt.push_str(&self.tool_prompt(agent));
         prompt
     }
 
@@ -311,6 +309,7 @@ impl NubiCore {
     pub fn spawn_scheduler_loop(&self) {
         let core = self.clone();
         tokio::spawn(async move {
+            let mut first_seen=HashMap::new();
             let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(20));
             loop {
                 ticker.tick().await;
@@ -319,9 +318,10 @@ impl NubiCore {
                     Err(_) => continue,
                 };
                 let now = chrono::Utc::now();
+                first_seen.retain(|id,_|jobs.iter().any(|j|j.enabled && &j.id==id));
                 for job in jobs.into_iter().filter(|j| j.enabled) {
                     let due = match job.last_run_at.as_deref() {
-                        None => false, // wait one full interval after creation unless triggered manually
+                        None => (now - *first_seen.entry(job.id.clone()).or_insert(now)).num_seconds() >= job.interval_seconds,
                         Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
                             .map(|last| {
                                 (now - last.with_timezone(&chrono::Utc)).num_seconds()
@@ -341,7 +341,7 @@ impl NubiCore {
                         .filter(|w| w.enabled && w.trigger_kind == "schedule")
                     {
                         let interval = wf.trigger_config.interval_seconds.unwrap_or(3600).max(60);
-                        let due = match wf.last_run_at.as_deref() {
+                        let due = match wf.last_run_at.as_deref().or(Some(&wf.created_at)) {
                             None => false, // wait one full interval unless run manually
                             Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
                                 .map(|last| (now - last.with_timezone(&chrono::Utc)).num_seconds() >= interval)
@@ -375,7 +375,11 @@ impl NubiCore {
         let summary = results
             .first()
             .and_then(|r| r.output.clone())
-            .unwrap_or_else(|| "Executed scheduled task".into());
+            .unwrap_or_else(|| "Missing task result".into());
+        if !results.first().is_some_and(|r| r.status == "completed") {
+            self.db.mark_schedule_ran(&job.id, &format!("Failed: {summary}"))?;
+            return Err(NubiError::Provider(summary));
+        }
 
         self.db.mark_schedule_ran(&job.id, &summary)?;
         self.db.push_notification(
