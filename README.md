@@ -18,7 +18,13 @@
 
 ---
 
-## Living Companions
+## Living Companions in 3D
+
+[Download desktop installers](https://github.com/Junio243/nubi/releases) · [Private installer package](https://github.com/Junio243/nubi/pkgs/container/nubi-desktop-installers)
+
+WebGL 2 renders the characters with articulated geometry, lighting and materials. The room uses an illustrated backdrop. Hardware without WebGL keeps the vector portraits. The shared renderer pauses hidden animations and honors reduced motion. Move the pointer over a character to see it turn.
+
+The package at `ghcr.io/junio243/nubi-desktop-installers:v0.1.0-beta.2` is a file bundle for authenticated users. The installers and SHA256SUMS are under `/installers`. Use the release downloads for normal desktop installation.
 
 ![Companion room connected to the Rust daemon](docs/screens/room.png)
 

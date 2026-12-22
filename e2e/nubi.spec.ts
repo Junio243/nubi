@@ -43,6 +43,11 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   const friends = page.locator(".room-friend");
   await expect(friends).toHaveCount(4);
   await expect(friends.locator('canvas[data-ready="true"]')).toHaveCount(4, {timeout:15000});
+  await page.evaluate(async () => {
+    const room = new Image();
+    room.src = "/cloud-room.jpg";
+    await room.decode();
+  });
   await page.screenshot({path:"test-results/room.png",animations:"disabled"});
   const name = await friends.first().locator(".agent-tile-name").innerText();
   const first = friends.first();
@@ -54,6 +59,11 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   await expect(first).toContainText(name);
   await page.getByTestId("btn-toggle-theme").click();
   await expect(friends.locator('canvas[data-ready="true"]')).toHaveCount(4);
+  await page.evaluate(async () => {
+    const room = new Image();
+    room.src = "/cloud-room.jpg";
+    await room.decode();
+  });
   await page.screenshot({path:"test-results/night.png",animations:"disabled"});
   await page.getByRole("button",{name:"Customize",exact:true}).click();
   await expect(page.getByTestId("input-agent-name")).toHaveValue(name);
