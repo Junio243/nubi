@@ -212,7 +212,7 @@ npm run test:e2e
 
 ## About Alxia & Contact
 
-Nubi is created and maintained by **Alxia**.
+Nubi is developed and maintained by [Alxia](https://alxia.me/). For general inquiries, feedback, and partnerships, email [contato@alxia.me](mailto:contato@alxia.me). For security reports, follow the [security policy](SECURITY.md).
 
 - **Website:** [https://alxia.me](https://alxia.me)
 - **Contact & security:** [contato@alxia.me](mailto:contato@alxia.me)
