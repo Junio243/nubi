@@ -170,7 +170,7 @@ describe("AgentCreatorPanel", () => {
       expect(nubiRpcMock).toHaveBeenCalledWith(
         "activate_team_blueprint",
         expect.objectContaining({
-          activateAutomations: true,
+          activateAutomations: false,
           blueprint: expect.objectContaining({ teamName: "Super Loja Nubi" }),
         })
       );

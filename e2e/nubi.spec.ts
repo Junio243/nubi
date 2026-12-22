@@ -3,17 +3,56 @@ import { test, expect } from "@playwright/test";
 const GATEWAY_URL = process.env.NUBI_E2E_GATEWAY || "http://127.0.0.1:1429";
 const GATEWAY_TOKEN = process.env.NUBI_E2E_TOKEN || "nubi_e2e_test_secret_token";
 
+test.beforeEach(async ({ page }) => {
+  await page.goto("/");
+  await page.locator("#gateway-url").fill(GATEWAY_URL);
+  await page.getByTestId("remote-token-input").fill(GATEWAY_TOKEN);
+  const connected = page.waitForEvent("websocket");
+  await page.getByRole("button", { name: "Connect Securely" }).click();
+  expect((await connected).url()).toBe(GATEWAY_URL.replace(/^http/, "ws") + "/ws");
+});
+
+test("browser WebSocket accepts session auth and rejects a query-only client", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const url = sessionStorage.getItem("nubi_remote_url")!.replace(/^http/, "ws") + "/ws";
+    const token = sessionStorage.getItem("nubi_remote_token")!;
+    const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(token)))
+      .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    const probe = (valid: boolean) => new Promise<boolean>((resolve, reject) => {
+      const ws = valid ? new WebSocket(url, ["nubi", "auth." + encoded])
+        : new WebSocket(url + "?token=invalid");
+      ws.onerror = () => valid ? reject(new Error("WebSocket authentication failed")) : resolve(false);
+      ws.onopen = () => {
+        if (!valid) { ws.close(); resolve(true); return; }
+        ws.send(JSON.stringify({command: "list_agents"}));
+      };
+      ws.onmessage = ({data}) => {
+        const reply = JSON.parse(data);
+        if ("ok" in reply) {
+          resolve(reply.ok && Array.isArray(reply.data) && ws.protocol === "nubi");
+          ws.close();
+        }
+      };
+    });
+    return [await probe(true), await probe(false)];
+  });
+  expect(result).toEqual([true, false]);
+});
+
 test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React UI)", () => {
   test("authenticates via remote gateway, creates custom agent, edits isolated workspace file, and runs workspace terminal", async ({
     page,
   }) => {
-    await page.goto(
-      `/?gateway=${encodeURIComponent(GATEWAY_URL)}&token=${encodeURIComponent(GATEWAY_TOKEN)}`
-    );
+
 
     // 1. Verify brand slogan and seeded team load from real Rust SQLite database
     await expect(page.locator("h1.brand-title")).toHaveText("Nubi");
     await expect(page.locator("p.brand-slogan")).toBeVisible();
+    await expect(page.locator(".mascot-stage")).toBeVisible();
+    await expect(page.locator(".agent-tile-name").first()).toBeAttached();
+    await page.screenshot({ path: "test-results/home.png", animations: "disabled" });
+    await page.locator(".mascot-stage").click();
+    await expect(page.locator(".nubi-hearts")).toHaveCount(1);
 
     // 2. Navigate to Agent Team and create a new custom agent
     await page.getByTestId("nav-agents").click();
@@ -70,9 +109,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
   test("creates an AI team via Agent Creator and activates its room, workspaces, and schedules", async ({
     page,
   }) => {
-    await page.goto(
-      `/?gateway=${encodeURIComponent(GATEWAY_URL)}&token=${encodeURIComponent(GATEWAY_TOKEN)}`
-    );
+
 
     await page.getByTestId("nav-creator").click();
     await page
@@ -82,18 +119,20 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
 
     await expect(page.getByTestId("blueprint-team-name")).toBeVisible();
     await expect(page.getByTestId("blueprint-agent-0")).toBeVisible();
+    await expect(page.getByTestId("activate-schedules")).not.toBeChecked();
+    await page.screenshot({ path: "test-results/team.png", animations: "disabled" });
+    await page.getByTestId("activate-schedules").check();
     await page.getByTestId("btn-activate-team").click();
 
     // Activation opens the newly created team room with its welcome message
     await expect(page.getByText(/Equipe .+ ativada!/i)).toBeVisible();
+    await page.screenshot({ path: "test-results/chat.png", animations: "disabled" });
   });
 
   test("runs Smart Setup scan, generates a no-code workflow, executes it, and verifies run history", async ({
     page,
   }) => {
-    await page.goto(
-      `/?gateway=${encodeURIComponent(GATEWAY_URL)}&token=${encodeURIComponent(GATEWAY_TOKEN)}`
-    );
+
 
     // 1. Smart Setup scan & diagnostics
     await page.getByTestId("nav-integrations").click();
@@ -115,6 +154,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     await page.getByTestId("btn-generate-workflow").click();
 
     await expect(page.getByTestId("workflow-step-0")).toBeVisible();
+    await page.screenshot({ path: "test-results/workflow.png", animations: "disabled" });
     await page.getByTestId("btn-save-workflow").click();
     await page.getByTestId("btn-run-workflow").click();
     await page.getByTestId("tab-automations-runs").click();

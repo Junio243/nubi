@@ -13,7 +13,7 @@ use crate::system_tools::{
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, Query, State,
+        ConnectInfo, State,
     },
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::IntoResponse,
@@ -54,7 +54,8 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         }
         "update_agent" => {
             let id = req_str(&args, "id")?;
-            let input: CreateAgentInput = serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))?;
+            let input: CreateAgentInput =
+                serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))?;
             let updated = core.db.update_agent(&id, input)?;
             core.emit_event("agents.changed", serde_json::to_value(&updated)?);
             Ok(serde_json::to_value(updated)?)
@@ -189,7 +190,9 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         }
         "list_active_turns" => {
             let room_id = opt_str(&args, "roomId");
-            Ok(serde_json::to_value(core.active_turn_views(room_id.as_deref()))?)
+            Ok(serde_json::to_value(
+                core.active_turn_views(room_id.as_deref()),
+            )?)
         }
         "list_rooms" => Ok(serde_json::to_value(core.db.list_rooms()?)?),
         "create_room" => {
@@ -229,10 +232,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .get("tags")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
-            let importance = args
-                .get("importance")
-                .and_then(Value::as_i64)
-                .unwrap_or(3) as i32;
+            let importance = args.get("importance").and_then(Value::as_i64).unwrap_or(3) as i32;
             let mem =
                 core.db
                     .store_memory(agent_id.as_deref(), &category, &content, tags, importance)?;
@@ -297,7 +297,8 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let agent_id = req_str(&args, "agentId")?;
             let command = req_str(&args, "command")?;
             let agent = core.db.get_agent(&agent_id)?;
-            let res = run_workspace_terminal(&PathBuf::from(&agent.workspace_path), &command).await?;
+            let res =
+                run_workspace_terminal(&PathBuf::from(&agent.workspace_path), &command).await?;
             core.db.record_audit(
                 "user",
                 "terminal.exec",
@@ -629,7 +630,10 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         "delete_workflow" => {
             let id = req_str(&args, "id")?;
             core.db.delete_workflow(&id)?;
-            core.emit_event("workflow.updated", json!({ "workflowId": id, "deleted": true }));
+            core.emit_event(
+                "workflow.updated",
+                json!({ "workflowId": id, "deleted": true }),
+            );
             Ok(json!({ "deleted": true }))
         }
         "run_workflow_now" => {
@@ -652,7 +656,9 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         }
         "list_templates" => {
             let kind = opt_str(&args, "kind");
-            Ok(serde_json::to_value(core.db.list_templates(kind.as_deref())?)?)
+            Ok(serde_json::to_value(
+                core.db.list_templates(kind.as_deref())?,
+            )?)
         }
         "create_template" => {
             let input: CreateTemplateInput = serde_json::from_value(args)?;
@@ -695,7 +701,9 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let res = crate::smart_setup::apply_diagnostic_fix(core, &action, target.as_deref())?;
             Ok(res)
         }
-        other => Err(NubiError::Validation(format!("Unknown RPC command: {other}"))),
+        other => Err(NubiError::Validation(format!(
+            "Unknown RPC command: {other}"
+        ))),
     }
 }
 
@@ -707,7 +715,9 @@ fn req_str(args: &Value, key: &str) -> NubiResult<String> {
 }
 
 fn opt_str(args: &Value, key: &str) -> Option<String> {
-    args.get(key).and_then(Value::as_str).map(ToString::to_string)
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
 }
 
 /// Sliding-window rate limiter for failed gateway authentications, tracked per client IP.
@@ -750,27 +760,22 @@ impl AuthRateLimiter {
     }
 }
 
-/// CORS for the gateway. Every command requires the bearer token, so the token is the real
-/// boundary; CORS only governs which *browser pages* may read responses. The documented
-/// remote mode opens the web UI from any origin against the daemon, so an unset
-/// `remote_allowed_origins` reflects the requesting origin. As soon as the setting holds a
-/// comma-separated list, only those origins are accepted — the strict mode for fixed setups.
-fn cors_layer(core: &NubiCore) -> Option<CorsLayer> {
+fn browser_origins(core: &NubiCore) -> Vec<HeaderValue> {
     let raw = core
         .db
         .get_setting("remote_allowed_origins")
         .ok()
         .flatten()
         .unwrap_or_default();
-    let origins: Vec<HeaderValue> = raw
-        .split(',')
+    raw.split(',')
         .map(str::trim)
-        .filter(|origin| !origin.is_empty())
-        .filter_map(|origin| HeaderValue::from_str(origin).ok())
-        .collect();
-    if origins.is_empty() {
-        return Some(CorsLayer::permissive());
-    }
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .filter_map(|s| HeaderValue::from_str(s).ok())
+        .collect()
+}
+
+fn cors_layer(core: &NubiCore) -> Option<CorsLayer> {
+    let origins = browser_origins(core);
     Some(
         CorsLayer::new()
             .allow_origin(AllowOrigin::list(origins))
@@ -825,11 +830,9 @@ async fn health_handler() -> impl IntoResponse {
     }))
 }
 
-/// Constant-time bearer-token check. Query tokens are only honoured on the WebSocket route,
-/// where browser clients cannot set custom headers; the HTTP RPC requires the header.
-async fn token_matches(core: &NubiCore, headers: &HeaderMap, query_tok: Option<&str>) -> bool {
+async fn token_matches(core: &NubiCore, headers: &HeaderMap, protocol_tok: Option<&str>) -> bool {
     let cfg = core.remote_config.read().await;
-    if !cfg.enabled {
+    if !cfg.enabled || cfg.token.trim().is_empty() {
         return false;
     }
     if let Some(auth_hdr) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
@@ -839,7 +842,7 @@ async fn token_matches(core: &NubiCore, headers: &HeaderMap, query_tok: Option<&
             }
         }
     }
-    if let Some(qt) = query_tok {
+    if let Some(qt) = protocol_tok {
         if constant_time_eq(qt.trim(), &cfg.token) {
             return true;
         }
@@ -888,23 +891,40 @@ async fn ws_handler(
     State(core): State<NubiCore>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Query(params): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if core.auth_limiter.is_blocked(addr.ip()) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
-    let tok = params.get("token").map(String::as_str);
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        if !browser_origins(&core).contains(origin) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    let decoded = headers
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').find_map(|p| p.trim().strip_prefix("auth.")))
+        .and_then(|v| URL_SAFE_NO_PAD.decode(v).ok())
+        .and_then(|v| String::from_utf8(v).ok());
+    let tok = decoded.as_deref();
     if !token_matches(&core, &headers, tok).await {
         core.auth_limiter.record_failure(addr.ip());
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    ws.max_frame_size(64 * 1024)
+    ws.protocols(["nubi"])
+        .max_frame_size(64 * 1024)
         .max_message_size(256 * 1024)
         .max_write_buffer_size(1024 * 1024)
-        .on_upgrade(move |socket| handle_ws_client(socket, core))
+        .on_upgrade(move |socket| handle_ws_client(socket, core, headers, decoded))
 }
 
-async fn handle_ws_client(socket: WebSocket, core: NubiCore) {
+async fn handle_ws_client(
+    socket: WebSocket,
+    core: NubiCore,
+    headers: HeaderMap,
+    credential: Option<String>,
+) {
     core.remote_clients.fetch_add(1, Ordering::Relaxed);
     let _ = core.db.record_audit(
         "remote",
@@ -918,10 +938,12 @@ async fn handle_ws_client(socket: WebSocket, core: NubiCore) {
     let mut rx_events = core.event_tx.subscribe();
     let (replies_tx, mut replies_rx) = tokio::sync::mpsc::channel::<Message>(32);
 
+    let session = (core.clone(), headers.clone(), credential.clone());
     let send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
                 event = rx_events.recv() => match event {
+                    Ok(_) if !token_matches(&session.0, &session.1, session.2.as_deref()).await => break,
                     Ok(ev) => match serde_json::to_string(&ev) {
                         Ok(txt) => {
                             if sender.send(Message::Text(txt.into())).await.is_err() {
@@ -946,10 +968,15 @@ async fn handle_ws_client(socket: WebSocket, core: NubiCore) {
     });
 
     while let Some(Ok(Message::Text(txt))) = receiver.next().await {
+        if !token_matches(&core, &headers, credential.as_deref()).await {
+            break;
+        }
         if txt.len() > MAX_WS_RPC_BYTES {
             let _ = replies_tx
                 .send(Message::Text(
-                    json!({ "ok": false, "error": "RPC payload too large" }).to_string().into(),
+                    json!({ "ok": false, "error": "RPC payload too large" })
+                        .to_string()
+                        .into(),
                 ))
                 .await;
             continue;
@@ -961,7 +988,11 @@ async fn handle_ws_client(socket: WebSocket, core: NubiCore) {
             },
             Err(err) => json!({ "ok": false, "error": format!("Malformed RPC request: {err}") }),
         };
-        if replies_tx.send(Message::Text(reply.to_string().into())).await.is_err() {
+        if replies_tx
+            .send(Message::Text(reply.to_string().into()))
+            .await
+            .is_err()
+        {
             break;
         }
     }
@@ -990,12 +1021,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gateway_cors_reflects_by_default_and_locks_down_when_configured() {
+    async fn gateway_cors_denies_by_default_and_locks_down_when_configured() {
         std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
         let client = reqwest::Client::new();
 
-        // Default install: any origin may read (the bearer token is the boundary), which is
-        // what keeps the documented "open the UI in a browser" remote mode working.
         let tmp = tempfile::tempdir().unwrap();
         let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
         let token = core.remote_config.read().await.token.clone();
@@ -1011,9 +1040,11 @@ mod tests {
             .unwrap();
         assert_eq!(reflected.status(), StatusCode::OK);
         assert_eq!(
-            reflected.headers().get("access-control-allow-origin").map(|v| v.to_str().unwrap()),
-            Some("*"),
-            "the default install must answer the browser-based remote mode"
+            reflected
+                .headers()
+                .get("access-control-allow-origin")
+                .map(|v| v.to_str().unwrap()),
+            None,
         );
 
         // Configured list: only listed origins get an answer browsers may read.
@@ -1035,7 +1066,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            allowed.headers().get("access-control-allow-origin").map(|v| v.to_str().unwrap()),
+            allowed
+                .headers()
+                .get("access-control-allow-origin")
+                .map(|v| v.to_str().unwrap()),
             Some("https://nubi.local")
         );
         let denied = client
@@ -1046,7 +1080,10 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert!(denied.headers().get("access-control-allow-origin").is_none());
+        assert!(denied
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none());
     }
 
     #[tokio::test]

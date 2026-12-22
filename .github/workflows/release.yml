@@ -57,5 +57,5 @@ jobs:
           releaseName: "Nubi v__VERSION__ — Your little team of AI agents"
           releaseBody: "Cross-platform installers for Windows (.msi / .exe), macOS (.dmg / .app), and Linux (.deb / .rpm / .AppImage)."
           releaseDraft: true
-          prerelease: false
+          prerelease: true
           args: ${{ matrix.args }}

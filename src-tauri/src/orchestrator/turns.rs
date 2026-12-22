@@ -407,6 +407,17 @@ impl NubiCore {
         let workspace = Path::new(&agent.workspace_path);
 
         for directive in directives {
+            let required = match directive.action.as_str() {
+                "run_command" => "terminal_exec",
+                action => action,
+            };
+            if !agent.allowed_tools.iter().any(|tool| tool == required) {
+                let _ = self.db.record_audit(
+                    &agent.name, "agent.tool_denied", "allowlist",
+                    "Action outside agent permissions", "warning",
+                );
+                continue;
+            }
             match directive.action.as_str() {
                 "remember_fact" => {
                     if let Some(content) = directive.content {
@@ -418,7 +429,7 @@ impl NubiCore {
                             &agent.name,
                             "memory.store",
                             &category,
-                            &content,
+                            "Saved agent memory",
                             "info",
                         );
                     }
@@ -452,10 +463,7 @@ impl NubiCore {
                 }
                 "run_command" => {
                     if let Some(command) = directive.command {
-                        if agent.autonomy_level != "autonomous"
-                            && !self
-                                .db
-                                .is_scope_approved_for_agent(&agent.id, "terminal_exec", &command)
+                        if !self.db.is_scope_approved_for_agent(&agent.id, "terminal_exec", &command)
                         {
                             let _ = self.db.create_permission_request(
                                 &agent.id,

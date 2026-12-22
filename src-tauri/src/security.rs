@@ -197,7 +197,7 @@ impl CredentialVault {
             .lock
             .lock()
             .map_err(|_| NubiError::Security("Vault mutex poisoned".into()))?;
-        let mut map = self.read_encrypted_map_unlocked().unwrap_or_default();
+        let mut map = self.read_encrypted_map_unlocked()?;
         match value {
             Some(v) if !v.trim().is_empty() => {
                 map.insert(key_id.to_string(), v.to_string());
@@ -243,13 +243,20 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> NubiResult<()> {
 /// Returns `None` when the keychain is unavailable so the caller falls back to PBKDF2.
 fn keychain_master_key() -> Option<[u8; 32]> {
     let entry = keyring::Entry::new(SERVICE_NAME, MASTER_KEY_ACCOUNT).ok()?;
-    if let Ok(stored) = entry.get_password() {
-        let decoded = base64::engine::general_purpose::STANDARD.decode(stored.trim()).ok()?;
-        if decoded.len() == 32 {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&decoded);
-            return Some(key);
+    match entry.get_password() {
+        Ok(stored) => {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(stored.trim())
+                .ok()?;
+            if decoded.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&decoded);
+                return Some(key);
+            }
+            return None;
         }
+        Err(keyring::Error::NoEntry) => {}
+        Err(_) => return None,
     }
     let mut key = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut key);
@@ -271,6 +278,17 @@ pub fn generate_remote_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_vault_is_not_overwritten() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = CredentialVault::new(tmp.path()).unwrap();
+        let file = tmp.path().join("credentials.enc");
+        std::fs::write(&file, "invalid!").unwrap();
+        assert!(vault.set_secret("example", "replacement").is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "invalid!");
+    }
 
     #[test]
     fn test_encrypted_vault_roundtrip() {
@@ -342,10 +360,7 @@ mod tests {
         // ...and it still reads back through the current key only.
         let vault_again = CredentialVault::new(dir.path()).expect("reopen");
         assert_eq!(
-            vault_again
-                .get_secret("provider:legacy")
-                .unwrap()
-                .unwrap(),
+            vault_again.get_secret("provider:legacy").unwrap().unwrap(),
             "sk-old-secret"
         );
     }

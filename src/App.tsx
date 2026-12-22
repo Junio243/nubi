@@ -139,7 +139,8 @@ export const App: React.FC = () => {
   const [typing, setTyping] = useState(false);
 
   // Remote auth gate when opened in a standalone browser against Nubi Remote Gateway
-  const [needsRemoteLogin, setNeedsRemoteLogin] = useState(false);
+  const [needsRemoteLogin, setNeedsRemoteLogin] = useState(() => !isTauriDesktop() && !getRemoteConfig().token);
+  const [loginError, setLoginError] = useState("");
   const [remoteUrlInput, setRemoteUrlInput] = useState(getRemoteConfig().baseUrl);
   const [remoteTokenInput, setRemoteTokenInput] = useState(getRemoteConfig().token);
 
@@ -189,13 +190,14 @@ export const App: React.FC = () => {
       setNotifications(nf);
       setSysSnap(sn);
     } catch (err) {
-      if (String(err).includes("REMOTE_UNAUTHORIZED") && !isTauriDesktop()) {
+      if (!isTauriDesktop() && (String(err).includes("REMOTE_UNAUTHORIZED") || err instanceof TypeError)) {
         setNeedsRemoteLogin(true);
       }
     }
   }, []);
 
   useEffect(() => {
+    if (needsRemoteLogin) return;
     refreshCoreState();
     // The core emits a burst of events per turn; refresh state once things settle instead of
     // once per event. Streamed text (`agent.delta`) is drawn by the chat itself.
@@ -221,12 +223,26 @@ export const App: React.FC = () => {
       unsubscribe();
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [refreshCoreState]);
+  }, [refreshCoreState, needsRemoteLogin]);
 
   const handleRemoteLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    saveRemoteCredentials(remoteUrlInput, remoteTokenInput);
-    await refreshCoreState();
+    try {
+      saveRemoteCredentials(remoteUrlInput, remoteTokenInput);
+    } catch (error) {
+      const input = e.currentTarget.querySelector<HTMLInputElement>("#gateway-url");
+      input?.setCustomValidity(String(error));
+      input?.reportValidity();
+      return;
+    }
+    try {
+      await nubiRpc("list_agents");
+      setLoginError("");
+      setNeedsRemoteLogin(false);
+    } catch {
+      sessionStorage.removeItem("nubi_remote_token");
+      setLoginError(locale.startsWith("pt") ? "Confira o endereço, a origem permitida e o token." : "Check the gateway address, allowed origin and token.");
+    }
   };
 
   if (needsRemoteLogin) {
@@ -241,6 +257,7 @@ export const App: React.FC = () => {
             </div>
           </div>
           <form onSubmit={handleRemoteLogin}>
+            {loginError && <p role="alert">{loginError}</p>}
             <div className="form-group">
               <label className="form-label" htmlFor="gateway-url">
                 Gateway URL
@@ -249,7 +266,7 @@ export const App: React.FC = () => {
                 id="gateway-url"
                 className="input"
                 value={remoteUrlInput}
-                onChange={(e) => setRemoteUrlInput(e.target.value)}
+                onChange={(e) => { e.target.setCustomValidity(""); setRemoteUrlInput(e.target.value); setRemoteTokenInput(""); }}
               />
             </div>
             <div className="form-group">

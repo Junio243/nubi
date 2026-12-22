@@ -551,7 +551,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             return (
               <div key={`draft-${agentId}`} className="msg-row agent" data-testid={`typing-${agent.name}`}>
                 <div className="msg-avatar">
-                  <AgentAvatar agent={agent} size={38} activity={draft.text ? "working" : "thinking"} />
+                  <AgentAvatar agent={agent} size={38} activity={liveAgentIds.length > 1 ? "collaborating" : draft.text ? "working" : "thinking"} />
                 </div>
                 <div className="msg-body">
                   <div className="msg-meta">

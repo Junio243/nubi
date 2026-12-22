@@ -912,7 +912,15 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
           <g className={anim ? "nubi-blink" : undefined}>{renderEyes()}</g>
           {renderMouth()}
 
-          {/* Pastel blush */}
+          <g fill="#fa85a5" opacity=".35">
+            <ellipse cx="34" cy="60" rx="5" ry="3" />
+            <ellipse cx="66" cy="60" rx="5" ry="3" />
+          </g>
+          <path d="M31 60l1-1m1 2 1-1m32 0 1-1m1 2 1-1" stroke="white" strokeWidth="1.2" strokeLinecap="round" />
+          <g className="nubi-charm" transform="translate(50 72)">
+            <path d="M-9-1Q0 3 9-1" stroke={accentColor} strokeWidth="2.5" fill="none" strokeLinecap="round"/>
+            <path d="M0-2L2 0 5 .6 3 3 3 6 0 5-3 6-3 3-5 .6-2 0Z" fill={GOLD} stroke="white" strokeWidth="1.25"/>
+          </g>
           <ellipse cx="35.5" cy="59.6" rx="2.5" ry="1.3" fill="#FFB5D0" opacity="0.75" />
           <ellipse cx="64.5" cy="59.6" rx="2.5" ry="1.3" fill="#FFB5D0" opacity="0.75" />
 
