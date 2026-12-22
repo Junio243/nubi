@@ -555,12 +555,17 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             )?;
             Ok(json!({ "saved": true }))
         }
+        "google_oauth"=>{
+            let url=crate::google::begin(core.clone(),req_str(&args,"name")?,req_str(&args,"clientId")?,req_str(&args,"clientSecret")?).await?;
+            Ok(json!(url))
+        }
         "connector_catalog" => Ok(json!(crate::connectors::SERVICES.iter().map(|name| {
             json!({"name":name,"configured":core.vault.has_secret(&format!("connector:{name}"))})
         }).collect::<Vec<_>>())),
         "connector_token" => {
             let name=req_str(&args,"name")?;
             let key=crate::connectors::key(&name)?;
+            core.vault.delete_secret(&format!("oauth:{name}"))?;
             if args["remove"]==true {core.vault.delete_secret(&key)?;}
             else {
                 let token=req_str(&args,"token")?;

@@ -14,6 +14,12 @@ use tokio::time::sleep;
 use super::session::{compact, Budget, Checkpoint};
 use sha2::{Digest, Sha256};
 const CATALOG: &[(&str, &str, &str)] = &[
+    ("gmail","gmail_api","arguments.op and named parameters"),
+    ("calendar","calendar_api","arguments.op and named parameters"),
+    ("drive","drive_api","arguments.op and named parameters"),
+    ("github","github_api","arguments.op and named parameters"),
+    ("telegram","telegram_api","arguments.op and named parameters"),
+    ("discord","discord_api","arguments.op and named parameters"),
     ("read_file", "read_file", "path"),
     ("list_files", "read_file", "path"),
     ("write_file", "write_file", "path,content"),
@@ -247,7 +253,16 @@ impl NubiCore {
         let tools: Vec<_> = CATALOG
             .iter()
             .filter(|(_, p, _)| a.allowed_tools.iter().any(|t| t == p))
-            .map(|(n, _, args)| (*n, *args))
+            .map(|(n, _, args)| {
+                (
+                    *n,
+                    crate::actions::OPS
+                        .iter()
+                        .find(|(op, _, _)| op == n)
+                        .map(|v| v.2)
+                        .unwrap_or(*args),
+                )
+            })
             .collect();
         let mut mcp = vec![];
         if a.allowed_tools.iter().any(|x| x == "mcp_call") {
@@ -566,7 +581,9 @@ impl NubiCore {
         } else {
             None
         };
-        let review = blueprint.is_some()
+        let api = crate::actions::OPS.iter().any(|(op, _, _)| *op == name);
+        let review = api
+            || blueprint.is_some()
             || draft.is_some()
             || crate::connectors::SERVICES.contains(&name)
             || name == "create_schedule"
@@ -591,6 +608,7 @@ impl NubiCore {
                 "create_team" => serde_json::to_string_pretty(&blueprint)?,
                 "draft_workflow" => serde_json::to_string_pretty(&draft)?,
                 "create_schedule" => json!([d.title, d.instructions, d.arguments]).to_string(),
+                _ if api => serde_json::to_string_pretty(&d.arguments)?,
                 op if crate::connectors::SERVICES.contains(&op) => format!("Read {op}"),
                 "run_command" => required(&d.command)?.to_owned(),
                 "mcp_call" => json!([d.server, d.tool, d.arguments]).to_string(),
@@ -820,6 +838,9 @@ impl NubiCore {
                 .map(|w| (w.id, w.name, w.enabled))
                 .collect::<Vec<_>>())
             .to_string()),
+            op if crate::actions::OPS.iter().any(|(n, _, _)| *n == op) => {
+                crate::actions::call(self, op, d.arguments.as_ref().ok_or_else(failed)?).await
+            }
             op if crate::connectors::SERVICES.contains(&op) => {
                 Ok(crate::connectors::read(self, op).await?.to_string())
             }

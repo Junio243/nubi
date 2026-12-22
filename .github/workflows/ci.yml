@@ -60,6 +60,13 @@ jobs:
           NUBI_DISABLE_OS_KEYCHAIN: "1"
         run: cargo test --locked --all-targets
 
+      - name: Verify real public GitHub repository read
+        if: matrix.os == 'ubuntu-24.04' && github.repository == 'Junio243/nubi' && github.event_name == 'push'
+        working-directory: src-tauri
+        env:
+          NUBI_CI_PUBLIC_READ: ${{ github.token }}
+        run: cargo test --locked --lib actions::tests::public_github -- --ignored --exact
+
       - name: End-to-End Playwright verification (Ubuntu)
         if: matrix.os == 'ubuntu-24.04'
         env:

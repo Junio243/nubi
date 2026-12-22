@@ -8,6 +8,7 @@ import {
 } from "../types/nubi";
 import { Locale, t } from "../i18n/translations";
 import {
+  subscribeNubiEvents,
   closeNativeBrowser,
   dockNativeBrowser,
   isTauriDesktop,
@@ -613,6 +614,8 @@ export const IntegratedBrowserPanel: React.FC<IntegratedBrowserPanelProps> = ({
 function ConnectorSettings({locale,onNotify}:Pick<WorkspaceAndGitHubPanelProps,"locale"|"onNotify">) {
   const pt = locale === "pt-BR";
   const [items,setItems] = useState<{name:string;configured:boolean}[]>([]);
+  const [clientId,setClientId]=useState("");
+  const [clientSecret,setClientSecret]=useState("");
   const [selected,choose] = useState("gmail_labels");
   const [token,setToken] = useState("");
   const [busy,setBusy] = useState(false);
@@ -631,13 +634,35 @@ function ConnectorSettings({locale,onNotify}:Pick<WorkspaceAndGitHubPanelProps,"
       }
     } catch(err){ onNotify(String(err)); } finally { setBusy(false); }
   };
+  useEffect(()=>subscribeNubiEvents(e=>{
+    if(e.topic==="connector.oauth"){
+      const ok=(e.payload as {ok:boolean}).ok;
+      onNotify(ok?(pt?"Google conectado":"Google connected"):(pt?"Falha no OAuth":"OAuth failed"));
+      void load().catch(err=>onNotify(String(err)));
+    }
+  }),[]);
+  const connect=async()=>{
+    try{
+      const url=await nubiRpc<string>("google_oauth",{name:selected,clientId,clientSecret});
+      setClientSecret("");
+      if(new URL(url).origin!=="https://accounts.google.com") throw Error("Invalid OAuth URL");
+      if(isTauriDesktop()) await (await import("@tauri-apps/plugin-shell")).open(url);
+      else window.open(url,"_blank","noopener,noreferrer");
+    }catch(err){onNotify(String(err));}
+  };
   const configured=items.find(x=>x.name===selected)?.configured;
   return <details className="card">
-    <summary>{pt?"Conexões de leitura":"Read-only connections"} · Gmail, Calendar, Telegram, Discord</summary>
+    <summary>{pt?"Conexões de agentes":"Agent connections"} · Gmail, Calendar, Drive, Telegram, Discord</summary>
     <p>{pt?"Google usa token de acesso OAuth. Discord e Telegram usam token de bot. Autorize cada leitura do agente no chat.":"Use a Google OAuth access token or a Discord or Telegram bot token. Approve each agent read in chat."}</p>
     <select className="input" disabled={busy} aria-label={pt?"Conexão":"Connection"} value={selected} onChange={e=>{choose(e.target.value);setToken("")}}>
       {items.map(i=><option key={i.name} value={i.name}>{i.name} {i.configured?"✓":""}</option>)}
     </select>
+    {["drive","gmail_labels","calendar_next"].includes(selected) && <details>
+      <summary>Google OAuth · Desktop</summary>
+      <input className="input" aria-label="OAuth client ID" placeholder="OAuth client ID" value={clientId} onChange={e=>setClientId(e.target.value)}/>
+      <input type="password" autoComplete="off" className="input" aria-label="OAuth client secret" placeholder="OAuth client secret" value={clientSecret} onChange={e=>setClientSecret(e.target.value)}/>
+      <button type="button" disabled={!clientId||!clientSecret} className="btn btn-soft" onClick={connect}>{pt?"Conectar Google":"Connect Google"}</button>
+    </details>}
     <input className="input" type="password" autoComplete="off" disabled={busy} aria-label="Token" placeholder="Token" value={token} onChange={e=>setToken(e.target.value)}/>
     <button className="btn btn-soft" disabled={busy||!token.trim()} onClick={()=>run("save")}>{t(locale).actions.save}</button>
     <button className="btn" disabled={busy||!configured} onClick={()=>run("test")}>{pt?"Testar":"Test"}</button>
