@@ -6,7 +6,7 @@ import {
   AccessoryKind,
   AvatarVariant,
   CHARACTER_PRESETS,
-  EYE_OPTIONS,
+  EYE_OPTIONS, faceParts, faceStyle,
   EyeStyle,
   MascotActivity,
   NubiMascot,
@@ -49,6 +49,7 @@ const PREVIEW_CYCLE: MascotActivity[] = [
 ];
 
 interface AgentsPanelProps {
+  initialEdit?: AgentProfile;
   locale: Locale;
   agents: AgentProfile[];
   providers: ProviderConfig[];
@@ -64,6 +65,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
   locale,
   agents,
   providers,
+  initialEdit,
   onCreateAgent,
   onUpdateAgent,
   onDeleteAgent,
@@ -141,6 +143,11 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     });
     setModalOpen(true);
   };
+
+  useEffect(() => {
+    if (initialEdit) openEdit(initialEdit);
+  }, [initialEdit]);
+  const [iris, mouth] = faceParts(form.avatarEyes);
 
   // The animation preview walks through every state so the look can be judged in motion.
   useEffect(() => {
@@ -496,14 +503,22 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                         key={eye.id}
                         className="choice-btn"
                         style={{ padding: "6px 8px", minHeight: 34 }}
-                        aria-pressed={form.avatarEyes === eye.id}
-                        onClick={() => setAvatar({ eyes: eye.id })}
+                        aria-pressed={iris === eye.id}
+                        onClick={() => setAvatar({ eyes: faceStyle(eye.id, mouth) })}
                       >
                         {pick(eye.label)}
                       </button>
                     ))}
                   </div>
 
+                  <div className="field-label">{locale === "en" ? "Expression" : "Expressão"}</div>
+                  <div className="choice-grid">
+                    {(["smile","joy","wonder","pout"] as const).map((item, index) =>
+                      <button key={item} type="button" className="choice-btn" aria-pressed={item === mouth}
+                        onClick={() => setAvatar({eyes: faceStyle(iris,item)})}>
+                        {(locale === "en" ? ["Smile","Joy","Wonder","Pout"] : ["Sorriso","Alegria","Surpresa","Biquinho"])[index]}
+                      </button>)}
+                  </div>
                   <div className="field-label">{tr.agents.color}</div>
                   <div className="choice-grid" role="group" aria-label={tr.agents.color}>
                     {ACCENT_PALETTE.map((swatch) => (
