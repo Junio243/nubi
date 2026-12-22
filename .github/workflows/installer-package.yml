@@ -1,0 +1,68 @@
+name: Private installer package
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Numeric ID of the verified GitHub prerelease
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  packages: write
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: ${{ inputs.release_id }}
+    steps:
+      - name: Require green main CI and verify the installer checksums
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push" |
+            jq -e '.workflow_runs[0].conclusion == "success"'
+          gh api "$api/releases/$RELEASE_ID" > release.json
+          jq -e '.prerelease and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+-beta[.][0-9]+$")) and (.assets|length == 9)' release.json
+          tag=$(jq -r .tag_name release.json)
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          mkdir installers
+          while IFS=$'\t' read -r id name digest; do
+            [[ "$name" =~ ^Nubi[a-zA-Z0-9._-]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            gh api -H 'Accept: application/octet-stream' "$api/releases/assets/$id" > "installers/$name"
+            printf '%s  %s\n' "${digest#sha256:}" "$name" >> checksums
+          done < <(jq -r '.assets[] | [.id,.name,.digest] | @tsv' release.json)
+          test "$(wc -l < checksums)" = 9
+          (cd installers && sha256sum -c ../checksums)
+          mv checksums installers/SHA256SUMS
+      - name: Push a private, non-executable installer bundle to GitHub Packages
+        run: |
+          set -euo pipefail
+          package=nubi-desktop-installers
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          image="ghcr.io/$owner/$package:$TAG"
+          endpoint="users/$owner/packages/container/$package"
+          if gh api "$endpoint" > existing.json 2> error.log; then
+            jq -e --arg repo "$GITHUB_REPOSITORY" '.visibility == "private" and .repository.full_name == $repo' existing.json
+          else
+            grep -q 'HTTP 404' error.log
+          fi
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          printf 'FROM scratch\nCOPY . /installers/\n' | docker build -f - -t "$image" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$TAG" \
+            --label "org.opencontainers.image.description=Nubi desktop installers and SHA256SUMS" installers
+          docker push "$image"
+          for attempt in {1..10}; do
+            if gh api "$endpoint" | jq -e --arg repo "$GITHUB_REPOSITORY" 'select(.visibility == "private" and .repository.full_name == $repo) | {visibility,html_url,version_count}'; then
+              exit 0
+            fi
+            sleep 4
+          done
+          exit 1

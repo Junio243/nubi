@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-beta.2
+
+- Ten configurable 3D companions share a WebGL 2 renderer. The launcher tracks activity, supports pointer and keyboard reordering, and stores preferences locally.
+- Vector portraits remain available without WebGL. Active animations respect reduced motion.
+- Windows, Linux and macOS downloads are also distributed in a private installer bundle.
+
 ## 0.1.0-beta.1 (draft)
 
 - Browser sign-in replaces gateway links. Configure allowed origins before upgrading remote clients. Rotate tokens exposed in old URLs or daemon logs.
