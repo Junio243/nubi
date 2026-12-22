@@ -41,6 +41,7 @@ const VALID_TOOLS: &[&str] = &[
     "browser_inspect",
     "mcp_call",
     "github_action",
+    "create_team",
     "automation",
     "gmail_labels",
     "calendar_next",

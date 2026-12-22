@@ -497,7 +497,7 @@ pub(super) fn split_action_blocks(text: &str) -> (String, Vec<AgentActionDirecti
         let after = &rest[start + MARKER.len()..];
         let (block, remainder) = match after.find("```") {
             Some(end) => (&after[..end], &after[end + 3..]),
-            None => { unparsed += 1; break; },
+            None => { unparsed += 1; rest = ""; break; },
         };
         let json = block.trim().trim_start_matches("json").trim();
         match serde_json::from_str::<AgentActionDirective>(json) {

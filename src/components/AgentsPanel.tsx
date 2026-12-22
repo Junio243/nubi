@@ -26,6 +26,7 @@ const TOOL_OPTIONS = [
   "browser_inspect",
   "mcp_call",
   "github_action",
+  "create_team",
   "automation",
   "gmail_labels",
   "calendar_next",

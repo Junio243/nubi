@@ -1,7 +1,18 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type APIRequestContext } from "@playwright/test";
 
 const GATEWAY_URL = process.env.NUBI_E2E_GATEWAY || "http://127.0.0.1:1429";
 const GATEWAY_TOKEN = process.env.NUBI_E2E_TOKEN || "nubi_e2e_test_secret_token";
+
+function client(request: APIRequestContext) {
+  return async (command: string, args: object = {}) => {
+    const response = await request.post(GATEWAY_URL + "/api/rpc", {
+      headers: {Authorization: "Bearer " + GATEWAY_TOKEN}, data: {command,args}
+    });
+    const result = await response.json();
+    expect(result.ok, result.error).toBe(true);
+    return result.data;
+  };
+}
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
@@ -47,19 +58,12 @@ test("starts empty and accepts a goal before any team is activated", async ({pag
 });
 
 test("reorders companions by pointer and keyboard and saves a new expression", async ({page}) => {
-  const rpc = async (command: string, args: object) => {
-    const response = await page.request.post(GATEWAY_URL + "/api/rpc", {
-      headers: {Authorization: "Bearer " + GATEWAY_TOKEN}, data: {command,args}
-    });
-    const result = await response.json();
-    expect(result.ok).toBe(true);
-    return result.data;
-  };
+  const rpc = client(page.request);
   const agentIds = [];
   for (const [i,name] of ["Aurora","Nova","Lyra","Orbit"].entries()) {
     const agent = await rpc("create_agent",{name, role:"Tester",personality:"Curious",
       avatarVariant:["cloud","fox","plant","star"][i],accentColor:"#8B76F6",
-      providerId:"ollama",model:"test",autonomyLevel:"supervised",allowedTools:["write_file"]});
+      providerId:"ollama",model:"test",autonomyLevel:"supervised",allowedTools:["write_file","remember_fact"]});
     agentIds.push(agent.id);
   }
   await rpc("create_room",{title:"Orbit",kind:"team",goal:"Test",agentIds});
@@ -169,14 +173,18 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     await page.getByTestId("chat-send-btn").click();
     await page.getByRole("button",{name:"Approve",exact:true}).click();
     await expect(page.locator('.goal-step[data-phase="verified"]')).toContainText("delivery.md");
-    const headers = { Authorization: "Bearer " + GATEWAY_TOKEN };
-    const agents = await (await page.request.post(GATEWAY_URL+"/api/rpc",{headers,data:{command:"list_agents"}})).json();
-    const awaitedName = (await page.locator(".goal-step small").first().innerText()).split(" · ")[0];
-    const first = agents.data.find((a:{name:string})=>a.name===awaitedName);
-    const file = await page.request.post(GATEWAY_URL+"/api/rpc",{headers,data:{
-      command:"read_workspace_file",args:{agentId:first.id,relativePath:"delivery.md"}
-    }});
-    expect((await file.json()).data.content).toBe("Verified on disk");
+    const rpc = client(page.request);
+    const agents = await rpc("list_agents");
+    const name = (await page.locator(".goal-step small").first().textContent())!.split(" · ")[0];
+    const first = agents.find((a:{name:string})=>a.name===name);
+    const file = await rpc("read_workspace_file",{agentId:first.id,relativePath:"delivery.md"});
+    expect(file.content).toBe("Verified on disk");
+    await page.screenshot({path:"test-results/verified.png",animations:"disabled"});
+    await page.getByTestId("chat-composer-input").fill("/note delivery.md\nNot approved");
+    await page.getByTestId("chat-send-btn").click();
+    await page.getByRole("button",{name:"Deny",exact:true}).click();
+    await expect(page.getByTestId("chat-message-error")).toBeVisible();
+    expect((await rpc("read_workspace_file",{agentId:first.id,relativePath:"delivery.md"})).content).toBe(file.content);
     await page.getByTestId("input-new-memory").fill("Release target is Apache-2.0 cross-platform");
     await page.getByTestId("btn-add-memory").click();
     await expect(page.getByText("Release target is Apache-2.0 cross-platform")).toBeVisible();
@@ -238,4 +246,21 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     await page.getByTestId("tab-automations-templates").click();
     await expect(page.getByText(/Equipe Loja Virtual/i)).toBeVisible();
   });
+});
+
+test("executes a real no-model workflow and reads its output",async ({request})=>{
+  const rpc=client(request);
+  const agent=await rpc("create_agent",{name:"Archivist",role:"Notes",personality:"Concise",
+    avatarVariant:"plant",accentColor:"#8B76F6",providerId:"ollama",model:"unused",
+    autonomyLevel:"balanced",allowedTools:["write_file","remember_fact"]});
+  const agentId=agent.id;
+  const flow=await rpc("create_workflow",{name:"Local delivery",steps:[
+    {id:"save",name:"Save",kind:"write_note",agentId,instructions:"Verified workflow output",notePath:"result.md"},
+    {id:"record",name:"Record",kind:"memory_save",agentId,instructions:"workflowreceipt",conditionKind:"previous_succeeded"}
+  ]});
+  const run=await rpc("run_workflow_now",{id:flow.id});
+  expect(run.status).toBe("completed");
+  expect(run.stepResults.map((step:{status:string})=>step.status)).toEqual(["completed","completed"]);
+  expect((await rpc("read_workspace_file",{agentId,relativePath:"result.md"})).content).toBe("Verified workflow output");
+  expect((await rpc("list_memories",{agentId,query:"workflowreceipt"}))[0].content).toContain("workflowreceipt");
 });

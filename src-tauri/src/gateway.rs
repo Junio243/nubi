@@ -1137,6 +1137,6 @@ mod tests {
         assert_eq!(auth.status(), StatusCode::OK);
         let payload: Value = auth.json().await.unwrap();
         assert_eq!(payload["ok"], true);
-        assert_eq!(payload["data"].as_array().unwrap().len(), 4);
+        assert!(payload["data"].as_array().unwrap().is_empty());
     }
 }

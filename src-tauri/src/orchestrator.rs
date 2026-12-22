@@ -155,14 +155,14 @@ impl NubiCore {
             .collect();
 
         if room_agents.is_empty() {
-            return Ok(vec![user_msg]);
+            return Err(NubiError::Validation("Add an agent before sending a goal".into()));
         }
 
         // Determine target agents:
         // 1. Explicit `@AgentName` mentions in message (supports multiple parallel mentions!)
         // 2. `@team` / `@all` / `@equipe` broadcasts to all agents in the room concurrently
         // 3. Default to the room's primary lead/first agent
-        let lower = content.to_lowercase();
+        let lower = if content.starts_with("/note ") {String::new()} else {content.to_lowercase()};
         let broadcast_all =
             lower.contains("@team") || lower.contains("@all") || lower.contains("@equipe");
 

@@ -32,6 +32,16 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "target_agent,instructions,title",
     ),
     ("list_workflows", "automation", ""),
+    (
+        "create_team",
+        "create_team",
+        "content (goal), category (pt-BR or en)",
+    ),
+    (
+        "draft_workflow",
+        "automation",
+        "content (goal), category (pt-BR or en)",
+    ),
     ("gmail_labels", "gmail_labels", ""),
     ("calendar_next", "calendar_next", ""),
     ("telegram_identity", "telegram_identity", ""),
@@ -51,7 +61,13 @@ fn required(v: &Option<String>) -> NubiResult<&str> {
 }
 fn required_action(q: &str) -> Option<&'static str> {
     let q = q.to_lowercase();
-    if [
+    if q.contains("agende ") || q.starts_with("schedule ") {
+        Some("create_schedule")
+    } else if q.contains("crie uma equipe") || q.contains("create a team") {
+        Some("create_team")
+    } else if q.contains("crie uma automação") || q.contains("create a workflow") {
+        Some("draft_workflow")
+    } else if [
         "save ",
         "salve ",
         "grave ",
@@ -202,7 +218,7 @@ impl NubiCore {
         cancel: &CancelToken,
         sink: DeltaSink<'_>,
     ) -> NubiResult<InferenceOutput> {
-        let mut needs = executable(goal);
+        let mut needs = executable(goal) || required_action(goal).is_some();
         let mut evidence = false;
         let mut completed = std::collections::HashSet::<String>::new();
         let mut seen = std::collections::HashSet::new();
@@ -226,7 +242,7 @@ impl NubiCore {
                 first_token_ms: 0,
             });
         }
-        for _ in 0..LIMIT {
+        for round in 0..LIMIT {
             if cancel.is_cancelled() {
                 return Err(NubiError::Cancelled);
             }
@@ -249,7 +265,10 @@ impl NubiCore {
                 out.prompt_tokens,
                 out.completion_tokens,
             )?;
-            if out.stopped || out.truncated || cancel.is_cancelled() {
+            if cancel.is_cancelled() || out.stopped {
+                return Err(NubiError::Cancelled);
+            }
+            if out.truncated {
                 return Err(NubiError::Validation(
                     "Interrupted generation. No further actions executed.".into(),
                 ));
@@ -272,6 +291,9 @@ impl NubiCore {
                     }
                     "Cannot finish without a successful tool result.".into()
                 } else {
+                    if round + 1 == LIMIT {
+                        break;
+                    }
                     let mut key = serde_json::to_value(&d)?;
                     key["plan"] = Value::Null;
                     if !seen.insert(key.to_string()) {
@@ -295,6 +317,9 @@ impl NubiCore {
             };
             if !evidence {
                 last_error = observation.clone();
+            }
+            if !evidence && bad==0 && !out.content.contains("```nubi-action") && round>0 {
+                return Err(NubiError::Validation("No tool evidence. Clarify the goal or enable a suitable tool.".into()));
             }
             turns.push(ChatTurn {
                 role: "assistant".into(),
@@ -335,7 +360,48 @@ impl NubiCore {
         if cancel.is_cancelled() {
             return Err(NubiError::Cancelled);
         }
-        let review = crate::connectors::SERVICES.contains(&name)
+        // Prepare the exact draft before asking. Never regenerate it after approval.
+        let pt = d.category.as_deref() != Some("en");
+        let blueprint = if name == "create_team" {
+            let mut bp = crate::creator::build_smart_blueprint(
+                required(&d.content)?,
+                pt,
+                &a.provider_id,
+                &a.model,
+                &[],
+                &[],
+            );
+            bp.automations.clear();
+            for member in &mut bp.agents {
+                member.recommended_skills.clear();
+                member.autonomy_level = "supervised".into();
+                member.allowed_tools = vec![
+                    "remember_fact".into(),
+                    "read_file".into(),
+                    "write_file".into(),
+                    "delegate_task".into(),
+                ];
+            }
+            Some(bp)
+        } else {
+            None
+        };
+        let draft = if name == "draft_workflow" {
+            let mut wf = crate::automations::build_smart_workflow_blueprint(
+                required(&d.content)?,
+                pt,
+                std::slice::from_ref(a),
+                room.map(str::to_owned),
+            )
+            .workflow;
+            wf.enabled = false;
+            Some(wf)
+        } else {
+            None
+        };
+        let review = blueprint.is_some()
+            || draft.is_some()
+            || crate::connectors::SERVICES.contains(&name)
             || name == "create_schedule"
             || matches!(
                 name,
@@ -349,6 +415,8 @@ impl NubiCore {
                         .exists()));
         if review {
             let target = match name {
+                "create_team" => serde_json::to_string_pretty(&blueprint)?,
+                "draft_workflow" => serde_json::to_string_pretty(&draft)?,
                 "create_schedule" => json!([d.title, d.instructions, d.arguments]).to_string(),
                 op if crate::connectors::SERVICES.contains(&op) => format!("Read {op}"),
                 "run_command" => required(&d.command)?.to_owned(),
@@ -357,7 +425,7 @@ impl NubiCore {
                 "write_file" => json!([d.path, d.content]).to_string(),
                 _ => required(&d.path)?.to_owned(),
             };
-            if target.len() > 8192 {
+            if target.len() > 16384 {
                 return Err(NubiError::Validation("Approval preview too long".into()));
             }
             let req = self.db.create_permission_request(
@@ -426,7 +494,13 @@ impl NubiCore {
                 .collect::<String>(),
             None,
         )?;
-        let result = if name == "delegate_task" {
+        let result = if let Some(blueprint) = blueprint {
+            crate::creator::activate_team_blueprint(self,ActivateBlueprintRequest{blueprint,activate_automations:false}).map(|r|json!({"room":r.room.id,"agents":r.agents.iter().map(|a|&a.name).collect::<Vec<_>>()}).to_string())
+        } else if let Some(wf) = draft {
+            self.db
+                .create_workflow(wf)
+                .map(|w| json!({"workflow":w.id,"enabled":w.enabled}).to_string())
+        } else if name == "delegate_task" {
             self.invoke_action(a, d, room, team, depth).await
         } else {
             tokio::select! {
@@ -440,7 +514,14 @@ impl NubiCore {
                 room,
                 "verified",
                 name,
-                if name == "write_file" { v } else { "OK" },
+                if matches!(
+                    name,
+                    "write_file" | "create_team" | "create_schedule" | "draft_workflow"
+                ) {
+                    v
+                } else {
+                    "OK"
+                },
                 None,
             )?,
             Err(_) => self.progress(a, room, "failed", name, "No verified result", None)?,

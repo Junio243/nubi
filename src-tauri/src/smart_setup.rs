@@ -984,7 +984,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
 
-        // Mark gemini as ready while seeded agents point to ollama (unverified)
+        core.db.test_agent(&core.workspaces);
         core.db.update_provider_health("gemini", "ready").unwrap();
 
         let report = diagnose_system(&core, "pt-BR").unwrap();

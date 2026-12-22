@@ -265,6 +265,7 @@ pub async fn execute_workflow(
                 let mut attempts = 0u32;
                 let max_attempts = (step.max_retries.min(3) as u32) + 1;
                 let mut last_err = String::new();
+                let mut abort = false;
                 let mut succeeded_text: Option<String> = None;
 
                 while attempts < max_attempts {
@@ -274,7 +275,7 @@ pub async fn execute_workflow(
                             succeeded_text = Some(txt);
                             break;
                         }
-                        Err(err @ (NubiError::PermissionDenied(_) | NubiError::Cancelled)) => { last_err=err.to_string(); break; }
+                        Err(err @ (NubiError::PermissionDenied(_) | NubiError::Cancelled)) => { abort = true; last_err=err.to_string(); break; }
                         Err(err) => {
                             last_err = err.to_string();
                         }
@@ -283,6 +284,9 @@ pub async fn execute_workflow(
 
                 if let Some(txt) = succeeded_text {
                     Ok((txt, attempts, false))
+                } else if abort {
+                    run_status = "failed".into();
+                    Err((last_err,attempts))
                 } else if step.on_error == "fallback_agent" {
                     if let Some(fb_id) = step.fallback_agent_id.as_deref() {
                         if let Some(fb_agent) = agents.iter().find(|a| a.id == fb_id) {
@@ -369,7 +373,7 @@ pub async fn execute_workflow(
                         "status": "failed"
                     }),
                 );
-                if step.on_error != "continue" {
+                if run_status == "failed" || step.on_error != "continue" {
                     run_status = "failed".into();
                     break;
                 }
@@ -382,9 +386,9 @@ pub async fn execute_workflow(
     }
 
     if run_status == "completed" {
-        if any_recovered {
-            run_status = "recovered".into();
-        } else if any_failed {
+        if any_failed {
+            run_status = "failed".into();
+        } else if any_recovered {
             run_status = "recovered".into();
         }
     }
