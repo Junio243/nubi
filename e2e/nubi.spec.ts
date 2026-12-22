@@ -22,6 +22,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     await expect(page.locator("h1.brand-title")).toHaveText("Nubi");
     await expect(page.locator("p.brand-slogan")).toBeVisible();
     await expect(page.locator(".mascot-stage")).toBeVisible();
+    await expect(page.locator(".agent-tile-name").first()).toBeAttached();
     await page.screenshot({ path: "test-results/home.png", animations: "disabled" });
     await page.locator(".mascot-stage").click();
     await expect(page.locator(".nubi-hearts")).toHaveCount(1);
@@ -98,6 +99,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
 
     // Activation opens the newly created team room with its welcome message
     await expect(page.getByText(/Equipe .+ ativada!/i)).toBeVisible();
+    await page.screenshot({ path: "test-results/chat.png", animations: "disabled" });
   });
 
   test("runs Smart Setup scan, generates a no-code workflow, executes it, and verifies run history", async ({
@@ -125,6 +127,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     await page.getByTestId("btn-generate-workflow").click();
 
     await expect(page.getByTestId("workflow-step-0")).toBeVisible();
+    await page.screenshot({ path: "test-results/workflow.png", animations: "disabled" });
     await page.getByTestId("btn-save-workflow").click();
     await page.getByTestId("btn-run-workflow").click();
     await page.getByTestId("tab-automations-runs").click();

@@ -470,6 +470,8 @@ a {
 
 /* A small "cloud dot" marks the current section without relying on color alone. */
 .nav-btn.active::before {
+  position: absolute;
+  left: 4px;
   content: "";
   width: 8px;
   height: 8px;
@@ -2549,7 +2551,7 @@ a {
               radial-gradient(ellipse at 98% 95%, #71daca38, transparent 52%), var(--bg-surface);
 }
 button.mascot-stage { border: none; background: transparent; cursor: pointer; border-radius: 50%; }
-.mascot-stage .nubi-svg { transition: transform .25s var(--ease-spring); }
+.mascot-stage .nubi-svg { position:relative; transition: transform .25s var(--ease-spring); }
 .mascot-stage:is(:hover,:focus-visible) .nubi-svg { transform: rotate(-7deg) scale(1.09); }
 .nubi-hearts { position:absolute; top:8%; color:#c83b76; font-size:23px; pointer-events:none; animation: float-hearts 1.2s ease-out forwards; }
 @keyframes float-hearts { from {transform:translateY(22px) scale(.5)} 65% {opacity:1} to {opacity:0;transform:translateY(-24px) scale(1.3)} }

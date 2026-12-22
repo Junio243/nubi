@@ -104,12 +104,12 @@ const ptBR = {
   overview: {
     headline: "Sua pequena equipe de agentes de IA",
     intro:
-      "Orquestre agentes personalizados com memória contextual FTS5, execução paralela, espaços de trabalho isolados, protocolos ACP/MCP e 12 integrações oficiais.",
+      "Descreva uma meta. O Nubi sugere quem pode ajudar, divide as tarefas e deixa você revisar a equipe antes de começar.",
     openRoom: "Abrir sala da equipe",
     connectAi: "Conectar IA",
     teamTitle: "Equipe pronta para colaborar",
     chat: "Conversar",
-    tipNoProvider: "Conecte um provedor de IA para acordar a equipe. Leva menos de um minuto.",
+    tipNoProvider: "Você já pode montar uma equipe. Para conversar com ela, conecte uma IA.",
     tipAllBusy: "Toda a equipe está trabalhando. Sente-se e relaxe.",
     tipSomeBusy: "Alguns agentes estão respondendo. Você pode continuar escrevendo.",
     tipAfterError: "Algo deu errado na última resposta. Vamos verificar os provedores?",
@@ -521,12 +521,12 @@ const en: typeof ptBR = {
   overview: {
     headline: "Your little team of AI agents",
     intro:
-      "Orchestrate personalized AI agents with persistent FTS5 memory, parallel execution, isolated workspaces, ACP/MCP protocols, and 12 official integrations.",
+      "Describe a goal. Nubi suggests who can help and how to split the work. Review your team before getting started.",
     openRoom: "Open team room",
     connectAi: "Connect AI",
     teamTitle: "Team ready to collaborate",
     chat: "Chat",
-    tipNoProvider: "Connect an AI provider to wake the team up. It takes less than a minute.",
+    tipNoProvider: "You can build your team now. Connect an AI provider to start chatting.",
     tipAllBusy: "The whole team is working. Sit back and relax.",
     tipSomeBusy: "Some agents are replying. You can keep writing.",
     tipAfterError: "Something went wrong with the last reply. Shall we check the providers?",
