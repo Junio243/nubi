@@ -522,6 +522,15 @@ export const App: React.FC = () => {
                 onOpenProviders={() => setNav("integrations")}
                 onOpenTasks={() => setNav("tasks")}
                 onOpenAutomations={() => setNav("automation")}
+                onPersonal={async text=>{
+                  try {
+                    const room=await nubiRpc<ChatRoom>("personal_room");
+                    await refreshCoreState();
+                    setActiveRoomId(room.id);
+                    setNav("rooms");
+                    if(text)await nubiRpc("send_room_message",{roomId:room.id,content:text});
+                  } catch(err){pushToast(String(err),"error");}
+                }}
                 onOpenCreatorWithPrompt={openCreatorWithPrompt}
                 onOpenChatWithAgent={openChatWith}
               />

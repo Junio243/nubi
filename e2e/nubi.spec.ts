@@ -169,7 +169,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
 
     // 6. Verify persistent FTS5 memory creation in Chat Room
     await page.getByTestId("nav-rooms").click();
-    await page.getByTestId("chat-composer-input").fill("/note delivery.md\nVerified on disk");
+    await page.getByTestId("chat-composer-input").fill("Crie o arquivo delivery.md com o texto Verified on disk");
     await page.getByTestId("chat-send-btn").click();
     await page.getByRole("button",{name:"Approve",exact:true}).click();
     await expect(page.locator('.goal-step[data-phase="verified"]')).toContainText("delivery.md");
@@ -180,7 +180,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     const file = await rpc("read_workspace_file",{agentId:first.id,relativePath:"delivery.md"});
     expect(file.content).toBe("Verified on disk");
     await page.screenshot({path:"test-results/verified.png",animations:"disabled"});
-    await page.getByTestId("chat-composer-input").fill("/note delivery.md\nNot approved");
+    await page.getByTestId("chat-composer-input").fill("Create file delivery.md with text Not approved");
     await page.getByTestId("chat-send-btn").click();
     await page.getByRole("button",{name:"Deny",exact:true}).click();
     await expect(page.getByTestId("chat-message-error")).toBeVisible();

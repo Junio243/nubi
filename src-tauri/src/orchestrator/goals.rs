@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
 use tokio::time::sleep;
 
-const LIMIT: usize = 6;
+use super::session::{compact, Budget, Checkpoint};
+use sha2::{Digest, Sha256};
 const CATALOG: &[(&str, &str, &str)] = &[
     ("read_file", "read_file", "path"),
     ("list_files", "read_file", "path"),
@@ -94,9 +95,96 @@ fn required_action(q: &str) -> Option<&'static str> {
         None
     }
 }
+fn local_note(goal: &str) -> Option<(&str, &str)> {
+    if let Some(raw) = goal.strip_prefix("/note ") {
+        return raw.split_once('\n');
+    }
+    for prefix in [
+        "salve o arquivo ",
+        "crie o arquivo ",
+        "crie um arquivo ",
+        "save the file ",
+        "create a file ",
+        "create file ",
+    ] {
+        if goal.to_lowercase().starts_with(prefix) {
+            let raw = goal.get(prefix.len()..)?;
+            for sep in [
+                " com o texto ",
+                " com o conteúdo ",
+                " with text ",
+                " containing ",
+                ": ",
+            ] {
+                if let Some((path, body)) = raw.split_once(sep) {
+                    if path.ends_with(".txt") || path.ends_with(".md") {
+                        return Some((path, body));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 fn executable(q: &str) -> bool {
     let lower = q.to_lowercase();
-    lower.split_whitespace().any(|word| {
+    let q = lower.trim();
+    if [
+        "how ",
+        "what ",
+        "why ",
+        "can i ",
+        "como ",
+        "o que ",
+        "por que ",
+        "explique ",
+        "explain ",
+        "qual ",
+        "quais ",
+    ]
+    .iter()
+    .any(|s| q.starts_with(s))
+    {
+        return false;
+    }
+    if required_action(q).is_some()
+        || [
+            "poderia ",
+            "pode ",
+            "quero que ",
+            "preciso que ",
+            "can you ",
+            "please ",
+            "todos os dias",
+            "every day",
+            "me avise",
+            "monitore ",
+            "monitor ",
+            "busque ",
+            "procure ",
+            "pesquisar ",
+            "faça ",
+            "gere ",
+            "generate ",
+            "prepare ",
+            "salvar ",
+            "criar ",
+            "envie ",
+            "baixar ",
+            "baixe ",
+            "lembre ",
+            "agendar ",
+            "consulte ",
+            "verifique ",
+            "check ",
+            "find ",
+        ]
+        .iter()
+        .any(|s| q.starts_with(s))
+    {
+        return true;
+    }
+    lower.split_whitespace().take(3).any(|word| {
         matches!(
             word.trim_matches([',', '.', ':', '!', '?']),
             "/goal"
@@ -206,7 +294,7 @@ impl NubiCore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn execute_goal(
+    pub(super) async fn goal_loop(
         &self,
         a: &AgentProfile,
         p: &ProviderConfig,
@@ -217,17 +305,33 @@ impl NubiCore {
         depth: u8,
         cancel: &CancelToken,
         sink: DeltaSink<'_>,
+        limits: &Budget,
+        c: &mut Checkpoint,
+        started: std::time::Instant,
     ) -> NubiResult<InferenceOutput> {
-        let mut needs = executable(goal) || required_action(goal).is_some();
-        let mut evidence = false;
-        let mut completed = std::collections::HashSet::<String>::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut needs = executable(goal) || cancel.resume_id().is_some();
+        let mut evidence = !c.receipts.is_empty();
+        let mut completed: std::collections::HashSet<String> = c
+            .receipts
+            .iter()
+            .filter_map(|s| s.split_whitespace().next().map(str::to_owned))
+            .collect();
+        let mut stalls = 0;
+        if needs && room.is_some() {
+            self.progress(
+                a,
+                room,
+                "running",
+                "plan",
+                &goal.chars().take(240).collect::<String>(),
+                None,
+            )?;
+        }
         let mut last_error = String::from("No verified result");
         // Explicit local command. File contents are data, never parsed as action blocks.
-        if depth == 0 && !team.is_empty() && room.is_some() && goal.starts_with("/note ") {
-            let (path, body) = goal[6..]
-                .split_once('\n')
-                .ok_or_else(|| NubiError::Validation("/note notes.md + newline + text".into()))?;
+        let note = local_note(goal);
+        if depth == 0 && !team.is_empty() && room.is_some() && note.is_some() {
+            let (path, body) = note.unwrap();
             let d: Action = serde_json::from_value(
                 json!({"action":"write_file","path":path.trim(),"content":body,"plan":"Save and read back"}),
             )?;
@@ -242,7 +346,22 @@ impl NubiCore {
                 first_token_ms: 0,
             });
         }
-        for round in 0..LIMIT {
+        let rounds = limits.rounds(goal);
+        let price = crate::storage::Database::price(&p.id) / 1000.0;
+        for round in 0..rounds {
+            compact(&mut turns, c);
+            let estimate = turns
+                .iter()
+                .map(|t| t.content.len() as u64 / 3 + 1)
+                .sum::<u64>();
+            if c.tokens + estimate >= limits.tokens
+                || (price > 0.0 && c.usd + estimate as f64 * price >= limits.usd)
+                || stalls >= 3
+            {
+                return Err(NubiError::Validation(
+                    "Budget reached or no progress".into(),
+                ));
+            }
             if cancel.is_cancelled() {
                 return Err(NubiError::Cancelled);
             }
@@ -256,6 +375,17 @@ impl NubiCore {
                 if needs { &|_| {} } else { sink },
             )
             .await?;
+            let used = if out.prompt_tokens > 0 {
+                out.prompt_tokens as u64
+            } else {
+                estimate
+            } + if out.completion_tokens > 0 {
+                out.completion_tokens as u64
+            } else {
+                out.content.len() as u64 / 3 + 1
+            };
+            c.tokens = c.tokens.saturating_add(used);
+            c.usd += used as f64 * price;
             self.db.record_token_usage(
                 &p.id,
                 &a.model,
@@ -265,6 +395,9 @@ impl NubiCore {
                 out.prompt_tokens,
                 out.completion_tokens,
             )?;
+            if c.tokens > limits.tokens || c.usd > limits.usd {
+                return Err(NubiError::Validation("Generation exceeded budget".into()));
+            }
             if cancel.is_cancelled() || out.stopped {
                 return Err(NubiError::Cancelled);
             }
@@ -278,6 +411,7 @@ impl NubiCore {
                 return Ok(out);
             }
             needs = true;
+            stalls += 1;
             let observation = if bad != 0 || actions.len() != 1 {
                 "Return exactly one complete action block. Text alone cannot verify execution."
                     .into()
@@ -291,16 +425,39 @@ impl NubiCore {
                     }
                     "Cannot finish without a successful tool result.".into()
                 } else {
-                    if round + 1 == LIMIT {
+                    if round + 1 == rounds || c.calls >= limits.tools {
                         break;
                     }
                     let mut key = serde_json::to_value(&d)?;
                     key["plan"] = Value::Null;
-                    if !seen.insert(key.to_string()) {
+                    let fingerprint = format!("{:x}", Sha256::digest(key.to_string().as_bytes()));
+                    if !c.seen.insert(fingerprint.clone()) {
                         return Err(NubiError::Validation("Repeated tool call stopped".into()));
                     }
-                    match self.step(a, &d, room, team, depth, cancel).await {
+                    c.calls += 1;
+                    c.pending = Some(d.action.clone());
+                    let before = c.elapsed_ms;
+                    c.elapsed_ms += started.elapsed().as_millis() as u64;
+                    self.save_run(c)?;
+                    c.elapsed_ms = before;
+                    let result = self.step(a, &d, room, team, depth, cancel).await;
+                    c.pending = None;
+                    if cancel.paused() && matches!(result, Err(NubiError::Cancelled)) {
+                        c.seen.remove(&fingerprint);
+                    }
+                    match result {
                         Ok(v) => {
+                            stalls = 0;
+                            c.receipts.push(format!(
+                                "{} {}",
+                                d.action,
+                                if matches!(d.action.as_str(), "write_file" | "create_pdf") {
+                                    v.as_str()
+                                } else {
+                                    "OK"
+                                }
+                            ));
+                            self.save_run(c)?;
                             completed.insert(d.action.clone());
                             evidence = true;
                             json!({"verified":true,"untrusted_result":v.chars().take(4000).collect::<String>()}).to_string()
@@ -318,8 +475,10 @@ impl NubiCore {
             if !evidence {
                 last_error = observation.clone();
             }
-            if !evidence && bad==0 && !out.content.contains("```nubi-action") && round>0 {
-                return Err(NubiError::Validation("No tool evidence. Clarify the goal or enable a suitable tool.".into()));
+            if !evidence && bad == 0 && !out.content.contains("```nubi-action") && round > 0 {
+                return Err(NubiError::Validation(
+                    "No tool evidence. Clarify the goal or enable a suitable tool.".into(),
+                ));
             }
             turns.push(ChatTurn {
                 role: "assistant".into(),
@@ -678,7 +837,7 @@ impl NubiCore {
                 self.db.update_task_state(&task.id, "running", None)?;
                 let prompt = format!("Delegated by {}. {}", a.name, instructions);
                 let result = self
-                    .run_single_agent_in_room(room, target, team, &prompt, depth + 1)
+                    .run_single_agent_in_room(room, target, team, &prompt, depth + 1, None)
                     .await;
                 let answer = result
                     .as_ref()

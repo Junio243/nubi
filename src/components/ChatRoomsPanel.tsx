@@ -17,6 +17,7 @@ import {
   subscribeNubiEvents,
 } from "../api/bridge";
 import { AgentAvatar } from "./MascotWidgets";
+import { GoalControls } from "./GoalControls";
 import { MessageContent } from "./MessageContent";
 import { NubiMascot } from "./NubiMascot";
 import { Brain, MessageCircle, Plug, Plus, Repeat2, Send, Square, Trash2, Users } from "lucide-react";
@@ -184,7 +185,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         }
         if (message.senderKind === "tool") {
           if (parseMessageMeta(message.metadataJson).phase === "approval") void refreshApprovals().catch(() => {});
-          if (message.senderId) setDrafts(prev => ({...prev, [message.senderId!]: {text:"",startedAt:Date.now()}}));
+          if (message.senderId) setDrafts(prev => prev[message.senderId!] ? {...prev, [message.senderId!]: {text:"",startedAt:Date.now()}} : prev);
         } else if (message.senderId) setDrafts((prev) => withoutDraft(prev, message.senderId as string));
         if (loadedRoom.current !== current) {
           earlyMessages.current.push(message);
@@ -606,6 +607,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         </div>
 
         <form className="composer-bar" onSubmit={handleSend}>
+          {roomId && <GoalControls key={roomId} room={roomId} pt={locale==="pt-BR"} onError={onNotify}/>}
           <div className="composer-mentions">
             <span className="composer-mentions-label">{tr.chat.mention}</span>
             <button type="button" className="mention-chip" onClick={() => insertMention("team")}>
@@ -633,10 +635,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             ))}
           </div>
           <div className="composer-row">
-            <button type="button" className="btn btn-sm btn-soft" aria-pressed={input.startsWith("/goal ")}
-              onClick={() => setInput(prev => prev.startsWith("/goal ") ? prev.slice(6) : "/goal " + prev)}>
-              {locale === "pt-BR" ? "Executar" : "Execute"}
-            </button>
+
             {liveAgentIds.length > 0 && (
               <button type="button" className="stop-btn" onClick={handleStop} data-testid="btn-stop-replies">
                 <Square size={11} fill="currentColor" aria-hidden="true" />

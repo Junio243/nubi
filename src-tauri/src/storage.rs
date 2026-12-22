@@ -9,6 +9,13 @@ use std::path::Path;
 use std::sync::Mutex;
 use uuid::Uuid;
 
+pub fn reject_secret(s:&str)->NubiResult<()> {
+    let lower=s.to_lowercase();
+    if ["bearer ","ghp_","github_pat_","sk-proj-","-----begin private key","password=","password:","senha:","senha é ","senha=","api_key=","token=","token:","token é ","password is "].iter().any(|k|lower.contains(k)){
+        return Err(NubiError::Security("Use the vault for secrets".into()))
+    }
+    Ok(())
+}
 pub struct Database {
     conn: Mutex<Connection>,
 }
@@ -39,6 +46,9 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         conn.execute_batch(
             "
+            CREATE TABLE IF NOT EXISTS goal_runs(id TEXT PRIMARY KEY,room TEXT NOT NULL,data TEXT NOT NULL,updated TEXT NOT NULL);
+            UPDATE goal_runs SET data=json_set(data,'$.status',CASE WHEN json_extract(data,'$.pending') IS NULL THEN 'paused' ELSE 'review' END)
+            WHERE json_extract(data,'$.status')='running';
             CREATE TABLE IF NOT EXISTS agents (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -982,6 +992,7 @@ impl Database {
         tags: Vec<String>,
         importance: i32,
     ) -> NubiResult<MemoryEntry> {
+        reject_secret(content)?;
         if content.trim().is_empty() {
             return Err(NubiError::Validation("Memory content cannot be empty".into()));
         }
@@ -1587,14 +1598,7 @@ impl Database {
         prompt_tokens: i64,
         completion_tokens: i64,
     ) -> NubiResult<()> {
-        let cost_per_1k = match provider_id {
-            "ollama" | "lm-studio" => 0.0,
-            "claude-code" => 0.0045,
-            "openai-codex" | "openai-compatible" | "github-copilot" | "cursor" => 0.0025,
-            "gemini" => 0.0012,
-            "grok" => 0.003,
-            _ => 0.002,
-        };
+        let cost_per_1k = Self::price(provider_id);
         let cost_usd = ((prompt_tokens + completion_tokens) as f64 / 1000.0) * cost_per_1k;
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -1759,6 +1763,23 @@ impl Database {
         Ok(())
     }
 
+    pub fn price(id:&str)->f64{match id {"ollama"|"lm-studio"=>0.0,"claude-code"=>0.0045,"openai-codex"|"openai-compatible"|"github-copilot"|"cursor"=>0.0025,"gemini"=>0.0012,"grok"=>0.003,_=>0.002}}
+    pub fn save_checkpoint(&self,id:&str,room:&str,data:&str)->NubiResult<()>{
+        self.conn.lock().unwrap().execute("INSERT OR REPLACE INTO goal_runs VALUES (?1,?2,?3,?4)",params![id,room,data,Utc::now().to_rfc3339()])?;
+        Ok(())
+    }
+    pub fn load_checkpoint(&self,id:&str)->NubiResult<String>{
+        Ok(self.conn.lock().unwrap().query_row("SELECT data FROM goal_runs WHERE id=?1",[id],|r|r.get(0))?)
+    }
+    pub fn claim_checkpoint(&self,id:&str)->NubiResult<String>{
+        self.conn.lock().unwrap().query_row("UPDATE goal_runs SET data=json_set(data,'$.status','running') WHERE id=?1 AND json_extract(data,'$.status')='paused' RETURNING data",[id],|r|r.get(0)).map_err(|_|NubiError::Validation("Only paused goals can resume".into()))
+    }
+    pub fn checkpoints(&self,room:&str)->NubiResult<Vec<serde_json::Value>>{
+        let conn=self.conn.lock().unwrap();
+        let mut stmt=conn.prepare("SELECT data FROM goal_runs WHERE room=?1 AND json_extract(data,'$.status') IN ('running','paused','review') ORDER BY updated DESC LIMIT 50")?;
+        let rows=stmt.query_map([room],|r|r.get::<_,String>(0))?;
+        rows.map(|s|Ok(serde_json::from_str(&s?)?)).collect()
+    }
     pub fn get_setting(&self, key: &str) -> NubiResult<Option<String>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(

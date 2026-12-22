@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 
 mod turns;
 mod goals;
+pub mod session;
 
 #[derive(Clone)]
 pub struct NubiCore {
@@ -134,6 +135,7 @@ impl NubiCore {
             return Err(NubiError::Validation("Message cannot be empty".into()));
         }
 
+        crate::storage::reject_secret(content)?;
         let room = self.db.get_room(room_id)?;
         let user_msg = self.db.append_message(
             room_id,
@@ -191,7 +193,7 @@ impl NubiCore {
             let user_text = content.trim().to_string();
             let teammates = room_agents.clone();
             join_set.spawn(async move {
-                core.run_single_agent_in_room(&r_id, &agent, &teammates, &user_text, 0)
+                core.run_single_agent_in_room(&r_id, &agent, &teammates, &user_text, 0,None)
                     .await
             });
         }

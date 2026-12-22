@@ -2581,3 +2581,11 @@ button.mascot-stage { border: none; background: transparent; cursor: pointer; bo
 .goal-step[data-phase=verified] { border-color: #42ad91; }
 .goal-step[data-phase=failed] { border-color: #df6589; }
 .composer-row textarea.input { resize: vertical; height: auto; }
+
+.goal-controls,.goal-options,.goal-meter {display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:.79rem}
+.goal-controls {max-height:150px;overflow:auto}
+.goal-options label {width:100px}
+.goal-options select.input {width:auto}
+.goal-meter {flex:1;overflow-wrap:anywhere}
+.launcher-quick-bar {flex-wrap:wrap}
+.launcher-quick-input {min-width:180px}

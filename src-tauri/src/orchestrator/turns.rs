@@ -77,6 +77,9 @@ fn turn_scope(room_id: Option<&str>) -> &str {
 
 impl NubiCore {
     /// Stops every turn running in `room_id` (every task turn when `None`). Returns how many.
+    pub fn pause_room(&self,room:&str)->usize{
+        self.active_turns.lock().unwrap().iter().filter(|(k,_)|k.starts_with(&format!("{room}:"))).flat_map(|(_,v)|v).map(|t|t.cancel.pause()).count()
+    }
     pub fn cancel_turns(&self, room_id: Option<&str>) -> usize {
         let prefix = format!("{}:", turn_scope(room_id));
         self.active_turns
@@ -173,10 +176,12 @@ impl NubiCore {
         teammates: &'a [AgentProfile],
         trigger_query: &'a str,
         delegation_depth: u8,
+        resume: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = NubiResult<Vec<RoomMessage>>> + Send + 'a>> {
         Box::pin(async move {
             let key = format!("{room_id}:{}", agent.id);
-            let turn = self.register_turn(&key);
+            let mut turn = self.register_turn(&key);
+            turn.cancel.2=resume.map(str::to_owned);
 
             // A delegated turn must never wait on a sibling that might be waiting for us.
             let gate = if delegation_depth == 0 {

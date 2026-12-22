@@ -184,6 +184,34 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 }),
             })
         }
+        "personal_room"=>{
+            if let Some(id)=core.db.get_setting("personal_room")?{
+                if let Ok(r)=core.db.get_room(&id){
+                    if r.agent_ids.first().is_some_and(|id|core.db.get_agent(id).is_ok()){return Ok(json!(r))}
+                }
+            }
+            let providers=core.db.list_providers(|k|core.vault.has_secret(k))?;
+            let p=providers.iter().filter(|p|p.enabled).find(|p|p.last_status=="ready"||p.has_secret)
+                .or_else(||providers.iter().find(|p|p.enabled && p.id=="ollama")).ok_or_else(||NubiError::Validation("Connect a provider".into()))?;
+            let a=core.db.create_agent(serde_json::from_value(json!({
+                "name":"Nubi","role":"Personal assistant","personality":"Warm, precise, proactive. Ask for clarification when details are missing.",
+                "avatarVariant":"nubi-core","accentColor":"#8B76F6","providerId":p.id,"model":p.default_model,
+                "autonomyLevel":"supervised","allowedTools":["remember_fact","read_file","write_file","browser_inspect","github_action","automation","create_team","delegate_task"]
+            }))?,&core.workspaces)?;
+            let r=core.db.create_room(CreateRoomInput{title:"Nubi".into(),kind:"direct".into(),goal:String::new(),agent_ids:vec![a.id]})?;
+            core.db.set_setting("personal_room",&r.id)?;
+            core.emit_event("agents.changed",json!({}));
+            Ok(json!(r))
+        }
+        "goal_budget"=>Ok(json!(core.budget()?)),
+        "set_goal_budget"=>{
+            let b=serde_json::from_value::<crate::orchestrator::session::Budget>(args)?.validated()?;
+            core.db.set_setting("goal_budget",&serde_json::to_string(&b)?)?;
+            Ok(json!(b))
+        }
+        "goal_runs"=>Ok(json!(core.db.checkpoints(&req_str(&args,"roomId")?)?)),
+        "pause_goal"=>Ok(json!(core.pause_room(&req_str(&args,"roomId")?))),
+        "resume_goal"=>Ok(json!(core.resume_run(&req_str(&args,"id")?).await?)),
         "cancel_turns" => {
             let room_id = opt_str(&args, "roomId");
             Ok(json!({ "cancelled": core.cancel_turns(room_id.as_deref()) }))
