@@ -1,0 +1,17 @@
+title = "Nubi gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore generated/vendor build artifacts, local logs, and known public CI test fixtures"
+paths = [
+  '''node_modules/''',
+  '''dist/''',
+  '''src-tauri/target/''',
+  '''test-results/''',
+  '''\.log$''',
+]
+regexes = [
+  '''nubi_e2e_test_secret_token''',
+]

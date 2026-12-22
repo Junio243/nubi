@@ -55,7 +55,30 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Nubi v__VERSION__ — Your little team of AI agents"
-          releaseBody: "Cross-platform installers for Windows (.msi / .exe), macOS (.dmg / .app), and Linux (.deb / .rpm / .AppImage)."
+          releaseBody: "Experimental pre-release installers for Windows (.msi / .exe), macOS (.dmg / .app.tar.gz), and Linux (.deb / .rpm / .AppImage). Note: installers are NOT digitally signed (macOS builds are not notarized). Verify downloads with SHA256SUMS.txt. See CHANGELOG.md and docs/releases/v__VERSION__.md for details."
           releaseDraft: true
           prerelease: true
           args: ${{ matrix.args }}
+
+  checksums:
+    needs: release-tauri
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate and upload SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$TAG" != v* ]]; then
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          mkdir -p release-assets
+          gh release download "$TAG" -R "${{ github.repository }}" --dir release-assets --pattern '*' --skip-existing
+          rm -f release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum -- * > ../SHA256SUMS.txt)
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt -R "${{ github.repository }}" --clobber
