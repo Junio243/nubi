@@ -653,7 +653,7 @@ function ConnectorSettings({locale,onNotify}:Pick<WorkspaceAndGitHubPanelProps,"
   const configured=items.find(x=>x.name===selected)?.configured;
   return <details className="card">
     <summary>{pt?"Conexões de agentes":"Agent connections"} · Gmail, Calendar, Drive, Telegram, Discord</summary>
-    <p>{pt?"Google usa token de acesso OAuth. Discord e Telegram usam token de bot. Autorize cada leitura do agente no chat.":"Use a Google OAuth access token or a Discord or Telegram bot token. Approve each agent read in chat."}</p>
+    <p>{pt?"Use OAuth do Google ou um token de bot do Discord ou Telegram. Habilite a permissão de API no agente e revise cada operação no chat.":"Use Google OAuth or a Discord or Telegram bot token. Enable the API permission on the agent and review each operation in chat."}</p>
     <select className="input" disabled={busy} aria-label={pt?"Conexão":"Connection"} value={selected} onChange={e=>{choose(e.target.value);setToken("")}}>
       {items.map(i=><option key={i.name} value={i.name}>{i.name} {i.configured?"✓":""}</option>)}
     </select>

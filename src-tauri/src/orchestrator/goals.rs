@@ -92,6 +92,8 @@ fn required_action(q: &str) -> Option<&'static str> {
         "write a file",
         "crie um arquivo",
         "create a file",
+        "create the file",
+        "crie o arquivo",
     ]
     .iter()
     .any(|s| q.contains(s))
@@ -144,11 +146,11 @@ fn obligations(goal: &str) -> Vec<&'static str> {
         }
     }
     if has(&["crie ", "create ", "abra ", "open "]) {
-        if has(&["pull request", " um pr ", " a pr "]) {
-            required.push("github.pr")
-        }
         if q.contains("branch") {
             required.push("github.branch")
+        }
+        if has(&["pull request", " um pr ", " a pr "]) {
+            required.push("github.pr")
         }
         if q.contains("issue") {
             required.push("github.issue")
@@ -187,6 +189,7 @@ fn local_note(goal: &str) -> Option<(&str, &str)> {
         "save the file ",
         "create a file ",
         "create file ",
+        "create the file ",
     ] {
         if goal.to_lowercase().starts_with(prefix) {
             let raw = goal.get(prefix.len()..)?;
@@ -194,6 +197,7 @@ fn local_note(goal: &str) -> Option<(&str, &str)> {
                 " com o texto ",
                 " com o conteúdo ",
                 " with text ",
+                " with the text ",
                 " containing ",
                 ": ",
             ] {
@@ -550,7 +554,20 @@ impl NubiCore {
                     let result = self.step(a, &d, room, team, depth, cancel).await;
                     c.pending = None;
                     if cancel.paused() && matches!(result, Err(NubiError::Cancelled)) {
-                        c.seen.remove(&fingerprint);
+                        if matches!(
+                            d.action.as_str(),
+                            "read_file"
+                                | "list_files"
+                                | "recall"
+                                | "list_schedules"
+                                | "list_workflows"
+                                | "browser_inspect"
+                                | "github_list"
+                        ) {
+                            c.seen.remove(&fingerprint);
+                        } else {
+                            c.pending = Some(d.action.clone());
+                        }
                     }
                     match result {
                         Ok(v) => {
@@ -778,6 +795,11 @@ impl NubiCore {
         {
             return Err(NubiError::PermissionDenied(name.into()));
         }
+        if matches!(name, "remember_fact" | "recall")
+            && self.db.get_setting("memory_off")?.as_deref() == Some("true")
+        {
+            return Err(NubiError::PermissionDenied("Memory disabled".into()));
+        }
         self.set_phase(
             a,
             room,
@@ -816,6 +838,17 @@ impl NubiCore {
             }
         };
         match &result {
+            Ok(v) if name == "browser" => {
+                let info: Value = serde_json::from_str(v)?;
+                self.progress(
+                    a,
+                    room,
+                    "verified",
+                    name,
+                    &json!({"source":info["source"],"files":info["files"]}).to_string(),
+                    None,
+                )?
+            }
             Ok(v) => self.progress(
                 a,
                 room,

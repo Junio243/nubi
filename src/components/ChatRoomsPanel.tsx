@@ -759,7 +759,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           </form>
 
           <label><input type="checkbox" checked={memoryOff} onChange={e=>nubiRpc<boolean>("memory_privacy",{disabled:e.target.checked}).then(setMemoryOff).catch(e=>onNotify(String(e)))}/>
-            {locale==="pt-BR"?"Pausar memória dos agentes":"Pause agent memory"}</label>
+            {locale==="pt-BR"?"Pausar memória dos agentes":"Pause memory for all agents"}</label>
           <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
             {memories.slice(0, 12).map((mem) => (
               <div key={mem.id} className="memory-card">

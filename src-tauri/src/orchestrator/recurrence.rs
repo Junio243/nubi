@@ -20,6 +20,14 @@ pub fn due(job: &ScheduledJob, now: DateTime<Local>) -> Option<bool> {
     )
 }
 
+pub(super) fn weekly(query: &str) -> bool {
+    matches!(
+        query.to_lowercase().trim_end_matches(['.', '!', ' ']),
+        "crie um relatório semanal das minhas atividades"
+            | "create a weekly report of my activities"
+    )
+}
+
 pub(super) fn parse(goal: &str) -> NubiResult<Option<Action>> {
     let q = goal.to_lowercase();
     if q.contains("github") && (q.starts_with("monitore ") || q.starts_with("monitor ")) {
@@ -40,9 +48,9 @@ pub(super) fn parse(goal: &str) -> NubiResult<Option<Action>> {
             "GitHub Actions · owner/repo? (e.g. Junio243/nubi)".into(),
         ));
     }
-    if q.starts_with("crie um relatório semanal") || q.starts_with("create a weekly report") {
+    if weekly(&q) {
         return Ok(Some(serde_json::from_value(
-            json!({"action":"create_schedule","title":goal,"instructions":goal,"arguments":{"interval_seconds":604800}}),
+            json!({"action":"create_schedule","title":goal,"instructions":goal,"arguments":{"interval_seconds":604800,"report":"7 days · local agent task counts / contagem de tarefas do agente"}}),
         )?));
     }
     for (prefix, op) in [
@@ -110,6 +118,42 @@ mod tests {
             .unwrap();
         assert_eq!(d.arguments.unwrap()["interval_seconds"], 604800);
     }
+    #[tokio::test]
+    async fn scheduled_activity_reads_persisted_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = crate::orchestrator::NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let mut a = core.db.test_agent(&core.workspaces);
+        a.allowed_tools.push("automation".into());
+        let input = serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
+        let a = core.db.create_agent(input, &core.workspaces).unwrap();
+        let t = core
+            .db
+            .create_task(None, None, &a.id, &a.name, "test", "test", None)
+            .unwrap();
+        core.db
+            .update_task_state(&t.id, "completed", Some("ok"))
+            .unwrap();
+        let j = core
+            .db
+            .create_schedule(
+                "weekly",
+                "",
+                604800,
+                &a.id,
+                None,
+                "Crie um relatório semanal das minhas atividades.",
+                true,
+            )
+            .unwrap();
+        let report = core.run_scheduled_job_now(&j.id).await.unwrap();
+        assert!(report.contains("1 concluídas"));
+        assert!(core
+            .db
+            .get_setting(&format!("schedule-start:{}", j.id))
+            .unwrap()
+            .is_some());
+    }
+
     #[test]
     fn daily_is_local_and_does_not_repeat() {
         let d = parse("Todos os dias às 8h, leia meus e-mails")

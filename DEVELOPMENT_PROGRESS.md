@@ -26,3 +26,6 @@ Acrescentei o monitor autorizado do Actions por repositório (polling de cinco m
 
 ## Etapa 6
 Versões de npm, Cargo, Tauri, WiX, README e formulário de bug atualizadas. Em ci.yml e release.yml, e2e/installed-linux.sh instala o pacote no runner Ubuntu, carrega o worker do pacote, inicia a aplicação com perfil XDG limpo e verifica quatro tabelas do SQLite. O PR anterior passou também em 51188368800. Próximo passo — conferir a execução desse teste na branch e corrigir qualquer falha antes da integração.
+
+## Etapa 7
+CI 51189446301 detectou a ordem incorreta dos recibos de branch e PR no novo teste. Corrigi a ordem e ampliei o exemplo em inglês. Persisti o instante inicial de intervalos no SQLite e derivei o resumo semanal de contagens reais de tarefas do agente. O chat mostra a origem e os arquivos do navegador. A pausa de memória é global e a permissão individual também bloqueia a busca automática. Testes locais de frontend 34/34 e build Vite passaram, com alerta de tamanho de chunk. Próximo passo — nova matriz e validação do .deb.

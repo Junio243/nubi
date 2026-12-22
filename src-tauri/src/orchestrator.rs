@@ -267,14 +267,19 @@ impl NubiCore {
         teammates: &[AgentProfile],
         user_query: &str,
     ) -> String {
-        let memories =
-            if self.db.get_setting("memory_off").ok().flatten().as_deref() == Some("true") {
-                vec![]
-            } else {
-                self.db
-                    .query_memories(Some(&agent.id), Some(user_query), 6)
-                    .unwrap_or_default()
-            };
+        let memories = if !agent.allowed_tools.iter().any(|t| t == "remember_fact")
+            || self
+                .db
+                .get_setting("memory_off")
+                .map(|v| v.as_deref() == Some("true"))
+                .unwrap_or(true)
+        {
+            vec![]
+        } else {
+            self.db
+                .query_memories(Some(&agent.id), Some(user_query), 6)
+                .unwrap_or_default()
+        };
         let skills: Vec<SkillEntry> = self
             .db
             .list_skills()
@@ -325,7 +330,6 @@ impl NubiCore {
     pub fn spawn_scheduler_loop(&self) {
         let core = self.clone();
         tokio::spawn(async move {
-            let mut first_seen = HashMap::new();
             let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(20));
             loop {
                 ticker.tick().await;
@@ -334,14 +338,23 @@ impl NubiCore {
                     Err(_) => continue,
                 };
                 let now = chrono::Utc::now();
-                first_seen.retain(|id, _| jobs.iter().any(|j| j.enabled && &j.id == id));
                 for job in jobs.into_iter().filter(|j| j.enabled) {
                     let due = recurrence::due(&job, now.with_timezone(&chrono::Local))
                         .unwrap_or_else(|| match job.last_run_at.as_deref() {
                             None => {
-                                (now - *first_seen.entry(job.id.clone()).or_insert(now))
-                                    .num_seconds()
-                                    >= job.interval_seconds
+                                let key = format!("schedule-start:{}", job.id);
+                                let start = core
+                                    .db
+                                    .get_setting(&key)
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|v| v.parse::<i64>().ok());
+                                if let Some(ts) = start {
+                                    now.timestamp().saturating_sub(ts) >= job.interval_seconds
+                                } else {
+                                    let _ = core.db.set_setting(&key, &now.timestamp().to_string());
+                                    false
+                                }
                             }
                             Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
                                 .map(|last| {
@@ -439,6 +452,22 @@ impl NubiCore {
             return Ok(summary);
         }
 
+        if recurrence::weekly(&job.prompt) && job.interval_seconds == 604800 {
+            let agent = self.db.get_agent(&job.agent_id)?;
+            if !agent.allowed_tools.iter().any(|t| t == "automation") {
+                self.db.toggle_schedule(&job.id, false)?;
+                return Err(NubiError::PermissionDenied("automation".into()));
+            }
+            let summary = self
+                .db
+                .weekly_activity(&agent.id, job.prompt.to_lowercase().starts_with("crie"))?;
+            self.db.mark_schedule_ran(&job.id, &summary)?;
+            self.db.push_notification(&job.name, &summary, "schedule")?;
+            self.db
+                .record_audit(&agent.name, "weekly.report", &job.id, &summary, "info")?;
+            self.emit_event("schedule.executed", json!({"scheduleId":job.id}));
+            return Ok(summary);
+        }
         let items = vec![ParallelTaskItemInput {
             agent_id: job.agent_id.clone(),
             title: format!("[Scheduled] {}", job.name),

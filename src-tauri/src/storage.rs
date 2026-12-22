@@ -1408,6 +1408,15 @@ impl Database {
         Ok(())
     }
 
+    pub fn weekly_activity(&self,agent:&str,pt:bool)->NubiResult<String>{
+        let conn=self.conn.lock().unwrap();
+        let (total,completed,failed):(i64,i64,i64)=conn.query_row(
+            "SELECT COUNT(*),COUNT(CASE WHEN status='completed' THEN 1 END),COUNT(CASE WHEN status='failed' THEN 1 END) FROM tasks WHERE assigned_agent_id=?1 AND datetime(created_at)>=datetime('now','-7 days')",
+            params![agent],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        Ok(if pt {format!("7 dias · {total} tarefas do agente · {completed} concluídas · {failed} com falha")}
+        else{format!("7 days · {total} agent tasks · {completed} completed · {failed} failed")})
+    }
+
     // --- Schedules ---
     pub fn list_schedules(&self) -> NubiResult<Vec<ScheduledJob>> {
         let conn = self.conn.lock().unwrap();
@@ -1461,6 +1470,7 @@ impl Database {
                 ],
             )?;
         }
+        self.set_setting(&format!("schedule-start:{id}"),&Utc::now().timestamp().to_string())?;
         Ok(ScheduledJob {
             id,
             name: name.trim().into(),
