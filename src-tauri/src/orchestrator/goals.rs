@@ -411,7 +411,7 @@ impl NubiCore {
             .iter()
             .filter_map(|s| s.split_whitespace().next().map(str::to_owned))
             .collect();
-        let mut stalls = 0;
+        let mut stalls: usize = 0;
         if needs && room.is_some() {
             self.progress(
                 a,
@@ -543,68 +543,70 @@ impl NubiCore {
                     key["plan"] = Value::Null;
                     let fingerprint = format!("{:x}", Sha256::digest(key.to_string().as_bytes()));
                     if !c.seen.insert(fingerprint.clone()) {
-                        return Err(NubiError::Validation("Repeated tool call stopped".into()));
-                    }
-                    c.calls += 1;
-                    c.pending = Some(d.action.clone());
-                    let before = c.elapsed_ms;
-                    c.elapsed_ms += started.elapsed().as_millis() as u64;
-                    self.save_run(c)?;
-                    c.elapsed_ms = before;
-                    let result = self.step(a, &d, room, team, depth, cancel).await;
-                    c.pending = None;
-                    if cancel.paused() && matches!(result, Err(NubiError::Cancelled)) {
-                        if matches!(
-                            d.action.as_str(),
-                            "read_file"
-                                | "list_files"
-                                | "recall"
-                                | "list_schedules"
-                                | "list_workflows"
-                                | "browser_inspect"
-                                | "github_list"
-                        ) {
-                            c.seen.remove(&fingerprint);
-                        } else {
-                            c.pending = Some(d.action.clone());
+                        stalls = stalls.saturating_sub(1);
+                        "This exact tool call was already attempted and was not repeated to avoid duplicate effects. Use the previous observation if available, or choose different arguments, another tool, or another strategy. Do not claim success without evidence.".into()
+                    } else {
+                        c.calls += 1;
+                        c.pending = Some(d.action.clone());
+                        let before = c.elapsed_ms;
+                        c.elapsed_ms += started.elapsed().as_millis() as u64;
+                        self.save_run(c)?;
+                        c.elapsed_ms = before;
+                        let result = self.step(a, &d, room, team, depth, cancel).await;
+                        c.pending = None;
+                        if cancel.paused() && matches!(result, Err(NubiError::Cancelled)) {
+                            if matches!(
+                                d.action.as_str(),
+                                "read_file"
+                                    | "list_files"
+                                    | "recall"
+                                    | "list_schedules"
+                                    | "list_workflows"
+                                    | "browser_inspect"
+                                    | "github_list"
+                            ) {
+                                c.seen.remove(&fingerprint);
+                            } else {
+                                c.pending = Some(d.action.clone());
+                            }
                         }
-                    }
-                    match result {
-                        Ok(v) => {
-                            stalls = 0;
-                            let receipt =
-                                if crate::actions::OPS.iter().any(|(n, _, _)| *n == d.action) {
-                                    format!(
-                                        "{}.{}",
-                                        d.action,
-                                        d.arguments
-                                            .as_ref()
-                                            .and_then(|v| v["op"].as_str())
-                                            .unwrap_or("")
-                                    )
-                                } else {
-                                    d.action.clone()
-                                };
-                            c.receipts.push(format!(
-                                "{} {}",
-                                receipt,
-                                if matches!(d.action.as_str(), "write_file" | "create_pdf") {
-                                    v.as_str()
-                                } else {
-                                    "OK"
-                                }
-                            ));
-                            self.save_run(c)?;
-                            completed.insert(receipt);
-                            evidence = true;
-                            json!({"verified":true,"untrusted_result":v.chars().take(4000).collect::<String>()}).to_string()
-                        }
-                        Err(e @ (NubiError::PermissionDenied(_) | NubiError::Cancelled)) => {
-                            return Err(e)
-                        }
-                        Err(e) => {
-                            evidence = false;
-                            format!("Tool failed. Correct the arguments or stop. {e}")
+                        match result {
+                            Ok(v) => {
+                                stalls = 0;
+                                let receipt =
+                                    if crate::actions::OPS.iter().any(|(n, _, _)| *n == d.action) {
+                                        format!(
+                                            "{}.{}",
+                                            d.action,
+                                            d.arguments
+                                                .as_ref()
+                                                .and_then(|v| v["op"].as_str())
+                                                .unwrap_or("")
+                                        )
+                                    } else {
+                                        d.action.clone()
+                                    };
+                                c.receipts.push(format!(
+                                    "{} {}",
+                                    receipt,
+                                    if matches!(d.action.as_str(), "write_file" | "create_pdf") {
+                                        v.as_str()
+                                    } else {
+                                        "OK"
+                                    }
+                                ));
+                                self.save_run(c)?;
+                                completed.insert(receipt);
+                                evidence = true;
+                                json!({"verified":true,"untrusted_result":v.chars().take(4000).collect::<String>()}).to_string()
+                            }
+                            Err(e @ (NubiError::PermissionDenied(_) | NubiError::Cancelled)) => {
+                                return Err(e)
+                            }
+                            Err(e) => {
+                                self.save_run(c)?;
+                                format!("Tool failed. Correct the arguments or choose another tool or strategy. Previously verified results remain available. {e}")
+                            }
                         }
                     }
                 }
@@ -1241,6 +1243,81 @@ mod tests {
         }
         assert!(!executable("Como criar um arquivo?"));
         assert!(executable("Poderia gerar um relatório?"));
+    }
+
+    #[tokio::test]
+    async fn repeated_failed_action_recovers_without_losing_verified_results() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let a = core.db.test_agent(&core.workspaces);
+        let mut p = core.db.get_provider("lm-studio", |_| false).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        p.base_url = format!("http://{}", listener.local_addr().unwrap());
+        let observations = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = observations.clone();
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |Json(req): Json<Value>| {
+                let i = recorded.lock().unwrap().len();
+                let action = match i {
+                    0 => json!({"action":"write_file","path":"first.txt","content":"preserved"}),
+                    1 | 2 => json!({"action":"write_file","path":"../blocked.txt","content":"unsafe"}),
+                    3 => json!({"action":"write_file","path":"second.txt","content":"recovered"}),
+                    4 => json!({"action":"finish","content":"Both verified files are ready."}),
+                    _ => panic!("Unexpected model request"),
+                };
+                let last_message = req["messages"]
+                    .as_array()
+                    .and_then(|messages| messages.last())
+                    .and_then(|message| message["content"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                recorded.lock().unwrap().push(last_message);
+                async move {
+                    Json(json!({"choices":[{"message":{"content":format!("```nubi-action\n{action}\n```")},"finish_reason":"stop"}]}))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let result = core
+            .execute_goal(
+                &a,
+                &p,
+                vec![ChatTurn {
+                    role: "user".into(),
+                    content: "Create a file and recover from tool errors".into(),
+                }],
+                "Create a file and recover from tool errors",
+                None,
+                &[],
+                0,
+                &CancelToken::default(),
+                &|_| {},
+            )
+            .await;
+        server.abort();
+        assert_eq!(result.unwrap().content, "Both verified files are ready.");
+        assert_eq!(
+            core.workspaces
+                .read_text_file(Path::new(&a.workspace_path), "first.txt")
+                .unwrap(),
+            "preserved"
+        );
+        assert_eq!(
+            core.workspaces
+                .read_text_file(Path::new(&a.workspace_path), "second.txt")
+                .unwrap(),
+            "recovered"
+        );
+        assert!(!Path::new(&a.workspace_path)
+            .parent()
+            .unwrap()
+            .join("blocked.txt")
+            .exists());
+        let observations = observations.lock().unwrap();
+        assert_eq!(observations.len(), 5);
+        assert!(observations[3].contains("already attempted"));
     }
 
     #[tokio::test]
