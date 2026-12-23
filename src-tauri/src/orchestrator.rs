@@ -348,23 +348,16 @@ impl NubiCore {
         agent: &AgentProfile,
         teammates: &[AgentProfile],
         user_query: &str,
-    ) -> String {
-        let memories = if self
-            .db
-            .get_setting("memory_off")
-            .map(|v| v.as_deref() == Some("true"))
-            .unwrap_or(true)
-        {
+    ) -> NubiResult<String> {
+        let memories = if self.db.get_setting("memory_off")?.as_deref() == Some("true") {
             vec![]
         } else {
             self.db
-                .query_memories(Some(&agent.id), Some(user_query), 6)
-                .unwrap_or_default()
+                .query_memories(Some(&agent.id), Some(user_query), 6)?
         };
         let skills: Vec<SkillEntry> = self
             .db
-            .list_skills()
-            .unwrap_or_default()
+            .list_skills()?
             .into_iter()
             .filter(|s| s.installed && s.enabled)
             .collect();
@@ -404,7 +397,7 @@ impl NubiCore {
         }
 
         prompt.push_str(&self.tool_prompt(agent));
-        prompt
+        Ok(prompt)
     }
 
     /// Starts the background proactive & cron task scheduler loop.
@@ -779,58 +772,20 @@ mod memory_tests {
         assert!(explicit_automatic_memories("My name is password=secret").is_empty());
     }
 
-    #[cfg(test)]
-    mod scheduler_tests {
-        use super::*;
+    #[test]
+    fn system_prompt_propagates_memory_and_skill_lookup_failures() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let agent = core.db.test_agent(&core.workspaces);
+        rusqlite::Connection::open(tmp.path().join("nubi.sqlite"))
+            .unwrap()
+            .execute("DROP TABLE skills", [])
+            .unwrap();
 
-        #[test]
-        fn scheduled_failures_are_persisted_and_notified() {
-            std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
-            let tmp = tempfile::tempdir().unwrap();
-            let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
-            let scheduled = core
-                .db
-                .create_schedule(
-                    "Retry later",
-                    "",
-                    300,
-                    "missing-agent",
-                    None,
-                    "run task",
-                    true,
-                )
-                .unwrap();
-            let mut events = core.event_tx.subscribe();
-
-            core.report_scheduler_failure(
-                ScheduledTaskKind::Schedule,
-                &scheduled.id,
-                "Provider unavailable",
-                false,
-                false,
-            );
-
-            let saved = core
-                .db
-                .list_schedules()
-                .unwrap()
-                .into_iter()
-                .find(|job| job.id == scheduled.id)
-                .unwrap();
-            assert!(saved.last_run_at.is_some());
-            assert_eq!(
-                saved.last_result.as_deref(),
-                Some("Failed: Provider unavailable")
-            );
-            assert_eq!(
-                core.db.list_notifications().unwrap()[0].body,
-                "Provider unavailable"
-            );
-            assert_eq!(
-                events.try_recv().unwrap()["topic"],
-                "scheduler.execution_failed"
-            );
-        }
+        assert!(core
+            .build_agent_system_prompt(&agent, &[], "test query")
+            .is_err());
     }
 
     #[tokio::test]
@@ -924,5 +879,59 @@ mod memory_tests {
         assert!(memories
             .iter()
             .all(|memory| !memory.content.contains("Ana")));
+    }
+}
+
+#[cfg(test)]
+mod scheduler_tests {
+    use super::*;
+
+    #[test]
+    fn scheduled_failures_are_persisted_and_notified() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let scheduled = core
+            .db
+            .create_schedule(
+                "Retry later",
+                "",
+                300,
+                "missing-agent",
+                None,
+                "run task",
+                true,
+            )
+            .unwrap();
+        let mut events = core.event_tx.subscribe();
+
+        core.report_scheduler_failure(
+            ScheduledTaskKind::Schedule,
+            &scheduled.id,
+            "Provider unavailable",
+            false,
+            false,
+        );
+
+        let saved = core
+            .db
+            .list_schedules()
+            .unwrap()
+            .into_iter()
+            .find(|job| job.id == scheduled.id)
+            .unwrap();
+        assert!(saved.last_run_at.is_some());
+        assert_eq!(
+            saved.last_result.as_deref(),
+            Some("Failed: Provider unavailable")
+        );
+        assert_eq!(
+            core.db.list_notifications().unwrap()[0].body,
+            "Provider unavailable"
+        );
+        assert_eq!(
+            events.try_recv().unwrap()["topic"],
+            "scheduler.execution_failed"
+        );
     }
 }

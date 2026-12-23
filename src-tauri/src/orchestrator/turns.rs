@@ -217,7 +217,7 @@ impl NubiCore {
         );
 
         let history = self.db.list_messages(room_id)?;
-        let system_prompt = self.build_agent_system_prompt(agent, teammates, trigger_query);
+        let system_prompt = self.build_agent_system_prompt(agent, teammates, trigger_query)?;
         let mut turns = vec![ChatTurn {
             role: "system".into(),
             content: system_prompt,
@@ -422,18 +422,41 @@ impl NubiCore {
                     .get_provider(&agent.provider_id, |key| core.vault.has_secret(key));
                 match provider {
                     Ok(prov) => {
-                        let system_prompt = core.build_agent_system_prompt(&agent, &[], &task.instructions);
-                        let turns = vec![
-                            ChatTurn {
-                                role: "system".into(),
-                                content: system_prompt,
-                            },
-                            ChatTurn {
-                                role: "user".into(),
-                                content: format!("Task: {}\n\nInstructions:\n{}", task.title, task.instructions),
-                            },
-                        ];
-                        match core.execute_goal(&agent, &prov, turns, &task.instructions, room.as_deref(), &[], 0, &turn.cancel, &on_delta).await {
+                        let result = match core.build_agent_system_prompt(
+                            &agent,
+                            &[],
+                            &task.instructions,
+                        ) {
+                            Ok(system_prompt) => {
+                                let turns = vec![
+                                    ChatTurn {
+                                        role: "system".into(),
+                                        content: system_prompt,
+                                    },
+                                    ChatTurn {
+                                        role: "user".into(),
+                                        content: format!(
+                                            "Task: {}\n\nInstructions:\n{}",
+                                            task.title, task.instructions
+                                        ),
+                                    },
+                                ];
+                                core.execute_goal(
+                                    &agent,
+                                    &prov,
+                                    turns,
+                                    &task.instructions,
+                                    room.as_deref(),
+                                    &[],
+                                    0,
+                                    &turn.cancel,
+                                    &on_delta,
+                                )
+                                .await
+                            }
+                            Err(error) => Err(error),
+                        };
+                        match result {
                             Ok(out) => {
                                 if out.stopped || out.truncated {
                                     let _ = core.db.update_task_state(

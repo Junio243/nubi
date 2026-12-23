@@ -463,7 +463,7 @@ async fn run_agent_step(
     let provider = core
         .db
         .get_provider(&agent.provider_id, |k| core.vault.has_secret(k))?;
-    let sys = core.build_agent_system_prompt(agent, &[], prompt);
+    let sys = core.build_agent_system_prompt(agent, &[], prompt)?;
     let turns = vec![
         ChatTurn {
             role: "system".into(),
