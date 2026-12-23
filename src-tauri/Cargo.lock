@@ -2835,7 +2835,7 @@ dependencies = [
  "aes-gcm",
  "arboard",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "futures-util",
  "keyring",
