@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::models::*;
+use crate::memory::{MemorySource, MemoryType};
 use crate::orchestrator::NubiCore;
 use crate::protocols::{discover_mcp_tools, invoke_mcp_tool};
 use crate::providers::{execute_provider_turn, probe_provider_health, ChatTurn};
@@ -844,6 +845,111 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let target = opt_str(&args, "fixTarget");
             let res = crate::smart_setup::apply_diagnostic_fix(core, &action, target.as_deref())?;
             Ok(res)
+        }
+        // Cognitive Memory System (Beta 6)
+        "cognitive_memory_query" => {
+            let query = opt_str(&args, "query");
+            let memory_type = args.get("memoryType").and_then(Value::as_str).and_then(crate::memory::MemoryType::from_str);
+            let agent_id = opt_str(&args, "agentId");
+            let category_prefix = opt_str(&args, "categoryPrefix");
+            let tags = args.get("tags").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect::<Vec<_>>());
+            let min_importance = args.get("minImportance").and_then(|v| v.as_i64()).map(|i| i as i32);
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+            let use_embeddings = args.get("useEmbeddings").and_then(|v| v.as_bool()).unwrap_or(false);
+            
+            let results = core.memory.query_memories(
+                query.as_deref(),
+                memory_type,
+                agent_id.as_deref(),
+                category_prefix.as_deref(),
+                tags.as_deref(),
+                min_importance,
+                limit,
+                use_embeddings,
+            )?;
+            Ok(serde_json::to_value(results)?)
+        }
+        "cognitive_memory_store" => {
+            let memory_type = args.get("memoryType").and_then(Value::as_str).and_then(crate::memory::MemoryType::from_str)
+                .ok_or_else(|| NubiError::Validation("Invalid or missing memoryType".into()))?;
+            let category = req_str(&args, "category")?;
+            let content = req_str(&args, "content")?;
+            let tags = args.get("tags").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect::<Vec<_>>()).unwrap_or_default();
+            let importance = args.get("importance").and_then(|v| v.as_i64()).unwrap_or(4) as i32;
+            let source = args.get("source").and_then(Value::as_str).map(|s| match s {
+                "automatic" => crate::memory::MemorySource::Automatic,
+                "explicit" => crate::memory::MemorySource::Explicit,
+                "learned" => crate::memory::MemorySource::Learned,
+                "consolidated" => crate::memory::MemorySource::Consolidated,
+                "imported" => crate::memory::MemorySource::Imported,
+                _ => crate::memory::MemorySource::Explicit,
+            }).unwrap_or(crate::memory::MemorySource::Explicit);
+            let agent_id = opt_str(&args, "agentId");
+            let room_id = opt_str(&args, "roomId");
+            let conversation_id = opt_str(&args, "conversationId");
+            let summary = opt_str(&args, "summary");
+            let confidence = args.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.8) as f32;
+            let related_memories = args.get("relatedMemories").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect::<Vec<_>>()).unwrap_or_default();
+            let metadata = args.get("metadata").cloned().unwrap_or(json!({}));
+            
+            let memory = core.memory.store_memory(
+                memory_type,
+                &category,
+                &content,
+                tags,
+                importance,
+                source,
+                agent_id.as_deref(),
+                room_id.as_deref(),
+                conversation_id.as_deref(),
+                summary,
+                confidence,
+                related_memories,
+                metadata,
+            )?;
+            Ok(serde_json::to_value(memory)?)
+        }
+        "cognitive_memory_get" => {
+            let id = req_str(&args, "id")?;
+            let memory = core.memory.get_memory(&id)?;
+            Ok(serde_json::to_value(memory)?)
+        }
+        "cognitive_memory_update" => {
+            let id = req_str(&args, "id")?;
+            let updates = crate::memory::MemoryUpdate {
+                content: opt_str(&args, "content"),
+                summary: opt_str(&args, "summary"),
+                tags: args.get("tags").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect::<Vec<_>>()),
+                importance: args.get("importance").and_then(|v| v.as_i64()).map(|i| i as i32),
+                confidence: args.get("confidence").and_then(|v| v.as_f64()).map(|f| f as f32),
+                supersedes: opt_str(&args, "supersedes"),
+                related_memories: args.get("relatedMemories").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect::<Vec<_>>()),
+                metadata: args.get("metadata").cloned(),
+            };
+            core.memory.update_memory(&id, updates)?;
+            Ok(json!({ "updated": true }))
+        }
+        "cognitive_memory_delete" => {
+            let id = req_str(&args, "id")?;
+            let confirm = args.get("confirm").and_then(|v| v.as_bool()).unwrap_or(false);
+            core.memory.delete_memory(&id, confirm)?;
+            Ok(json!({ "deleted": true }))
+        }
+        "cognitive_memory_export" => {
+            let agent_id = opt_str(&args, "agentId");
+            let workspace_path = core.workspaces.base_dir().join("memory-export");
+            std::fs::create_dir_all(&workspace_path)?;
+            core.memory.export_memory_files(&workspace_path, agent_id.as_deref())?;
+            Ok(json!({ "exported": true, "path": workspace_path.to_string_lossy() }))
+        }
+        "cognitive_memory_consolidate" => {
+            let entry = core.memory.run_consolidation().await?;
+            Ok(serde_json::to_value(entry)?)
+        }
+        "cognitive_memory_profile" => {
+            let agent_id = opt_str(&args, "agentId");
+            let profile = core.memory.get_memory_profile(agent_id.as_deref())?;
+            Ok(serde_json::to_value(profile)?)
         }
         other => Err(NubiError::Validation(format!(
             "Unknown RPC command: {other}"

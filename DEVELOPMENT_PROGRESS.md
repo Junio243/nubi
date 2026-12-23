@@ -1,5 +1,67 @@
 # Nubi beta.4 — diário de engenharia
 
+## Etapa 23 — Início da Beta 6: Sistema de Memória Cognitiva Avançada
+Branch `feat/nubi-intelligent-companion` criada a partir da main atualizada (v0.1.0-beta.5).
+
+Implementação do sistema de memória cognitiva inspirado na arquitetura humana:
+- **Memória Episódica**: Eventos específicos, conversas e experiências com contexto temporal
+- **Memória Semântica**: Conhecimento geral, fatos, conceitos e informações aprendidas
+- **Memória Procedural**: Habilidades, estratégias e padrões de execução "how-to"
+
+Funcionalidades implementadas:
+- Novo módulo `memory.rs` com `CognitiveMemoryManager` e `MemoryConsolidator`
+- Tabelas SQLite `cognitive_memories` e `cognitive_memories_fts` com índices otimizados
+- Extração automática de fatos durante conversas (sem dependência de palavras-chave)
+- Consolidação periódica: deduplicação semântica, arquivamento de memórias antigas, extração de padrões procedurais
+- Aprendizado com execuções: registra padrões de sucesso e falha para uso futuro
+- Busca híbrida FTS5 com suporte futuro para embeddings vetoriais
+- APIs RPC completas: query, store, get, update, delete, export, consolidate, profile
+- Exportação automática para arquivos Markdown: MEMORY.md, SOUL.md, USER.md, AGENTS.md, HEARTBEAT.md, TOOLS.md
+- Controles de privacidade: consentimento, edição, exclusão, modo privacy configurável
+- Integração com scheduler para consolidação horária automática
+- Integração com loop de objetivos para aprendizado contínuo
+
+Arquivos criados/modificados:
+- `src-tauri/src/memory.rs` (novo - ~2000 linhas)
+- `src-tauri/src/storage.rs` (schema cognitivo + método `with_conn`)
+- `src-tauri/src/orchestrator.rs` (integração memory manager + scheduler consolidation)
+- `src-tauri/src/gateway.rs` (comandos RPC de memória)
+- `src-tauri/Cargo.toml` (dependência `once_cell`)
+
+Próximo passo — implementar identidade persistente e personalidade (SOUL.md), sistema proativo (HEARTBEAT), e validação no desktop instalado.
+
+## Etapa 24 — Identidade Persistente e Sistema Proativo (Beta 6)
+Implementação do sistema de identidade e personalidade persistente:
+
+- **Novo módulo `identity.rs`** (~800 linhas) com `IdentityManager`
+- **SOUL.md**: Identidade central, valores, traços de personalidade, estilo de comunicação, filosofia de aprendizado, abordagem de autonomia, tratamento de erros, relacionamento com usuário, log de evolução
+- **HEARTBEAT.md**: Objetivos ativos, tarefas recorrentes, monitoramento proativo, marcos concluídos, itens pendentes de revisão
+- **Evolução de personalidade**: Tracking automático de mudanças com confiança, gatilhos, estado anterior/novo
+- **Heartbeat proativo**: Verificação a cada 5 minutos de tarefas agendadas, monitoramentos, objetivos estagnados
+- **Integração com scheduler**: Heartbeat roda em paralelo com scheduler de tarefas
+- **Exportação automática**: SOUL.md e HEARTBEAT.md gerados no workspace
+- **APIs RPC**: get_soul_profile, get_heartbeat_profile, evolve_personality, set_active_goal, complete_goal, add_monitoring_target, run_heartbeat, export_identity_files
+
+Arquivos criados/modificados:
+- `src-tauri/src/identity.rs` (novo - ~800 linhas)
+- `src-tauri/src/orchestrator.rs` (integração IdentityManager + heartbeat no scheduler)
+- `src-tauri/src/lib.rs` (módulo identity exportado)
+
+Testes: Compilação bem-sucedida, 79 testes Rust passando (1 ignorado - GitHub real).
+
+Próximos passos:
+1. Implementar navegação inteligente avançada (pesquisa multi-mecanismo, interação visual)
+2. Terminal e criação de projetos aprimorados
+3. Sistema de skills e extensibilidade
+4. Integrações reais (GitHub, Gmail, Calendar, Telegram, Discord, Ollama, LM Studio, APIs OpenAI-compatible, NVIDIA)
+5. UX de primeiro acesso (onboarding interativo, mascotes 3D, temas pastel)
+6. Validação no desktop instalado com provedores reais
+7. Publicação Beta 6 com instaladores e checksums
+
+---
+
+# Nubi beta.4 — diário de engenharia
+
 Base c185f61, branch feat/nubi-beta-4. Repositório público. Sem subagentes.
 
 Requisitos da Beta 5 revisados pelo usuário: não limitar funcionalidades para economizar RAM; priorizar autonomia, memória persistente, raciocínio, navegador, paralelismo, ferramentas, tarefas em segundo plano e recuperação. Usar limites configuráveis para tempo/consumo e preservar segurança/estabilidade.

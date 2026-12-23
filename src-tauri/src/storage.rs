@@ -20,6 +20,17 @@ pub struct Database {
     conn: Mutex<Connection>,
 }
 
+impl Database {
+    /// Execute a closure with a locked database connection.
+    pub fn with_conn<F, R>(&self, f: F) -> NubiResult<R>
+    where
+        F: FnOnce(&mut Connection) -> NubiResult<R>,
+    {
+        let mut conn = self.conn.lock().unwrap();
+        f(&mut conn)
+    }
+}
+
 pub struct ConversationContext {
     pub room_title: String,
     pub sender_kind: String,
@@ -300,6 +311,56 @@ impl Database {
                 builtin INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
+
+            -- Cognitive Memory System (Beta 6)
+            CREATE TABLE IF NOT EXISTS cognitive_memories (
+                id TEXT PRIMARY KEY,
+                memory_type TEXT NOT NULL,
+                category TEXT NOT NULL,
+                content TEXT NOT NULL,
+                summary TEXT,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                importance INTEGER NOT NULL DEFAULT 3,
+                source TEXT NOT NULL DEFAULT 'explicit',
+                agent_id TEXT,
+                room_id TEXT,
+                conversation_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_accessed TEXT,
+                access_count INTEGER NOT NULL DEFAULT 0,
+                embedding_id TEXT,
+                confidence REAL NOT NULL DEFAULT 0.8,
+                supersedes TEXT,
+                related_memories_json TEXT NOT NULL DEFAULT '[]',
+                metadata_json TEXT NOT NULL DEFAULT '{}'
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS cognitive_memories_fts USING fts5(
+                memory_id UNINDEXED,
+                content
+            );
+
+            CREATE TRIGGER IF NOT EXISTS cognitive_memories_fts_insert AFTER INSERT ON cognitive_memories BEGIN
+                INSERT INTO cognitive_memories_fts (memory_id, content) 
+                VALUES (new.id, new.content || ' ' || new.category || ' ' || new.tags_json);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS cognitive_memories_fts_update AFTER UPDATE OF content ON cognitive_memories BEGIN
+                DELETE FROM cognitive_memories_fts WHERE memory_id = old.id;
+                INSERT INTO cognitive_memories_fts (memory_id, content) 
+                VALUES (new.id, new.content || ' ' || new.category || ' ' || new.tags_json);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS cognitive_memories_fts_delete AFTER DELETE ON cognitive_memories BEGIN
+                DELETE FROM cognitive_memories_fts WHERE memory_id = old.id;
+            END;
+
+            CREATE INDEX IF NOT EXISTS idx_cognitive_memories_type ON cognitive_memories(memory_type);
+            CREATE INDEX IF NOT EXISTS idx_cognitive_memories_category ON cognitive_memories(category);
+            CREATE INDEX IF NOT EXISTS idx_cognitive_memories_agent ON cognitive_memories(agent_id);
+            CREATE INDEX IF NOT EXISTS idx_cognitive_memories_importance ON cognitive_memories(importance);
+            CREATE INDEX IF NOT EXISTS idx_cognitive_memories_created ON cognitive_memories(created_at);
             ",
         )?;
 

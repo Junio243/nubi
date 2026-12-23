@@ -2841,6 +2841,7 @@ dependencies = [
  "futures-util",
  "keyring",
  "landlock",
+ "once_cell",
  "pbkdf2",
  "png 0.17.16",
  "rand 0.8.8",
