@@ -56,7 +56,7 @@ pub async fn run_workspace_terminal_session(
     let mut setup = sandbox::prepare(workspace_dir)?;
     let started = Instant::now();
     let marker = format!("__NUBI_PWD_{}__", uuid::Uuid::new_v4().simple());
-    let wrapped = wrap_command_with_cwd(&cwd, command_line, &marker);
+    let wrapped = wrap_command_with_cwd(&workspace, &cwd, command_line, &marker);
 
     let mut cmd = build_confined_shell(&wrapped, &setup, stdin_rx.is_some())?;
 
@@ -117,7 +117,10 @@ pub async fn run_workspace_terminal_session(
     let (status, cancelled) = waited?;
     let stdout_raw = stdout_task.await.unwrap_or_default();
     let stderr = stderr_task.await.unwrap_or_default();
-    let (stdout, next_cwd) = split_cwd_marker(&stdout_raw, &marker, &workspace, &cwd);
+    let (stdout, mut next_cwd) = split_cwd_marker(&stdout_raw, &marker, &workspace, &cwd);
+    if let Some(file_cwd) = read_cwd_file(&workspace) {
+        next_cwd = file_cwd;
+    }
 
     Ok(TerminalExecResult {
         command: command_line.to_string(),
@@ -131,39 +134,102 @@ pub async fn run_workspace_terminal_session(
     })
 }
 
+fn strip_verbatim_prefix(path: &Path) -> std::path::PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        std::path::PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        std::path::PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn comparable_path(path: &Path) -> String {
+    let stripped = strip_verbatim_prefix(path);
+    let resolved = stripped.canonicalize().unwrap_or(stripped);
+    let text = strip_verbatim_prefix(&resolved).to_string_lossy().replace('/', "\\");
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+fn path_is_within(workspace: &Path, candidate: &Path) -> bool {
+    let root = comparable_path(workspace);
+    let path = comparable_path(candidate);
+    path == root || path.starts_with(&(root.clone() + "\\")) || path.starts_with(&(root + "/"))
+}
+
 fn confine_cwd(workspace: &Path, cwd: &Path) -> NubiResult<std::path::PathBuf> {
     let candidate = if cwd.as_os_str().is_empty() {
         workspace.to_path_buf()
     } else {
-        cwd.to_path_buf()
+        strip_verbatim_prefix(cwd)
     };
+    if !candidate.exists() {
+        return Ok(strip_verbatim_prefix(workspace));
+    }
     let resolved = candidate.canonicalize().unwrap_or(candidate);
-    if resolved.starts_with(workspace) {
-        Ok(resolved)
+    if path_is_within(workspace, &resolved) {
+        Ok(strip_verbatim_prefix(&resolved))
     } else {
-        Ok(workspace.to_path_buf())
+        Ok(strip_verbatim_prefix(workspace))
     }
 }
 
-fn wrap_command_with_cwd(cwd: &Path, command_line: &str, marker: &str) -> String {
+fn cwd_file(workspace: &Path) -> std::path::PathBuf {
+    workspace.join(".nubi-session-cwd")
+}
+
+fn read_cwd_file(workspace: &Path) -> Option<std::path::PathBuf> {
+    let raw = std::fs::read_to_string(cwd_file(workspace)).ok()?;
+    let reported = raw.trim();
+    if reported.is_empty() {
+        return None;
+    }
+    confine_cwd(workspace, Path::new(reported)).ok()
+}
+
+fn wrap_command_with_cwd(workspace: &Path, cwd: &Path, command_line: &str, marker: &str) -> String {
+    let cwd = strip_verbatim_prefix(cwd);
+    let workspace = strip_verbatim_prefix(workspace);
     #[cfg(target_os = "windows")]
     {
+        let cwd_literal = cwd.to_string_lossy().replace('\'', "''");
+        let file_literal = cwd_file(&workspace)
+            .to_string_lossy()
+            .replace('\'', "''");
+        // Keep the caller's directory, run the command, then record the directory even when
+        // PowerShell reports it without the \\?\ prefix that canonicalize adds on Windows.
         format!(
-            "Set-Location -LiteralPath '{}'; {}; $code = $LASTEXITCODE; Write-Output ('{}' + (Get-Location).Path); exit $code",
-            cwd.to_string_lossy().replace('\'', "''"),
-            command_line,
-            marker
+            "Set-Location -LiteralPath '{cwd}'; $global:LASTEXITCODE = 0; {command}; $code = 0; if (-not $?) {{ $code = 1 }}; if ($null -ne $LASTEXITCODE) {{ $code = $LASTEXITCODE }}; $loc = (Get-Location).ProviderPath; [IO.File]::WriteAllText('{file}', $loc); Write-Output ('{marker}' + $loc); exit $code",
+            cwd = cwd_literal,
+            command = command_line,
+            file = file_literal,
+            marker = marker,
         )
     }
     #[cfg(not(target_os = "windows"))]
     {
         format!(
-            "cd {} || exit 1\n{}\nstatus=$?\nprintf '\\n{}%s\\n' \"$PWD\"\nexit $status",
+            "cd {} || exit 1\n{}\nstatus=$?\nprintf '%s' \"$PWD\" > {}\nprintf '\\n{}%s\\n' \"$PWD\"\nexit $status",
             shell_single_quote(&cwd.to_string_lossy()),
             command_line,
+            shell_single_quote(&cwd_file(&workspace).to_string_lossy()),
             marker
         )
     }
+}
+
+#[cfg(target_os = "windows")]
+fn encode_powershell(script: &str) -> String {
+    let utf16: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, utf16)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -233,8 +299,10 @@ fn build_confined_shell(command_line: &str, setup: &SandboxSetup, keep_stdin: bo
         vec![
             "-NoProfile".into(),
             "-NonInteractive".into(),
-            "-Command".into(),
-            command_line.to_string(),
+            "-ExecutionPolicy".into(),
+            "Bypass".into(),
+            "-EncodedCommand".into(),
+            encode_powershell(command_line),
         ],
     );
 
@@ -745,7 +813,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(moved.exit_code, 0);
-        assert!(moved.cwd.ends_with("nested"), "cwd was {}", moved.cwd);
+        assert!(
+            moved.cwd.replace('\\', "/").ends_with("nested"),
+            "cwd was {} stdout {:?}",
+            moved.cwd,
+            moved.stdout
+        );
         assert!(!moved.stdout.contains("__NUBI_PWD_"));
         let second = run_workspace_terminal_session(
             dir.path(),
