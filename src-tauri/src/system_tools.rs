@@ -57,8 +57,21 @@ pub async fn run_workspace_terminal_session(
     let started = Instant::now();
     let marker = format!("__NUBI_PWD_{}__", uuid::Uuid::new_v4().simple());
     let wrapped = wrap_command_with_cwd(&workspace, &cwd, command_line, &marker);
+    #[cfg(target_os = "windows")]
+    let script_path = {
+        let path = strip_verbatim_prefix(&workspace).join(format!(
+            ".nubi-term-{}.ps1",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(&path, &wrapped)?;
+        path
+    };
+    #[cfg(target_os = "windows")]
+    let launch = script_path.to_string_lossy().into_owned();
+    #[cfg(not(target_os = "windows"))]
+    let launch = wrapped;
 
-    let mut cmd = build_confined_shell(&wrapped, &setup, stdin_rx.is_some())?;
+    let mut cmd = build_confined_shell(&launch, &setup, stdin_rx.is_some())?;
 
     let mut child = cmd.kill_on_drop(true)
         .spawn()
@@ -117,6 +130,8 @@ pub async fn run_workspace_terminal_session(
     let (status, cancelled) = waited?;
     let stdout_raw = stdout_task.await.unwrap_or_default();
     let stderr = stderr_task.await.unwrap_or_default();
+    #[cfg(target_os = "windows")]
+    let _ = std::fs::remove_file(&script_path);
     let (stdout, mut next_cwd) = split_cwd_marker(&stdout_raw, &marker, &workspace, &cwd);
     if let Some(file_cwd) = read_cwd_file(&workspace) {
         next_cwd = file_cwd;
@@ -223,15 +238,6 @@ fn wrap_command_with_cwd(workspace: &Path, cwd: &Path, command_line: &str, marke
     }
 }
 
-#[cfg(target_os = "windows")]
-fn encode_powershell(script: &str) -> String {
-    let utf16: Vec<u8> = script
-        .encode_utf16()
-        .flat_map(|unit| unit.to_le_bytes())
-        .collect();
-    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, utf16)
-}
-
 #[cfg(not(target_os = "windows"))]
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
@@ -301,8 +307,8 @@ fn build_confined_shell(command_line: &str, setup: &SandboxSetup, keep_stdin: bo
             "-NonInteractive".into(),
             "-ExecutionPolicy".into(),
             "Bypass".into(),
-            "-EncodedCommand".into(),
-            encode_powershell(command_line),
+            "-File".into(),
+            command_line.to_string(),
         ],
     );
 
@@ -783,7 +789,8 @@ mod tests {
 
         assert!(
             started,
-            "terminal did not reach its readiness marker; stdout={:?} stderr={:?}",
+            "terminal did not reach its readiness marker; cancelled={} stdout={:?} stderr={:?}",
+            result.cancelled,
             result.stdout,
             result.stderr
         );
