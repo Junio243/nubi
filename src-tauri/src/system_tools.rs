@@ -201,10 +201,10 @@ fn wrap_command_with_cwd(workspace: &Path, cwd: &Path, command_line: &str, marke
         let file_literal = cwd_file(&workspace)
             .to_string_lossy()
             .replace('\'', "''");
-        // Keep the caller's directory, run the command, then record the directory even when
-        // PowerShell reports it without the \\?\ prefix that canonicalize adds on Windows.
+        // PowerShell -Command drops earlier pipeline output when the script ends in `exit`.
+        // Out-Default flushes command output first, then we record cwd and exit with the real code.
         format!(
-            "Set-Location -LiteralPath '{cwd}'; $global:LASTEXITCODE = 0; {command}; $code = 0; if (-not $?) {{ $code = 1 }}; if ($null -ne $LASTEXITCODE) {{ $code = $LASTEXITCODE }}; $loc = (Get-Location).ProviderPath; [IO.File]::WriteAllText('{file}', $loc); Write-Output ('{marker}' + $loc); exit $code",
+            "Set-Location -LiteralPath '{cwd}'; $global:LASTEXITCODE = $null; & {{ {command} }} | Out-Default; $code = 0; if (-not $?) {{ $code = 1 }}; if ($null -ne $LASTEXITCODE) {{ $code = $LASTEXITCODE }}; $loc = (Get-Location).ProviderPath; [IO.File]::WriteAllText('{file}', $loc, (New-Object System.Text.UTF8Encoding $false)); Write-Output ('{marker}' + $loc); exit $code",
             cwd = cwd_literal,
             command = command_line,
             file = file_literal,
@@ -781,7 +781,12 @@ mod tests {
             .expect("terminal task should finish")
             .expect("cancelled terminal returns captured partial output");
 
-        assert!(started, "terminal did not reach its readiness marker");
+        assert!(
+            started,
+            "terminal did not reach its readiness marker; stdout={:?} stderr={:?}",
+            result.stdout,
+            result.stderr
+        );
         assert!(result.cancelled);
         assert!(
             result.stdout.contains("before"),
