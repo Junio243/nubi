@@ -48,7 +48,14 @@ interface AvatarForm {
   color: string;
 }
 
-const DEFAULT_TOOLS = ["delegate_task", "remember_fact", "read_file", "write_file"];
+const DEFAULT_TOOLS = [
+  "delegate_task",
+  "remember_fact",
+  "read_file",
+  "write_file",
+  "terminal_exec",
+  "browser_inspect",
+];
 
 const PREVIEW_CYCLE: MascotActivity[] = [
   "birth",

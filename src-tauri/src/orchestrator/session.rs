@@ -16,6 +16,11 @@ pub struct Budget {
     pub seconds: u64,
     pub tools: usize,
     pub usd: f64,
+    #[serde(default = "default_parallelism")]
+    pub parallelism: usize,
+}
+fn default_parallelism() -> usize {
+    4
 }
 impl Default for Budget {
     fn default() -> Self {
@@ -25,6 +30,7 @@ impl Default for Budget {
             seconds: 600,
             tools: 16,
             usd: 0.5,
+            parallelism: default_parallelism(),
         }
     }
 }
@@ -35,20 +41,23 @@ impl Budget {
                 self.tokens = 12000;
                 self.seconds = 240;
                 self.tools = 8;
-                self.usd = 0.08
+                self.usd = 0.08;
+                self.parallelism = 2;
             }
             "balanced" => self = Self::default(),
             "advanced" => {
                 self.tokens = 180000;
                 self.seconds = 1800;
                 self.tools = 48;
-                self.usd = 2.0
+                self.usd = 2.0;
+                self.parallelism = 8;
             }
             "custom"
                 if (1000..=500000).contains(&self.tokens)
                     && (30..=7200).contains(&self.seconds)
                     && (1..=100).contains(&self.tools)
-                    && (0.0..=50.0).contains(&self.usd) => {}
+                    && (0.0..=50.0).contains(&self.usd)
+                    && (1..=32).contains(&self.parallelism) => {}
             _ => return Err(NubiError::Validation("Invalid budget".into())),
         }
         Ok(self)
@@ -239,9 +248,25 @@ mod tests {
         let b = Budget::default();
         assert!(b.rounds("go") > 6);
         assert!(b.rounds("a,b,c,d") > b.rounds("go"));
+        assert_eq!(b.parallelism, 4);
+        assert_eq!(
+            serde_json::from_str::<Budget>(
+                r#"{"mode":"custom","tokens":1000,"seconds":30,"tools":1,"usd":0.0}"#
+            )
+            .unwrap()
+            .parallelism,
+            4
+        );
         assert!(Budget {
             mode: "custom".into(),
             seconds: 0,
+            ..b.clone()
+        }
+        .validated()
+        .is_err());
+        assert!(Budget {
+            mode: "custom".into(),
+            parallelism: 33,
             ..b
         }
         .validated()

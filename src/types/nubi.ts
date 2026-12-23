@@ -267,6 +267,7 @@ export interface TerminalExecResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  cancelled?: boolean;
   /** OS confinement layer that executed the command (e.g. "linux-landlock"). */
   sandbox?: string;
 }
@@ -318,6 +319,16 @@ export interface BrowserPageExtract {
   statusCode: number;
   title: string;
   textPreview: string;
+}
+
+export interface BrowserSessionSnapshot {
+  source: string;
+  title: string;
+  observations: string[];
+  tabs: string[];
+  activeTab: number;
+  screenshotMimeType: string;
+  screenshotBase64: string;
 }
 
 /** How strongly a toast should be noticed. */

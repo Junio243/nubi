@@ -1,31 +1,102 @@
 // SPDX-License-Identifier: Apache-2.0
 const test=require("node:test"),assert=require("node:assert/strict");
-const {run,pdf}=require("../src-tauri/browser/worker.cjs");
+const {run,pdf,runPersistent,closeSessions}=require("../src-tauri/browser/worker.cjs");
 const http=require("node:http"),fs=require("node:fs"),path=require("node:path"),os=require("node:os");
+const {spawn}=require("node:child_process");
+
 test("dynamic local page, form, two tabs, file picker, download and screenshot",async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"nubi-browser-"));
  const result=await pdf({file:"report.pdf",text:"Relatório Nubi\nAções verificadas"},root);
  assert.ok(result.bytes>500);
  assert.ok(fs.readFileSync(path.join(root,"report.pdf")).includes("%PDF-"));
  const server=http.createServer((_,res)=>{
- res.setHeader("Content-Type","text/html");
- res.end(`<input type=password id=secret><input id=q><select id=kind><option>One</option><option>Two</option></select>
+  res.setHeader("Content-Type","text/html");
+  res.end(`<input type=password id=secret><input id=q><select id=kind><option>One</option><option>Two</option></select>
  <input type=file id=upload><button onclick="setTimeout(()=>document.querySelector('output').textContent=q.value+kind.value+upload.files[0].name,50)">Go</button>
  <output></output><a download="report.txt" href="data:text/plain,receipt">Download</a>`);
  });
  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
  t.after(()=>server.close());
+ t.after(()=>closeSessions());
  const url="http://127.0.0.1:"+server.address().port;
  fs.writeFileSync(path.join(root,"note.txt"),"data");
  await assert.rejects(run({url,steps:[{op:"verify",value:"Go"},{op:"click",selector:"button"},{op:"read"}]},root,true),/Explicit verification/);
  await assert.rejects(run({url,steps:[{op:"search",selector:"#secret",value:"x"},{op:"verify",selector:"body",value:"Go"}]},root,true),/Manual sign-in/);
- const r=await run({url,steps:[
+ const resultPage=await run({url,steps:[
   {op:"fill",selector:"#q",value:"Nubi"},{op:"select",selector:"#kind",value:"Two"},
   {op:"upload",selector:"#upload",file:"note.txt"},{op:"click",selector:"button"},
   {op:"verify",selector:"output",value:"NubiTwonote.txt"},{op:"tab",url},{op:"switch",index:0},
   {op:"download",selector:"a",file:"report.txt"},{op:"screenshot",file:"screen.png"},{op:"read",selector:"output"}
  ]},root,true);
- assert.equal(r.observations.at(-1),"NubiTwonote.txt");
+ assert.equal(resultPage.observations.at(-1),"NubiTwonote.txt");
  assert.equal(fs.readFileSync(path.join(root,"report.txt"),"utf8"),"receipt");
  assert.equal(fs.readFileSync(path.join(root,"screen.png")).subarray(1,4).toString(),"PNG");
+ await runPersistent({op:"navigate",url},root,true);
+ await runPersistent({url,steps:[
+  {op:"fill",selector:"#q",value:"Persistent"},
+  {op:"select",selector:"#kind",value:"Two"},
+  {op:"upload",selector:"#upload",file:"note.txt"},
+  {op:"click",selector:"button"},
+  {op:"verify",selector:"output",value:"PersistentTwonote.txt"},
+  {op:"read",selector:"output"}
+ ]},root,true);
+ const live=await runPersistent({op:"snapshot"},root,true);
+ assert.ok(live.observations[0].includes("PersistentTwonote.txt"));
+ assert.ok(Buffer.from(live.screenshotBase64,"base64").subarray(0,2).equals(Buffer.from([0xff,0xd8])));
+ assert.equal(live.screenshotMimeType,"image/jpeg");
+ assert.equal(live.tabs.length,1);
+ await runPersistent({url,steps:[{op:"tab",url},{op:"read"}]},root,true);
+ const openedTabs=await runPersistent({op:"snapshot"},root,true);
+ assert.equal(openedTabs.tabs.length,2);
+ assert.equal(openedTabs.activeTab,1);
+ const switched=await runPersistent({op:"switch_tab",index:0},root,true);
+ assert.equal(switched.activeTab,0);
+ const closed=await runPersistent({op:"close_tab",index:1},root,true);
+ assert.equal(closed.tabs.length,1);
+ await assert.rejects(runPersistent({op:"switch_tab",index:1},root,true),/Unknown tab/);
+ const extraTabs=Array.from({length:8},()=>({op:"tab",url}));
+ await assert.rejects(runPersistent({url,steps:[...extraTabs,{op:"read"}]},root,true),/tab limit/i);
+});
+
+test("persistent browser worker keeps one session over its JSON-lines process protocol",async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"nubi-browser-worker-"));
+ const server=http.createServer((_,res)=>{
+  res.setHeader("Content-Type","text/html");
+  res.end(`<input id=q><button onclick="document.querySelector('output').textContent=q.value">Go</button><output></output>`);
+ });
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+ t.after(()=>server.close());
+ const worker=path.resolve(__dirname,"../src-tauri/browser/worker.cjs");
+ const child=spawn(process.execPath,[worker,root],{
+  env:{...process.env,NUBI_BROWSER_FIXTURE:"1"},
+  stdio:["pipe","pipe","ignore"]
+ });
+ t.after(()=>{if(!child.killed)child.kill();});
+ const lines=require("node:readline").createInterface({input:child.stdout});
+ const responses=[];
+ const waiters=[];
+ lines.on("line",line=>{
+  const resolve=waiters.shift();
+  if(resolve)resolve(JSON.parse(line));else responses.push(JSON.parse(line));
+ });
+ const request=payload=>new Promise((resolve,reject)=>{
+  const immediate=responses.shift();
+  if(immediate)return resolve(immediate);
+  waiters.push(resolve);
+  child.stdin.write(JSON.stringify(payload)+"\n",error=>{if(error)reject(error);});
+ });
+ const url="http://127.0.0.1:"+server.address().port;
+ const opened=await request({op:"navigate",url});
+ assert.equal(opened.source,url+"/");
+ const interacted=await request({url,steps:[
+  {op:"fill",selector:"#q",value:"Shared"},
+  {op:"click",selector:"button"},
+  {op:"verify",selector:"output",value:"Shared"},
+  {op:"read",selector:"output"}
+ ]});
+ assert.ok(interacted.observations.includes("Shared"));
+ const snapshot=await request({op:"snapshot"});
+ assert.ok(snapshot.observations[0].includes("Shared"));
+ child.stdin.end();
+ await new Promise(resolve=>child.once("close",resolve));
 });

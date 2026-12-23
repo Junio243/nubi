@@ -240,6 +240,123 @@ async fn openai_server_that_ignores_streaming_is_read_as_json() {
 }
 
 #[tokio::test]
+async fn openai_native_tool_call_is_rendered_as_a_structured_action() {
+    let log = Log::default();
+    let frames = vec![
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"hello.txt\","}}]},"finish_reason":null}]})
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"content\":\"hello\"}"}}]},"finish_reason":"tool_calls"}]})
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}})
+        ),
+        "data: [DONE]\n\n".to_string(),
+    ];
+    let base = serve(
+        Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(chat_handler(move |_, _| {
+                    let body = Body::from_stream(futures_util::stream::iter(
+                        frames
+                            .clone()
+                            .into_iter()
+                            .map(Ok::<String, std::io::Error>),
+                    ));
+                    sse_response(body)
+                })),
+            )
+            .with_state(log.clone()),
+    )
+    .await;
+    let definitions = vec![json!({
+        "type":"function",
+        "function":{
+            "name":"write_file",
+            "parameters":{
+                "type":"object",
+                "properties":{"path":{"type":"string"},"content":{"type":"string"}},
+                "required":["path","content"],
+                "additionalProperties":false
+            }
+        }
+    })];
+
+    let output = super::wire::call_openai_compatible_api_with_tools(
+        &format!("{base}/v1"),
+        None,
+        "local-model",
+        &user_turn("write a file"),
+        None,
+        quick_limits(),
+        &CancelToken::default(),
+        Some(&definitions),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(output.content.contains("```nubi-action"));
+    assert!(output.content.contains("\"action\":\"write_file\""));
+    assert!(output.content.contains("\"path\":\"hello.txt\""));
+    assert!(output.content.contains("\"content\":\"hello\""));
+    let records = log.lock().unwrap();
+    assert_eq!(records[0].body["tools"], json!(definitions));
+    assert_eq!(records[0].body["parallel_tool_calls"], false);
+}
+
+#[tokio::test]
+async fn openai_native_tools_fall_back_to_structured_text_if_rejected() {
+    let log = Log::default();
+    let base = serve(
+        Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(chat_handler(|hit, _| match hit {
+                    0 | 1 => (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error":{"message":"tools are not supported"}})),
+                    )
+                        .into_response(),
+                    _ => json_response(json!({
+                        "choices":[{"message":{"role":"assistant","content":"```nubi-action\n{\"action\":\"list_files\",\"path\":\".\"}\n```"}}],
+                        "usage":{"prompt_tokens":4,"completion_tokens":8}
+                    })),
+                })),
+            )
+            .with_state(log.clone()),
+    )
+    .await;
+    let definitions = vec![json!({"type":"function","function":{"name":"finish"}})];
+
+    let output = super::wire::call_openai_compatible_api_with_tools(
+        &format!("{base}/v1"),
+        None,
+        "local-model",
+        &user_turn("list files"),
+        None,
+        quick_limits(),
+        &CancelToken::default(),
+        Some(&definitions),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(output.content.contains("\"action\":\"list_files\""));
+    let records = log.lock().unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0].body["tools"], json!(definitions));
+    assert_eq!(records[1].body["tools"], json!(definitions));
+    assert!(records[2].body.get("tools").is_none());
+}
+
+#[tokio::test]
 async fn openai_server_rejecting_extras_falls_back_to_minimal_requests() {
     let log = Log::default();
     let base = serve(Router::new().route(

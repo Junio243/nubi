@@ -608,7 +608,7 @@ export const App: React.FC = () => {
             )}
 
             {nav === "browser" && (
-              <IntegratedBrowserPanel locale={locale} onNotify={pushToast} />
+              <IntegratedBrowserPanel locale={locale} agents={agents} onNotify={pushToast} />
             )}
 
             {nav === "automation" && (

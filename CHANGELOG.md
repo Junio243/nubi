@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-beta.5
+
+- Recover from repeated or failed tool calls without discarding verified partial results; retain checkpoints and distinguish tool failures from model responses.
+- Capture explicit name and response-language preferences automatically in shared SQLite memory, retrieve relevant history across conversations, and honor memory pause controls.
+- Keep the agent browser and integrated panel on the same persistent Playwright session; inspect, switch and close tabs, and cancel terminal commands through the shared execution engine.
+- Expose authorized tools through a central catalog and add native OpenAI-compatible tool calling with a structured fallback.
+- Improve scheduled automation failure reporting and bound background, team and parallel-task concurrency with a configurable autonomy budget.
+- Skills.sh candidates were reviewed but not installed; remote skills discovery is not included in this release.
+
 ## 0.1.0-beta.4
 
 - Start empty and design the first team from a goal. Existing data stays in place. A personal room opens on demand and executable requests in English and Portuguese run without `/goal`.

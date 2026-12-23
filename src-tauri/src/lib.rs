@@ -24,9 +24,7 @@ mod desktop_shell {
     use crate::gateway::{dispatch_rpc_command, start_remote_gateway};
     use crate::orchestrator::NubiCore;
     use serde_json::Value;
-    use tauri::{Emitter, LogicalPosition, LogicalSize, Manager, WebviewBuilder, WebviewUrl};
-
-    const EMBEDDED_BROWSER_LABEL: &str = "nubi-embedded-browser";
+    use tauri::{Emitter, Manager};
 
     #[tauri::command]
     pub async fn nubi_rpc(
@@ -37,62 +35,6 @@ mod desktop_shell {
         dispatch_rpc_command(&state, &command, args)
             .await
             .map_err(|e| e.to_string())
-    }
-
-    fn validate_dock_url(url: &str) -> Result<tauri::Url, String> {
-        let parsed: tauri::Url = url
-            .trim()
-            .parse()
-            .map_err(|e| format!("Invalid URL '{url}': {e}"))?;
-        match parsed.scheme() {
-            "http" | "https" => Ok(parsed),
-            scheme => Err(format!(
-                "Unsupported URL scheme '{scheme}': only http and https are allowed in the embedded browser"
-            )),
-        }
-    }
-
-    #[tauri::command]
-    pub async fn nubi_browser_dock(
-        app: tauri::AppHandle,
-        url: String,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-    ) -> Result<(), String> {
-        let parsed = validate_dock_url(&url)?;
-
-        if let Some(existing) = app.get_webview(EMBEDDED_BROWSER_LABEL) {
-            let _ = existing.navigate(parsed);
-            let _ = existing.set_position(LogicalPosition::new(x, y));
-            let _ = existing.set_size(LogicalSize::new(width.max(200.0), height.max(160.0)));
-            return Ok(());
-        }
-
-        let window = app
-            .get_window("main")
-            .ok_or_else(|| "Main desktop window not found".to_string())?;
-
-        let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed))
-            .auto_resize();
-
-        window
-            .add_child(
-                builder,
-                LogicalPosition::new(x, y),
-                LogicalSize::new(width.max(200.0), height.max(160.0)),
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    #[tauri::command]
-    pub async fn nubi_browser_close(app: tauri::AppHandle) -> Result<(), String> {
-        if let Some(existing) = app.get_webview(EMBEDDED_BROWSER_LABEL) {
-            existing.close().map_err(|e| e.to_string())?;
-        }
-        Ok(())
     }
 
     pub fn launch() {
@@ -151,26 +93,10 @@ mod desktop_shell {
                 Ok(())
             })
             .invoke_handler(tauri::generate_handler![
-                nubi_rpc,
-                nubi_browser_dock,
-                nubi_browser_close
+                nubi_rpc
             ])
             .run(tauri::generate_context!())
             .expect("error while running Nubi desktop application");
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::validate_dock_url;
-
-        #[test]
-        fn dock_url_allows_only_http_and_https() {
-            assert!(validate_dock_url("https://alxia.me").is_ok());
-            assert!(validate_dock_url("http://127.0.0.1:1420").is_ok());
-            assert!(validate_dock_url("file:///etc/passwd").is_err());
-            assert!(validate_dock_url("javascript:alert(1)").is_err());
-            assert!(validate_dock_url("data:text/html,hi").is_err());
-        }
     }
 }
 

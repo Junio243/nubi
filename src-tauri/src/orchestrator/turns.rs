@@ -8,12 +8,13 @@ use super::{AgentActionDirective, NubiCore};
 use crate::models::*;
 use crate::providers::{ CancelToken, ChatTurn};
 use serde_json::json;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tokio::task::JoinSet;
+use tokio::task::{Id, JoinError, JoinSet};
 use uuid::Uuid;
 
 /// An in-flight turn: lets the UI show progress and lets the user stop it.
@@ -22,6 +23,36 @@ pub struct ActiveTurn {
     cancel: CancelToken,
     started: Instant,
     chars: Arc<AtomicUsize>,
+}
+
+fn record_parallel_join(
+    joined: Result<(Id, String), JoinError>,
+    active_tasks: &mut HashMap<Id, String>,
+    core: &NubiCore,
+    first_error: &mut Option<NubiError>,
+) {
+    match joined {
+        Ok((id, task_id)) => {
+            let tracked = active_tasks.remove(&id);
+            if tracked.as_deref() != Some(task_id.as_str()) {
+                eprintln!("Parallel task tracking mismatch for {task_id}");
+            }
+        }
+        Err(error) => {
+            let message = format!("Parallel task terminated unexpectedly: {error}");
+            if let Some(task_id) = active_tasks.remove(&error.id()) {
+                if let Err(update_error) =
+                    core.db
+                        .update_task_state(&task_id, "failed", Some(&message))
+                {
+                    eprintln!("Could not mark interrupted task {task_id} failed: {update_error}");
+                }
+            }
+            if first_error.is_none() {
+                *first_error = Some(NubiError::Provider(message));
+            }
+        }
+    }
 }
 
 impl ActiveTurn {
@@ -217,7 +248,8 @@ impl NubiCore {
         );
 
         let history = self.db.list_messages(room_id)?;
-        let system_prompt = self.build_agent_system_prompt(agent, teammates, trigger_query);
+        let system_prompt =
+            self.build_agent_system_prompt(agent, teammates, trigger_query, Some(room_id))?;
         let mut turns = vec![ChatTurn {
             role: "system".into(),
             content: system_prompt,
@@ -364,8 +396,11 @@ impl NubiCore {
         }
 
         let group_id = format!("parallel-{}", &Uuid::new_v4().to_string()[..8]);
+        let concurrency = self.budget()?.parallelism;
         let mut created_ids = Vec::with_capacity(items.len());
         let mut join_set = JoinSet::new();
+        let mut active_tasks = HashMap::new();
+        let mut first_error = None;
 
         for item in items {
             let agent = self.db.get_agent(&item.agent_id)?;
@@ -380,9 +415,17 @@ impl NubiCore {
             )?;
             created_ids.push(task.id.clone());
 
+            if join_set.len() >= concurrency {
+                if let Some(joined) = join_set.join_next_with_id().await {
+                    record_parallel_join(joined, &mut active_tasks, self, &mut first_error);
+                }
+            }
+
             let core = self.clone();
             let room = room_id.clone();
-            join_set.spawn(async move {
+            let task_id = task.id.clone();
+            let tracked_task_id = task_id.clone();
+            let handle = join_set.spawn(async move {
                 let key = format!("{}:{}", turn_scope(room.as_deref()), agent.id);
                 let _gate = core.turn_gate(&key).await;
                 let turn = core.register_turn(&key);
@@ -422,18 +465,42 @@ impl NubiCore {
                     .get_provider(&agent.provider_id, |key| core.vault.has_secret(key));
                 match provider {
                     Ok(prov) => {
-                        let system_prompt = core.build_agent_system_prompt(&agent, &[], &task.instructions);
-                        let turns = vec![
-                            ChatTurn {
-                                role: "system".into(),
-                                content: system_prompt,
-                            },
-                            ChatTurn {
-                                role: "user".into(),
-                                content: format!("Task: {}\n\nInstructions:\n{}", task.title, task.instructions),
-                            },
-                        ];
-                        match core.execute_goal(&agent, &prov, turns, &task.instructions, room.as_deref(), &[], 0, &turn.cancel, &on_delta).await {
+                        let result = match core.build_agent_system_prompt(
+                            &agent,
+                            &[],
+                            &task.instructions,
+                            room.as_deref(),
+                        ) {
+                            Ok(system_prompt) => {
+                                let turns = vec![
+                                    ChatTurn {
+                                        role: "system".into(),
+                                        content: system_prompt,
+                                    },
+                                    ChatTurn {
+                                        role: "user".into(),
+                                        content: format!(
+                                            "Task: {}\n\nInstructions:\n{}",
+                                            task.title, task.instructions
+                                        ),
+                                    },
+                                ];
+                                core.execute_goal(
+                                    &agent,
+                                    &prov,
+                                    turns,
+                                    &task.instructions,
+                                    room.as_deref(),
+                                    &[],
+                                    0,
+                                    &turn.cancel,
+                                    &on_delta,
+                                )
+                                .await
+                            }
+                            Err(error) => Err(error),
+                        };
+                        match result {
                             Ok(out) => {
                                 if out.stopped || out.truncated {
                                     let _ = core.db.update_task_state(
@@ -473,10 +540,17 @@ impl NubiCore {
                     core.set_phase(&agent, room.as_deref(), "idle", "happy");
                 }
                 core.emit_event("task.updated", json!({ "taskId": task.id }));
+                task_id
             });
+            active_tasks.insert(handle.id(), tracked_task_id);
         }
 
-        while join_set.join_next().await.is_some() {}
+        while let Some(joined) = join_set.join_next_with_id().await {
+            record_parallel_join(joined, &mut active_tasks, self, &mut first_error);
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
 
         let all = self.db.list_tasks()?;
         Ok(all
@@ -538,6 +612,9 @@ fn collapse_blank_lines(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{routing::post, Json, Router};
+    use serde_json::Value;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn action_blocks_leave_only_the_readable_text() {
@@ -575,5 +652,98 @@ mod tests {
         assert_eq!(throttle.offer("lo"), None, "small pieces wait for the next batch");
         let batch = throttle.offer(&"x".repeat(60)).expect("a full batch is sent");
         assert!(batch.starts_with("lo"), "waiting text leads the batch");
+    }
+
+    #[tokio::test]
+    async fn team_and_parallel_tasks_respect_configured_concurrency() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/chat/completions",
+            post({
+                let active = active.clone();
+                let peak = peak.clone();
+                move |Json(_request): Json<Value>| {
+                    let active = active.clone();
+                    let peak = peak.clone();
+                    async move {
+                        let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(current, Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        Json(json!({"choices":[{"message":{"content":"Done."},"finish_reason":"stop"}]}))
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut provider = core.db.get_provider("lm-studio", |_| false).unwrap();
+        provider.base_url = base_url;
+        core.db
+            .update_provider(&UpdateProviderInput {
+                id: provider.id.clone(),
+                auth_mode: "local_no_auth".into(),
+                base_url: provider.base_url.clone(),
+                binary_command: String::new(),
+                default_model: "parallel-test".into(),
+                enabled: true,
+                api_secret: None,
+                idle_timeout_secs: None,
+            })
+            .unwrap();
+        let budget = crate::orchestrator::session::Budget {
+            mode: "custom".into(),
+            parallelism: 2,
+            ..Default::default()
+        };
+        core.db
+            .set_setting("goal_budget", &serde_json::to_string(&budget).unwrap())
+            .unwrap();
+
+        let mut agents = Vec::new();
+        for index in 0..4 {
+            let mut agent = core.db.test_agent(&core.workspaces);
+            agent.name = format!("Worker {index}");
+            agent.provider_id = provider.id.clone();
+            agent.model = "parallel-test".into();
+            agents.push(
+                core.db
+                    .update_agent(&agent.id, serde_json::from_value(json!(agent)).unwrap())
+                    .unwrap(),
+            );
+        }
+        let items = agents
+            .iter()
+            .map(|agent| ParallelTaskItemInput {
+                agent_id: agent.id.clone(),
+                title: format!("Task for {}", agent.name),
+                instructions: "Complete this small task.".into(),
+            })
+            .collect();
+        let tasks = core.dispatch_parallel_tasks(None, items).await.unwrap();
+        assert_eq!(tasks.len(), 4);
+        assert!(tasks.iter().all(|task| task.status == "completed"));
+        assert_eq!(peak.load(Ordering::SeqCst), 2);
+
+        peak.store(0, Ordering::SeqCst);
+        let room = core
+            .db
+            .create_room(CreateRoomInput {
+                title: "Parallel team".into(),
+                kind: "group".into(),
+                goal: String::new(),
+                agent_ids: agents.iter().map(|agent| agent.id.clone()).collect(),
+            })
+            .unwrap();
+        core.send_room_message(&room.id, "@team reply with done")
+            .await
+            .unwrap();
+        assert_eq!(peak.load(Ordering::SeqCst), 2);
+        server.abort();
     }
 }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::models::*;
+use crate::providers::CancelToken;
 use crate::sandbox::{self, SandboxSetup};
 use crate::workspace::WorkspaceManager;
 use base64::Engine;
@@ -26,6 +27,14 @@ pub async fn run_workspace_terminal(
     workspace_dir: &Path,
     command_line: &str,
 ) -> NubiResult<TerminalExecResult> {
+    run_workspace_terminal_cancellable(workspace_dir, command_line, &CancelToken::default()).await
+}
+
+pub async fn run_workspace_terminal_cancellable(
+    workspace_dir: &Path,
+    command_line: &str,
+    cancel: &CancelToken,
+) -> NubiResult<TerminalExecResult> {
     if command_line.trim().is_empty() {
         return Err(NubiError::Validation("Command cannot be empty".into()));
     }
@@ -48,13 +57,19 @@ pub async fn run_workspace_terminal(
     let stdout_pipe = child.stdout.take().map(|p| tokio::spawn(read_capped(p)));
     let stderr_pipe = child.stderr.take().map(|p| tokio::spawn(read_capped(p)));
 
-    let status = match timeout(Duration::from_secs(TERMINAL_TIMEOUT_SECS), child.wait()).await {
-        Ok(status) => status?,
-        Err(_elapsed) => {
+    let (status, cancelled) = tokio::select! {
+        _ = wait_for_cancel(cancel) => {
+            sandbox::terminate(&setup, &mut child).await;
+            (child.wait().await?, true)
+        }
+        result = timeout(Duration::from_secs(TERMINAL_TIMEOUT_SECS), child.wait()) => match result {
+            Ok(status) => (status?, false),
+            Err(_elapsed) => {
             sandbox::terminate(&setup, &mut child).await;
             return Err(NubiError::Provider(format!(
                 "Terminal command timed out after {TERMINAL_TIMEOUT_SECS}s and was stopped"
             )));
+            }
         }
     };
 
@@ -68,9 +83,16 @@ pub async fn run_workspace_terminal(
         stdout,
         stderr,
         duration_ms: started.elapsed().as_millis(),
+        cancelled,
         sandbox: setup.mode.to_string(),
     };
     Ok(result)
+}
+
+async fn wait_for_cancel(cancel: &CancelToken) {
+    while !cancel.is_cancelled() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Builds the platform shell command wrapped in the OS sandbox launcher (macOS Seatbelt).
@@ -537,6 +559,74 @@ mod tests {
     async fn terminal_rejects_empty_commands() {
         let dir = tempfile::tempdir().unwrap();
         assert!(run_workspace_terminal(dir.path(), "   ").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn terminal_cancellation_stops_the_process_and_keeps_partial_output() {
+        std::env::remove_var("NUBI_TERMINAL_NO_SANDBOX");
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = CancelToken::default();
+        let marker = dir.path().join("terminal-started.marker");
+        let marker_path = marker.to_string_lossy();
+        let command = if cfg!(target_os = "windows") {
+            format!(
+                "[Console]::Out.WriteLine('before'); [Console]::Out.Flush(); [IO.File]::WriteAllText('{}','ready'); Start-Sleep -Seconds 10",
+                marker_path.replace('\'', "''")
+            )
+        } else {
+            format!(
+                "printf before; touch '{}'; sleep 10",
+                marker_path.replace('\'', "'\\''")
+            )
+        };
+        let command_cancel = cancel.clone();
+        let workspace = dir.path().to_path_buf();
+        let command_task = tokio::spawn(async move {
+            run_workspace_terminal_cancellable(&workspace, &command, &command_cancel).await
+        });
+        let started = tokio::time::timeout(Duration::from_secs(8), async {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .is_ok();
+        cancel.cancel();
+
+        let result = command_task
+            .await
+            .expect("terminal task should finish")
+            .expect("cancelled terminal returns captured partial output");
+
+        assert!(started, "terminal did not reach its readiness marker");
+        assert!(result.cancelled);
+        assert!(
+            result.stdout.contains("before"),
+            "stdout: {:?}, stderr: {:?}",
+            result.stdout,
+            result.stderr
+        );
+        assert!(result.duration_ms < 5_000);
+    }
+
+    #[tokio::test]
+    async fn terminal_returns_output_from_nonzero_exit() {
+        std::env::remove_var("NUBI_TERMINAL_NO_SANDBOX");
+        let dir = tempfile::tempdir().unwrap();
+        let command = if cfg!(target_os = "windows") {
+            "Write-Output before; [Console]::Error.WriteLine('diagnostic'); exit 7"
+        } else {
+            "printf before; printf diagnostic >&2; exit 7"
+        };
+
+        let result = run_workspace_terminal(dir.path(), command)
+            .await
+            .expect("nonzero exit should preserve its output");
+
+        assert_eq!(result.exit_code, 7);
+        assert!(result.stdout.contains("before"));
+        assert!(result.stderr.contains("diagnostic"));
+        assert!(!result.cancelled);
     }
 
     #[test]

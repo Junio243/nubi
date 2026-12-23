@@ -63,26 +63,6 @@ export async function nubiRpc<T>(
   return body.data as T;
 }
 
-export async function dockNativeBrowser(
-  url: string,
-  rect: { x: number; y: number; width: number; height: number }
-): Promise<boolean> {
-  if (!isTauriDesktop()) return false;
-  await invoke("nubi_browser_dock", {
-    url,
-    x: rect.x,
-    y: rect.y,
-    width: rect.width,
-    height: rect.height,
-  });
-  return true;
-}
-
-export async function closeNativeBrowser(): Promise<void> {
-  if (!isTauriDesktop()) return;
-  await invoke("nubi_browser_close");
-}
-
 export interface NubiRealtimeEvent {
   topic: string;
   payload: unknown;

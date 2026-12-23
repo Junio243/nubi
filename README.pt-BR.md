@@ -29,7 +29,7 @@
   <a href="CONTRIBUTING.md">Contribuir</a>
 </p>
 
-> **Aviso de beta experimental:** O Nubi está atualmente na versão `v0.1.0-beta.4` (pré-lançamento experimental). **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
+> **Aviso de beta experimental:** O Nubi está atualmente na versão `v0.1.0-beta.5` (pré-lançamento experimental). **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
 
 ---
 

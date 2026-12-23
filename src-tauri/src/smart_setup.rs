@@ -645,6 +645,7 @@ pub async fn install_allowlisted_cli(
         stdout: String::from_utf8_lossy(&output.stdout).to_string(),
         stderr: String::from_utf8_lossy(&output.stderr).to_string(),
         duration_ms: started.elapsed().as_millis(),
+        cancelled: false,
         sandbox: "confirmed-allowlisted-npm".into(),
     })
 }
