@@ -223,9 +223,13 @@ mod tests {
         });
         let root = tempfile::tempdir().unwrap();
         let url = format!("http://127.0.0.1:{port}/");
-        run(root.path(), json!({"op":"navigate","url": url}))
-            .await
-            .unwrap();
+        let navigated = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            run(root.path(), json!({"op":"navigate","url": url})),
+        )
+        .await
+        .expect("browser navigate timed out");
+        navigated.unwrap();
         let mut frames = frame_bus().subscribe();
         run(root.path(), json!({"op":"live_start"})).await.unwrap();
         let frame = tokio::time::timeout(std::time::Duration::from_secs(8), frames.recv())

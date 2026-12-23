@@ -18,8 +18,29 @@ function write(root,name,bytes) {
   if(!fs.readFileSync(file).equals(bytes)) throw Error("Readback failed");
   return {name,bytes:bytes.length};
 }
+function bundledChromium() {
+  try {
+    const executable=chromium.executablePath();
+    return executable && fs.existsSync(executable) ? executable : "";
+  } catch {
+    return "";
+  }
+}
+async function launchBrowser() {
+  const bundled=bundledChromium();
+  const channels=bundled ? [undefined] : process.platform==="win32" ? ["chrome","msedge"] : ["chrome"];
+  let lastError;
+  for (const channel of channels) {
+    try {
+      return await chromium.launch({channel,headless:true,chromiumSandbox:true,timeout:20000});
+    } catch (error) {
+      lastError=error;
+    }
+  }
+  throw lastError || Error("No Chromium, Chrome, or Edge browser is available");
+}
 async function createSession(root,fixture=false) {
-  const browser=await chromium.launch({channel:fs.existsSync(chromium.executablePath())?undefined:"chrome",headless:true,chromiumSandbox:true,timeout:20000});
+  const browser=await launchBrowser();
   const ctx=await browser.newContext({serviceWorkers:"block",acceptDownloads:true});
   const session={browser,ctx,root,allowed:new Set(),page:null};
   ctx.setDefaultTimeout(12000);
@@ -254,7 +275,7 @@ async function closeSessions() {
 }
 async function pdf({file,text},root){
   if(!file.endsWith(".pdf") || !text.trim()) throw Error("Expected PDF and text");
-  const browser=await chromium.launch({channel:fs.existsSync(chromium.executablePath())?undefined:"chrome",headless:true,chromiumSandbox:true});
+  const browser=await launchBrowser();
   try{
     const page=await browser.newPage();
     await page.setContent('<style>body{font:12pt/1.55 sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;color:#31294b}</style><body></body>');
