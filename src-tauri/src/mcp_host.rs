@@ -8,7 +8,7 @@
 use crate::models::*;
 use crate::orchestrator::NubiCore;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 pub fn mcp_config_for_cli(provider_id: &str, data_dir: &str, agent_id: &str) -> Option<(String, Vec<String>)> {
@@ -44,18 +44,119 @@ pub fn write_mcp_config(dir: &std::path::Path, command: &str, args: &[String]) -
     Ok(path)
 }
 
-pub async fn serve_stdio(core: NubiCore, agent_id: String) -> NubiResult<()> {
-    let stdin = BufReader::new(tokio::io::stdin());
-    let mut lines = stdin.lines();
-    let mut stdout = tokio::io::stdout();
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
+/// Writes the official MCP config each CLI documents, and returns extra argv when the CLI
+/// accepts a config path. Providers without a documented MCP entry keep the text fallback.
+pub fn install_cli_mcp(
+    provider: &str,
+    cwd: &Path,
+    data_dir: &Path,
+    command: &str,
+    args: &[String],
+) -> NubiResult<Vec<String>> {
+    let shared = write_mcp_config(cwd, command, args)?;
+    match provider {
+        "claude-code" => Ok(vec![
+            "--mcp-config".into(),
+            shared.to_string_lossy().to_string(),
+        ]),
+        "openai-codex" => {
+            let toml = format!(
+                "[mcp_servers.nubi]\ncommand = {}\nargs = [{}]\n",
+                serde_json::to_string(command)?,
+                args.iter()
+                    .map(|arg| serde_json::to_string(arg).unwrap_or_else(|_| "\"\"".into()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let dir = data_dir.join("codex-mcp");
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join("config.toml"), &toml)?;
+            let local = cwd.join(".codex");
+            std::fs::create_dir_all(&local)?;
+            std::fs::write(local.join("config.toml"), toml)?;
+            Ok(Vec::new())
         }
-        let request: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(_) => continue,
-        };
+        "gemini" => {
+            let dir = cwd.join(".gemini");
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(
+                dir.join("settings.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "mcpServers": { "nubi": { "command": command, "args": args } }
+                }))?,
+            )?;
+            Ok(Vec::new())
+        }
+        "cursor" => {
+            let dir = cwd.join(".cursor");
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(
+                dir.join("mcp.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "mcpServers": { "nubi": { "command": command, "args": args } }
+                }))?,
+            )?;
+            Ok(Vec::new())
+        }
+        "opencode" => {
+            std::fs::write(
+                cwd.join("opencode.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "mcp": { "nubi": { "type": "local", "command": command, "args": args } }
+                }))?,
+            )?;
+            Ok(Vec::new())
+        }
+        "hermes-agent" => Ok(vec![
+            "--mcp-config".into(),
+            shared.to_string_lossy().to_string(),
+        ]),
+        _ => Ok(Vec::new()),
+    }
+}
+
+async fn read_mcp_message<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> NubiResult<Option<Value>> {
+    let mut header = String::new();
+    let mut content_length = None;
+    loop {
+        header.clear();
+        let read = reader.read_line(&mut header).await?;
+        if read == 0 {
+            return Ok(None);
+        }
+        let trimmed = header.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some(value) = trimmed.strip_prefix("Content-Length:") {
+            content_length = value.trim().parse::<usize>().ok();
+        } else if trimmed.starts_with('{') {
+            return Ok(serde_json::from_str(trimmed).ok());
+        }
+    }
+    let Some(len) = content_length else {
+        return Ok(None);
+    };
+    let mut buf = vec![0u8; len];
+    tokio::io::AsyncReadExt::read_exact(reader, &mut buf).await?;
+    Ok(serde_json::from_slice(&buf).ok())
+}
+
+async fn write_mcp_message(stdout: &mut tokio::io::Stdout, value: &Value) -> NubiResult<()> {
+    let body = serde_json::to_vec(value)?;
+    let header = format!("Content-Length: {}\r\n\r\n", body.len());
+    stdout.write_all(header.as_bytes()).await?;
+    stdout.write_all(&body).await?;
+    stdout.flush().await?;
+    Ok(())
+}
+
+pub async fn serve_stdio(core: NubiCore, agent_id: String) -> NubiResult<()> {
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    let mut stdout = tokio::io::stdout();
+    while let Some(request) = read_mcp_message(&mut stdin).await? {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");
         let result = match method {
@@ -93,10 +194,7 @@ pub async fn serve_stdio(core: NubiCore, agent_id: String) -> NubiResult<()> {
                     "id": id,
                     "error": { "code": -32601, "message": format!("Unknown method {method}") }
                 });
-                stdout
-                    .write_all(format!("{response}\n").as_bytes())
-                    .await?;
-                stdout.flush().await?;
+                write_mcp_message(&mut stdout, &response).await?;
                 continue;
             }
         };
@@ -104,10 +202,7 @@ pub async fn serve_stdio(core: NubiCore, agent_id: String) -> NubiResult<()> {
             continue;
         }
         let response = json!({ "jsonrpc": "2.0", "id": id, "result": result });
-        stdout
-            .write_all(format!("{response}\n").as_bytes())
-            .await?;
-        stdout.flush().await?;
+        write_mcp_message(&mut stdout, &response).await?;
     }
     Ok(())
 }
@@ -233,5 +328,21 @@ mod tests {
         assert!(mcp_config_for_cli("openai-codex", "/tmp/nubi", "agent").is_some());
         assert!(mcp_config_for_cli("github-copilot", "/tmp/nubi", "agent").is_none());
         assert!(mcp_config_for_cli("zcode", "/tmp/nubi", "agent").is_none());
+    }
+
+    #[test]
+    fn cli_mcp_install_writes_the_documented_config_for_each_provider() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = vec!["--mcp-stdio".into(), "--agent-id".into(), "a1".into()];
+        let claude = install_cli_mcp("claude-code", tmp.path(), tmp.path(), "/bin/nubi", &args).unwrap();
+        assert_eq!(claude[0], "--mcp-config");
+        assert!(tmp.path().join("nubi-mcp.json").is_file());
+        install_cli_mcp("gemini", tmp.path(), tmp.path(), "/bin/nubi", &args).unwrap();
+        assert!(tmp.path().join(".gemini/settings.json").is_file());
+        install_cli_mcp("cursor", tmp.path(), tmp.path(), "/bin/nubi", &args).unwrap();
+        assert!(tmp.path().join(".cursor/mcp.json").is_file());
+        install_cli_mcp("openai-codex", tmp.path(), tmp.path(), "/bin/nubi", &args).unwrap();
+        assert!(tmp.path().join("codex-mcp/config.toml").is_file());
+        assert!(tmp.path().join(".codex/config.toml").is_file());
     }
 }

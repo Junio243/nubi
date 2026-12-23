@@ -150,18 +150,7 @@ fn official_mcp_flags(binary: &str, cwd: &Path) -> Option<Vec<String>> {
         .unwrap_or("agent");
     let (command, mcp_args) =
         crate::mcp_host::mcp_config_for_cli(provider, &data_dir.to_string_lossy(), agent_id)?;
-    let config = crate::mcp_host::write_mcp_config(cwd, &command, &mcp_args).ok()?;
-    match provider {
-        "claude-code" => Some(vec![
-            "--mcp-config".into(),
-            config.to_string_lossy().to_string(),
-        ]),
-        "gemini" | "cursor" | "opencode" | "openai-codex" | "hermes-agent" => Some(vec![
-            "--mcp-config".into(),
-            config.to_string_lossy().to_string(),
-        ]),
-        _ => None,
-    }
+    crate::mcp_host::install_cli_mcp(provider, cwd, data_dir, &command, &mcp_args).ok()
 }
 
 async fn run_cli_oneshot(

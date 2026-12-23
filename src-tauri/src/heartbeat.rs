@@ -14,7 +14,7 @@ pub async fn run(core: &NubiCore) -> NubiResult<HeartbeatResult> {
     let profile = core.identity.get_heartbeat_profile();
 
     for target in profile.monitoring_targets {
-        if !target.alerts_enabled {
+        if !target.alerts_enabled || !monitor_due(&target) {
             continue;
         }
         match execute_monitor(core, &target).await {
@@ -65,6 +65,24 @@ pub async fn run(core: &NubiCore) -> NubiResult<HeartbeatResult> {
     }
 
     Ok(result)
+}
+
+fn monitor_due(target: &MonitoringTarget) -> bool {
+    let Some(last) = target.last_check.as_deref() else {
+        return true;
+    };
+    let Ok(stamp) = chrono::DateTime::parse_from_rfc3339(last) else {
+        return true;
+    };
+    let wait = match target.frequency.as_str() {
+        "1m" | "every 1 minute" | "every 1 minutes" => chrono::Duration::minutes(1),
+        "5m" | "every 5 minutes" => chrono::Duration::minutes(5),
+        "15m" | "every 15 minutes" => chrono::Duration::minutes(15),
+        "1h" | "every 1 hour" | "every 1 hours" => chrono::Duration::hours(1),
+        other if other.starts_with("every ") => chrono::Duration::minutes(5),
+        _ => chrono::Duration::minutes(5),
+    };
+    chrono::Utc::now() - stamp.with_timezone(&chrono::Utc) >= wait
 }
 
 fn task_due(task: &RecurringTask) -> bool {
@@ -245,5 +263,68 @@ mod tests {
         .unwrap();
         assert_eq!(target.target_type, "file");
         assert!(target.alerts_enabled);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_reads_a_real_workspace_file_and_runs_a_command() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
+        let mut agent = core.db.test_agent(&core.workspaces);
+        agent.allowed_tools = vec!["read_file".into(), "terminal_exec".into()];
+        agent.autonomy_level = "balanced".into();
+        let agent = core
+            .db
+            .update_agent(&agent.id, serde_json::from_value(json!(agent)).unwrap())
+            .unwrap();
+        core.workspaces
+            .write_text_file(
+                std::path::Path::new(&agent.workspace_path),
+                "watch.md",
+                "heartbeat-ready",
+            )
+            .unwrap();
+        core.identity
+            .add_monitoring_target(monitor_from_args(&json!({
+                "name": "notes",
+                "targetType": "file",
+                "frequency": "1m",
+                "configuration": {"agentId": agent.id, "path": "watch.md"},
+                "conditions": ["bytes"]
+            }))
+            .unwrap())
+            .unwrap();
+        core.identity
+            .add_recurring_task(crate::identity::RecurringTask {
+                id: "task-1".into(),
+                name: "echo".into(),
+                description: "command: echo HEARTBEAT_OK".into(),
+                schedule: "every 1 minute".into(),
+                agent_id: agent.id.clone(),
+                enabled: true,
+                last_run: None,
+                next_run: None,
+                run_count: 0,
+                success_count: 0,
+                failure_count: 0,
+            })
+            .unwrap();
+        let result = run(&core).await.unwrap();
+        assert!(
+            result.actions_taken.iter().any(|line| line.contains("bytes")),
+            "{:?}",
+            result.actions_taken
+        );
+        assert!(
+            result
+                .actions_taken
+                .iter()
+                .any(|line| line.contains("HEARTBEAT_OK")),
+            "{:?}",
+            result.actions_taken
+        );
+        let profile = core.identity.get_heartbeat_profile();
+        assert!(profile.monitoring_targets[0].last_result.is_some());
+        assert_eq!(profile.recurring_tasks[0].run_count, 1);
     }
 }

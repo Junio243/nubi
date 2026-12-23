@@ -744,6 +744,11 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
   React.useEffect(() => {
     const target=canvas.current;
     if (!target || typeof WebGL2RenderingContext === "undefined") return;
+    try {
+      if (!document.createElement("canvas").getContext("webgl2")) return;
+    } catch {
+      return;
+    }
     let disposed = false;
     let release: (() => void) | undefined;
     const observer = new IntersectionObserver(([entry])=>{
