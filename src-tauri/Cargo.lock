@@ -2966,7 +2966,6 @@ dependencies = [
  "tauri-plugin-shell",
  "tempfile",
  "thiserror 2.0.22",
- "tl",
  "tokio",
  "tower-http",
  "url",
@@ -5180,12 +5179,6 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
-
-[[package]]
-name = "tl"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2e69d861808d18932513525fd65dd1cd6f4c909b3b77f7bc107688ab6fb1ff0"
 
 [[package]]
 name = "tokio"
