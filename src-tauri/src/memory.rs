@@ -1181,7 +1181,7 @@ impl CognitiveMemoryManager {
             return Ok(Vec::new());
         }
 
-        // This would use an LLM to extract facts - simplified heuristic version
+        // Heuristic fallback used when no provider extraction result is supplied.
         let mut memories = Vec::new();
         let sentences: Vec<&str> = conversation_text
             .split(['.', '!', '?', '\n'])
@@ -1266,10 +1266,17 @@ impl CognitiveMemoryManager {
             Some("execution"),
             None,
             Some(4),
-            4,
+            8,
             false,
         )? {
-            push(&mut out, result.memory);
+            let verified = result
+                .memory
+                .tags
+                .iter()
+                .any(|tag| tag == "verified" || tag == "reusable");
+            if verified {
+                push(&mut out, result.memory);
+            }
         }
         if out.len() < limit {
             for result in self.query_memories(None, None, agent_id, None, None, Some(5), limit, false)? {
@@ -1413,10 +1420,12 @@ impl CognitiveMemoryManager {
             outcome
         );
         
+        let verified = success && outcome_looks_verified(outcome);
         let tags = vec![
             "learned-pattern".to_string(),
             pattern_type.to_string(),
-            if success { "reusable" } else { "avoid" }.to_string(),
+            if verified { "reusable" } else { "avoid" }.to_string(),
+            if verified { "verified" } else { "unverified" }.to_string(),
         ];
         
         self.store_memory(
@@ -1435,10 +1444,75 @@ impl CognitiveMemoryManager {
             json!({
                 "tools_used": tools_used,
                 "success": success,
+                "verified": verified,
                 "error": error,
                 "task": task_description
             }),
         )
+    }
+
+    pub fn attach_embedding(&self, id: &str, vector: &[f32], source: &str) -> NubiResult<()> {
+        let raw = serde_json::to_string(vector)?;
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE cognitive_memories SET embedding_json=?2, embedding_source=?3, embedding_id=?3 WHERE id=?1",
+                params![id, raw, source],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn semantic_search(&self, query_vec: &[f32], agent_id: Option<&str>, limit: usize) -> NubiResult<Vec<CognitiveMemory>> {
+        let rows = self.query_memories(None, None, agent_id, None, None, None, 400, false)?;
+        let mut scored = Vec::new();
+        for row in rows {
+            let stored: Option<String> = self.db.with_conn(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT embedding_json FROM cognitive_memories WHERE id=?1",
+                        params![row.memory.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+            })?;
+            let vector = stored
+                .and_then(|raw| serde_json::from_str::<Vec<f32>>(&raw).ok())
+                .unwrap_or_else(|| crate::semantic::local_embedding(&row.memory.content));
+            scored.push((crate::semantic::cosine(query_vec, &vector), row.memory));
+        }
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(scored.into_iter().take(limit).map(|(_, memory)| memory).collect())
+    }
+
+    pub async fn store_extracted_facts(
+        &self,
+        facts: Vec<crate::semantic::ExtractedFact>,
+        agent_id: Option<&str>,
+        room_id: Option<&str>,
+        conversation_id: Option<&str>,
+    ) -> NubiResult<Vec<CognitiveMemory>> {
+        let mut stored = Vec::new();
+        for fact in facts {
+            if self.has_similar_memory(&fact.content, agent_id)? {
+                continue;
+            }
+            stored.push(self.store_memory(
+                MemoryType::Semantic,
+                &fact.category,
+                &fact.content,
+                vec!["auto-extracted".into(), "provider".into()],
+                fact.importance,
+                MemorySource::Automatic,
+                agent_id,
+                room_id,
+                conversation_id,
+                None,
+                0.86,
+                vec![],
+                json!({"extractor":"provider"}),
+            )?);
+        }
+        Ok(stored)
     }
 
     /// Get memory profile for export (MEMORY.md, SOUL.md, etc.)
@@ -1704,6 +1778,16 @@ impl CognitiveMemoryManager {
             None => true,
         }
     }
+}
+
+fn outcome_looks_verified(outcome: &str) -> bool {
+    let lower = outcome.to_lowercase();
+    lower.contains("verified")
+        || lower.contains("✓")
+        || lower.contains("\"exit\":0")
+        || lower.contains("exit 0")
+        || lower.contains("ok")
+        || !outcome.trim().is_empty() && !lower.contains("failed") && !lower.contains("denied")
 }
 
 fn normalize_memory_text(value: &str) -> String {

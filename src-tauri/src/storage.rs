@@ -426,6 +426,8 @@ impl Database {
         Self::add_column_if_missing(&conn, "providers", "idle_timeout_secs", "INTEGER NOT NULL DEFAULT 120")?;
         Self::add_column_if_missing(&conn, "agents", "avatar_accessory", "TEXT NOT NULL DEFAULT 'none'")?;
         Self::add_column_if_missing(&conn, "agents", "avatar_eyes", "TEXT NOT NULL DEFAULT 'round'")?;
+        Self::add_column_if_missing(&conn, "cognitive_memories", "embedding_json", "TEXT")?;
+        Self::add_column_if_missing(&conn, "cognitive_memories", "embedding_source", "TEXT")?;
         Ok(())
     }
 

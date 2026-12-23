@@ -47,6 +47,10 @@ impl SandboxSetup {
     pub(crate) fn workspace_path(&self) -> &Path {
         &self.workspace
     }
+
+    pub(crate) fn private_tmp(&self) -> Option<&Path> {
+        self.private_tmp.as_deref()
+    }
 }
 
 impl Drop for SandboxSetup {
@@ -194,6 +198,61 @@ pub(crate) fn attach(setup: &mut SandboxSetup, child: &tokio::process::Child) ->
         let _ = (setup, child);
     }
     Ok(())
+}
+
+/// Attach a ConPTY/PTY child by process id (Windows Job Object).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn attach_pid(setup: &SandboxSetup, pid: u32) -> NubiResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let assigned = match setup.job_handle {
+            Some(job) => unsafe {
+                let handle = windows::open_process(pid);
+                let ok = handle != 0 && windows::assign_process(job, handle);
+                if handle != 0 {
+                    windows::close_handle(handle);
+                }
+                ok
+            },
+            None => false,
+        };
+        if !assigned {
+            return Err(NubiError::Security(
+                "Terminal Job Object assignment failed".into(),
+            ));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (setup, pid);
+    }
+    Ok(())
+}
+
+/// Apply Landlock inside the forked PTY child, before exec.
+pub(crate) fn apply_child_confinement(setup: &SandboxSetup) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        if !sandbox_disabled_by_env() {
+            let tmp = setup
+                .private_tmp
+                .clone()
+                .unwrap_or_else(|| std::env::temp_dir());
+            landlock::restrict(&setup.workspace, &tmp)?;
+        }
+    }
+    let _ = setup;
+    Ok(())
+}
+
+/// Interactive terminals need a real TTY type so vim, REPLs and job control work.
+pub(crate) fn interactive_env(setup: &SandboxSetup) -> Vec<(String, String)> {
+    let mut env = sanitized_env(setup);
+    env.retain(|(key, _)| key != "NO_COLOR" && key != "TERM");
+    env.push(("TERM".into(), "xterm-256color".into()));
+    env.push(("COLORTERM".into(), "truecolor".into()));
+    env.push(("PS1".into(), "nubi:\\W$ ".into()));
+    env
 }
 
 /// Ends the whole process tree (used on timeout, and best-effort on errors).
@@ -457,6 +516,7 @@ mod windows {
         fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
         fn TerminateJobObject(job: isize, exit_code: u32) -> i32;
         fn CloseHandle(handle: isize) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
     }
 
     pub(super) unsafe fn create_kill_on_close_job() -> NubiResult<isize> {
@@ -493,6 +553,17 @@ mod windows {
 
     pub(super) unsafe fn assign_process(job: isize, process: isize) -> bool {
         AssignProcessToJobObject(job, process) != 0
+    }
+
+    pub(super) unsafe fn open_process(pid: u32) -> isize {
+        const PROCESS_SET_QUOTA: u32 = 0x0100;
+        const PROCESS_TERMINATE: u32 = 0x0001;
+        const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+        OpenProcess(
+            PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION,
+            0,
+            pid,
+        )
     }
 
     pub(super) unsafe fn terminate_job(job: isize) {

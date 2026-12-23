@@ -12,9 +12,9 @@ export interface Look3D {
   animated: boolean;
 }
 
-const ball = new T.SphereGeometry(1, 20, 14);
-const ring = new T.TorusGeometry(1, 0.15, 10, 32);
-const box = new RoundedBoxGeometry(2, 2, 2, 3, 0.55);
+const ball = new T.SphereGeometry(1, 28, 20);
+const ring = new T.TorusGeometry(1, 0.15, 12, 36);
+const box = new RoundedBoxGeometry(2, 2, 2, 5, 0.62);
 const starShape = new T.Shape();
 for (let i = 0; i < 10; i++) {
   const r = i % 2 ? 0.61 : 1,
@@ -47,7 +47,7 @@ function sculpt({
   const root = new T.Group(),
     head = new T.Group();
   root.add(head);
-  const materials = new Map<string, T.MeshStandardMaterial>();
+  const materials = new Map<string, T.MeshPhysicalMaterial>();
   const skin =
     "#" + new T.Color(color).lerp(new T.Color("#fff8fa"), 0.52).getHexString();
   const soft =
@@ -69,11 +69,16 @@ function sculpt({
   ) {
     let mat = materials.get(c);
     if (!mat) {
-      mat = new T.MeshStandardMaterial({
+      mat = new T.MeshPhysicalMaterial({
         color: c,
-        roughness: c === ink ? 0.23 : 0.69,
+        roughness: c === ink ? 0.18 : 0.42,
+        metalness: c === gold ? 0.35 : 0.04,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.28,
+        sheen: 0.7,
+        sheenColor: new T.Color("#fff4fb"),
         emissive: c === ice ? ice : "#000000",
-        emissiveIntensity: 0.45,
+        emissiveIntensity: 0.38,
       });
       materials.set(c, mat);
     }
@@ -84,7 +89,8 @@ function sculpt({
     return mesh;
   }
   const arms: T.Mesh[] = [],
-    lids: T.Mesh[] = [];
+    lids: T.Mesh[] = [],
+    extras: T.Object3D[] = [];
   function stroke(
     c: string,
     x: number,
@@ -144,9 +150,16 @@ function sculpt({
       part("#fffaff", -0.33, 0.54, 0.45, 0.12, 0.054, 0.045).rotation.z = 0.6;
   } else {
     part(coat, 0, 0.06, 0, 0.777, 0.666, 0.62);
+    part(soft, 0, -0.18, 0.02, 0.52, 0.28, 0.42);
     if (pet) {
       part(soft, 0, -0.46, -0.02, 0.608, 0.44, 0.48, ball, root);
       part(cream, 0, -0.51, 0.33, 0.4, 0.3, 0.17, ball, root);
+      const tail = new T.Group();
+      tail.position.set(0.08, -0.42, -0.42);
+      root.add(tail);
+      extras.push(tail);
+      for (let i = 0; i < 6; i++)
+        part(i > 3 ? cream : coat, 0.04 * i, 0.05 * i, -0.12 * i, 0.16 - i * 0.015, 0.16 - i * 0.012, 0.18, ball, tail);
       for (const s of sides) {
         if (k === "cat" || k === "fox") {
           for (let j = 0; j < 5; j++)
@@ -396,6 +409,7 @@ function sculpt({
     head,
     arms,
     lids,
+    extras,
     dispose() {
       materials.forEach((mat) => mat.dispose());
       root.traverse((obj) => {
@@ -414,11 +428,13 @@ let renderer: T.WebGLRenderer | undefined;
 const scene = new T.Scene();
 const camera = new T.OrthographicCamera(-1.145, 1.145, 1.145, -1.145, 0.1, 20);
 camera.position.z = 5;
-const key = new T.DirectionalLight("#fff4f0", 2.06);
+const key = new T.DirectionalLight("#fff4f0", 2.35);
 key.position.set(-3, 5, 4);
-const rim = new T.DirectionalLight("#dfcbff", 2.4);
+const rim = new T.DirectionalLight("#dfcbff", 2.7);
 rim.position.set(3, 2, -2);
-scene.add(key, rim, new T.HemisphereLight("#fffaff", "#ecc2ee", 1.65));
+const fill = new T.PointLight("#ffd6ea", 1.4, 12);
+fill.position.set(0, -1.2, 2.4);
+scene.add(key, rim, fill, new T.HemisphereLight("#fffaff", "#d7b8f0", 1.85));
 const thumbnails = new Map<string, HTMLCanvasElement>();
 const frames = new Set<(time: number) => void>();
 let timer: number | undefined;
@@ -459,7 +475,7 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     };
   }
   const model = sculpt(look);
-  const { root, head, arms, lids } = model;
+  const { root, head, arms, lids, extras } = model;
   lids.forEach((l) => {
     l.userData.height = l.scale.y;
   });
@@ -489,8 +505,13 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     }
     if (a === "collaborating") head.rotation.y += 0.29 * Math.sin(time * 2.6);
     if (a === "working") head.rotation.x = 0.135;
+    extras.forEach((tail, i) => {
+      tail.rotation.y = Math.sin(time * (a === "working" ? 7 : 2.2) + i) * 0.45;
+      tail.rotation.z = Math.cos(time * 1.7) * 0.12;
+    });
     const joy = a === "done" || a === "birth";
     if (joy) root.position.y += 0.123 * Math.abs(Math.sin(time * 5));
+    if (a === "listening") root.rotation.y = 0.08 * Math.sin(time * 4);
     arms.forEach((arm, i) => {
       arm.rotation.z = (i ? 1 : -1) * (joy ? -0.88 : a === "collaborating" && i === 1 ? -0.62 + Math.sin(time * 6) * 0.23 : 0.48);
       arm.position.y =

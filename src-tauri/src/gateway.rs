@@ -487,6 +487,64 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .map_err(|_| NubiError::Validation("The terminal command already finished".into()))?;
             Ok(json!({"sent": true}))
         }
+        "pty_open" => {
+            let agent = core.db.get_agent(&req_str(&args, "agentId")?)?;
+            if !agent.allowed_tools.iter().any(|tool| tool == "terminal_exec") {
+                return Err(NubiError::PermissionDenied("terminal_exec".into()));
+            }
+            let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(80) as u16;
+            let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(24) as u16;
+            let cwd = core
+                .terminal_cwds
+                .lock()
+                .unwrap()
+                .get(&agent.workspace_path)
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from(&agent.workspace_path));
+            let emit = core.clone();
+            let opened = core.pty.open(
+                &agent.id,
+                PathBuf::from(&agent.workspace_path).as_path(),
+                &cwd,
+                cols,
+                rows,
+                std::sync::Arc::new(move |agent_id, chunk| {
+                    emit.emit_event(
+                        "terminal.pty",
+                        json!({"agentId": agent_id, "chunk": chunk}),
+                    );
+                }),
+            )?;
+            core.db.record_audit(
+                "user",
+                "terminal.pty",
+                &agent.name,
+                "Opened interactive PTY session",
+                "info",
+            )?;
+            Ok(opened)
+        }
+        "pty_write" => {
+            let agent_id = req_str(&args, "agentId")?;
+            let data = req_str(&args, "data")?;
+            core.pty.write(&agent_id, &data)?;
+            Ok(json!({"sent": true}))
+        }
+        "pty_resize" => {
+            let agent_id = req_str(&args, "agentId")?;
+            let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(80) as u16;
+            let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(24) as u16;
+            core.pty.resize(&agent_id, cols, rows)?;
+            Ok(json!({"resized": true}))
+        }
+        "pty_interrupt" => {
+            core.pty.interrupt(&req_str(&args, "agentId")?)?;
+            Ok(json!({"interrupted": true}))
+        }
+        "pty_close" => {
+            core.pty.close(&req_str(&args, "agentId")?);
+            Ok(json!({"closed": true}))
+        }
         "terminal_cwd" => {
             let agent = core.db.get_agent(&req_str(&args, "agentId")?)?;
             let cwd = core
@@ -509,7 +567,20 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let agent = core.db.get_agent(&req_str(&args, "agentId")?)?;
             let op = opt_str(&args, "op").unwrap_or_else(|| "snapshot".into());
             let request = match op.as_str() {
-                "snapshot" | "close" | "manual" | "back" | "reload" => json!({"op":op}),
+                "snapshot" | "close" | "manual" | "back" | "reload" | "live_start" => json!({"op":op}),
+                "extract" | "follow" => {
+                    let url = req_str(&args, "url")?;
+                    json!({"op":op,"url":url})
+                }
+                "pointer" => json!({
+                    "op":"pointer",
+                    "kind": opt_str(&args,"kind").unwrap_or_else(|| "click".into()),
+                    "x": args.get("x").and_then(Value::as_f64).unwrap_or(0.0),
+                    "y": args.get("y").and_then(Value::as_f64).unwrap_or(0.0),
+                    "deltaX": args.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0),
+                    "deltaY": args.get("deltaY").and_then(Value::as_f64).unwrap_or(0.0),
+                }),
+                "keydown" => json!({"op":"keydown","key": req_str(&args,"key")?}),
                 "navigate" => {
                     let url = req_str(&args, "url")?;
                     let parsed = reqwest::Url::parse(&url)
@@ -1073,6 +1144,77 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let agent_id = opt_str(&args, "agentId");
             let profile = core.memory.get_memory_profile(agent_id.as_deref())?;
             Ok(serde_json::to_value(profile)?)
+        }
+        "intelligent_search" => {
+            let agent = core.db.get_agent(&req_str(&args, "agentId")?)?;
+            if !agent.allowed_tools.iter().any(|tool| tool == "browser_inspect") {
+                return Err(NubiError::PermissionDenied("browser_inspect".into()));
+            }
+            let query = req_str(&args, "query")?;
+            let engines = args
+                .get("engines")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            crate::intelligent_browser::intelligent_search(
+                PathBuf::from(&agent.workspace_path).as_path(),
+                &query,
+                &engines,
+            )
+            .await
+        }
+        "intelligent_navigate" => {
+            let agent = core.db.get_agent(&req_str(&args, "agentId")?)?;
+            if !agent.allowed_tools.iter().any(|tool| tool == "browser_inspect") {
+                return Err(NubiError::PermissionDenied("browser_inspect".into()));
+            }
+            crate::intelligent_browser::intelligent_navigate(
+                PathBuf::from(&agent.workspace_path).as_path(),
+                &req_str(&args, "url")?,
+            )
+            .await
+        }
+        "get_heartbeat_profile" => Ok(serde_json::to_value(core.identity.get_heartbeat_profile())?),
+        "add_monitoring_target" => {
+            let target = crate::heartbeat::monitor_from_args(&args)?;
+            core.identity.add_monitoring_target(target)?;
+            Ok(json!({"added": true}))
+        }
+        "add_recurring_task" => {
+            let agent_id = req_str(&args, "agentId")?;
+            let task = crate::identity::RecurringTask {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: req_str(&args, "name")?,
+                description: req_str(&args, "description")?,
+                schedule: opt_str(&args, "schedule").unwrap_or_else(|| "5m".into()),
+                agent_id,
+                enabled: true,
+                last_run: None,
+                next_run: None,
+                run_count: 0,
+                success_count: 0,
+                failure_count: 0,
+            };
+            core.identity.add_recurring_task(task)?;
+            Ok(json!({"added": true}))
+        }
+        "run_heartbeat" => {
+            let result = crate::heartbeat::run(core).await?;
+            Ok(serde_json::to_value(result)?)
+        }
+        "semantic_memory_search" => {
+            let query = req_str(&args, "query")?;
+            let agent_id = opt_str(&args, "agentId");
+            let vector = crate::semantic::local_embedding(&query);
+            let results = core
+                .memory
+                .semantic_search(&vector, agent_id.as_deref(), 12)?;
+            Ok(serde_json::to_value(results)?)
         }
         other => Err(NubiError::Validation(format!(
             "Unknown RPC command: {other}"

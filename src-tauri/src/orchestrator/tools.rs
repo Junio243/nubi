@@ -41,6 +41,8 @@ pub(super) const CATALOG: &[ToolSpec] = &[
     ToolSpec { name: "manage_schedule", permission: "automation", parameters: "title (exact name), arguments {op: pause/resume/delete}" },
     ToolSpec { name: "list_schedules", permission: "automation", parameters: "" },
     ToolSpec { name: "propose_skill", permission: "remember_fact", parameters: "title (skill name), content (instructions), plan (short description). The skill is stored only after the user approves the proposal." },
+    ToolSpec { name: "intelligent_search", permission: "browser_inspect", parameters: "content (query). Searches the live Playwright session across engines and returns ranked citations." },
+    ToolSpec { name: "intelligent_navigate", permission: "browser_inspect", parameters: "path (HTTPS URL or localhost HTTP). Opens the URL in the shared Playwright session and extracts structured content." },
 ];
 
 pub(super) fn permission_for(name: &str) -> Option<&'static str> {
@@ -84,6 +86,8 @@ pub(super) fn manifest(agent: &AgentProfile, mcp_tool_available: bool) -> Vec<Va
                         | "mcp_call"
                         | "run_command"
                         | "delegate_task"
+                        | "intelligent_search"
+                        | "intelligent_navigate"
                 ) {
                 "user approval may be required"
             } else if tool.name == "write_file" && agent.autonomy_level == "supervised" {
@@ -186,6 +190,8 @@ fn native_parameters(name: &str) -> Value {
             &["title","content"],
         ),
         "run_command" => object_schema(json!({"command":{"type":"string"}}), &["command"]),
+        "intelligent_search" => object_schema(json!({"content":{"type":"string"}}), &["content"]),
+        "intelligent_navigate" => object_schema(json!({"path":{"type":"string"}}), &["path"]),
         "browser" | "mcp_call" => object_schema(
             json!({
                 "server":{"type":"string"},

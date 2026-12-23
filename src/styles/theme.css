@@ -1869,6 +1869,7 @@ a {
   gap: 8px;
   z-index: 200;
   max-width: 380px;
+  pointer-events: none;
 }
 
 .toast-item {

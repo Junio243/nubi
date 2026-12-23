@@ -676,6 +676,8 @@ impl NubiCore {
                     | "run_command"
                     | "mcp_call"
                     | "delegate_task"
+                    | "intelligent_search"
+                    | "intelligent_navigate"
             )
             || (matches!(name, "browser_inspect" | "github_list")
                 && current.autonomy_level == "supervised")
@@ -962,6 +964,18 @@ impl NubiCore {
                     return Err(failed());
                 }
                 let result = crate::browser::run(ws, args).await?;
+                self.emit_event("browser.session.updated", json!({"agentId":a.id}));
+                Ok(result.to_string())
+            }
+            "intelligent_search" => {
+                let query = d.content.clone().or(d.path.clone()).unwrap_or_default();
+                let result = crate::intelligent_browser::intelligent_search(ws, &query, &[]).await?;
+                self.emit_event("browser.session.updated", json!({"agentId":a.id}));
+                Ok(result.to_string())
+            }
+            "intelligent_navigate" => {
+                let url = path()?;
+                let result = crate::intelligent_browser::intelligent_navigate(ws, url).await?;
                 self.emit_event("browser.session.updated", json!({"agentId":a.id}));
                 Ok(result.to_string())
             }

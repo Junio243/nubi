@@ -10,18 +10,28 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::Mutex,
+    sync::{broadcast, Mutex},
 };
 
 const MAX_REQUEST: usize = 128 * 1024;
 const MAX_RESPONSE: usize = 12 * 1024 * 1024;
 pub static RESOURCES: OnceLock<PathBuf> = OnceLock::new();
 static WORKERS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<BrowserWorker>>>>> = OnceLock::new();
+static FRAMES: OnceLock<broadcast::Sender<Value>> = OnceLock::new();
 
 struct BrowserWorker {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+}
+
+pub fn frame_bus() -> broadcast::Sender<Value> {
+    FRAMES
+        .get_or_init(|| {
+            let (tx, _) = broadcast::channel(64);
+            tx
+        })
+        .clone()
 }
 
 async fn start_worker(root: &Path) -> NubiResult<BrowserWorker> {
@@ -92,19 +102,25 @@ impl BrowserWorker {
         self.input.write_all(b"\n").await?;
         self.input.flush().await?;
 
-        let mut line = Vec::new();
-        let mut limited = (&mut self.output).take((MAX_RESPONSE + 1) as u64);
-        let read = limited.read_until(b'\n', &mut line).await?;
-        if read == 0 || line.len() > MAX_RESPONSE || !line.ends_with(b"\n") {
-            return Err(NubiError::Validation(
-                "Browser worker returned no complete bounded response".into(),
-            ));
+        loop {
+            let mut line = Vec::new();
+            let mut limited = (&mut self.output).take((MAX_RESPONSE + 1) as u64);
+            let read = limited.read_until(b'\n', &mut line).await?;
+            if read == 0 || line.len() > MAX_RESPONSE || !line.ends_with(b"\n") {
+                return Err(NubiError::Validation(
+                    "Browser worker returned no complete bounded response".into(),
+                ));
+            }
+            let response: Value = serde_json::from_slice(&line)?;
+            if response.get("event").and_then(Value::as_str) == Some("screencast") {
+                let _ = frame_bus().send(response);
+                continue;
+            }
+            if let Some(error) = response.get("error").and_then(Value::as_str) {
+                return Err(NubiError::Validation(format!("Browser action failed: {error}")));
+            }
+            return Ok(response);
         }
-        let response: Value = serde_json::from_slice(&line)?;
-        if let Some(error) = response.get("error").and_then(Value::as_str) {
-            return Err(NubiError::Validation(format!("Browser action failed: {error}")));
-        }
-        Ok(response)
     }
 }
 

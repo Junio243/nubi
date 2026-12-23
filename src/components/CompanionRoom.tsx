@@ -114,6 +114,7 @@ export function CompanionRoom({
   if (!agents.length) return null;
   return (
     <section className="companion-room" aria-label={tr.overview.teamTitle}>
+      <div className="room-scene" aria-hidden="true" />
       <div
         className="room-floor"
         ref={strip}

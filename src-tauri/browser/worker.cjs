@@ -45,17 +45,40 @@ function validateOrigin(value,fixture) {
 async function snapshot(session) {
   const page=session.page;
   if(!page)throw Error("Browser session has not navigated");
-  const image=await page.screenshot({type:"jpeg",quality:70});
+  const image=await page.screenshot({type:"jpeg",quality:82});
   if(image.length>MAX)throw Error("Browser preview exceeds size limit");
   const result={
     source:page.url().split(/[?#]/)[0],title:"",screenshotMimeType:"image/jpeg",
-    screenshotBase64:image.toString("base64")
+    screenshotBase64:image.toString("base64"), live:true
   };
   result.title=await page.title();
   result.observations=[(await page.locator("body").innerText()).slice(0,3000)];
   result.tabs=session.ctx.pages().map(p=>p.url().split(/[?#]/)[0]);
   result.activeTab=session.ctx.pages().indexOf(page);
   return result;
+}
+async function startLive(session) {
+  if(!session.page)return;
+  if(session.cdp){
+    try{await session.cdp.send("Page.stopScreencast");}catch{}
+  }
+  const cdp=await session.page.context().newCDPSession(session.page);
+  session.cdp=cdp;
+  await cdp.send("Page.startScreencast",{format:"jpeg",quality:78,maxWidth:1440,maxHeight:900,everyNthFrame:1});
+  cdp.on("Page.screencastFrame",async ({data,metadata,sessionId})=>{
+    process.stdout.write(JSON.stringify({
+      event:"screencast",mimeType:"image/jpeg",data,
+      width:metadata&&metadata.deviceWidth,height:metadata&&metadata.deviceHeight,
+      url:session.page?session.page.url().split(/[?#]/)[0]:""
+    })+"\n");
+    try{await cdp.send("Page.screencastFrameAck",{sessionId});}catch{}
+  });
+}
+async function extractCurrent(session) {
+  if(!session.page)throw Error("Browser session has not navigated");
+  const html=(await session.page.content()).slice(0,1500000);
+  const shot=await snapshot(session);
+  return {...shot,html,finalUrl:session.page.url().split(/[?#]/)[0]};
 }
 async function runInSession({url,steps},root,session,fixture=false) {
   if(!Array.isArray(steps)||!steps.length||steps.length>20)throw Error("Invalid steps");
@@ -162,6 +185,36 @@ async function runPersistent(input,root,fixture=false) {
     session.allowed.add(validateOrigin(input.url,fixture));
     if(!session.page)session.page=await session.ctx.newPage();
     await session.page.goto(input.url,{waitUntil:"domcontentloaded"});
+    return snapshot(session);
+  }
+  if(input.op==="extract"||input.op==="follow"){
+    session.allowed.add(validateOrigin(input.url,fixture));
+    if(!session.page)session.page=await session.ctx.newPage();
+    await session.page.goto(input.url,{waitUntil:"domcontentloaded",timeout:20000});
+    return extractCurrent(session);
+  }
+  if(input.op==="live_start"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    await startLive(session);
+    return snapshot(session);
+  }
+  if(input.op==="pointer"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    const page=session.page;
+    const x=Number(input.x), y=Number(input.y);
+    if(!Number.isFinite(x)||!Number.isFinite(y))throw Error("Invalid pointer");
+    if(input.kind==="move") await page.mouse.move(x,y);
+    else if(input.kind==="down") await page.mouse.down();
+    else if(input.kind==="up") await page.mouse.up();
+    else if(input.kind==="wheel") await page.mouse.wheel(Number(input.deltaX)||0, Number(input.deltaY)||0);
+    else await page.mouse.click(x,y);
+    return snapshot(session);
+  }
+  if(input.op==="keydown"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    if(typeof input.key!=="string"||input.key.length>32)throw Error("Invalid key");
+    if(input.key.length===1) await session.page.keyboard.type(input.key);
+    else await session.page.keyboard.press(input.key);
     return snapshot(session);
   }
   if(["click","click_at","fill","type","press","back","reload","scroll"].includes(input.op)){
