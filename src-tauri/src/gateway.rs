@@ -954,7 +954,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         // Intelligent Browser (Beta 7)
         "intelligent_browser_create_session" => {
             let workspace_root = req_str(&args, "workspaceRoot")?;
-            let config = args.get("config").cloned();
+            let config = args.get("config").cloned().and_then(|v| serde_json::from_value(v).ok());
             let session = core.intelligent_browser.create_session(&workspace_root, config)?;
             Ok(serde_json::to_value(session)?)
         }

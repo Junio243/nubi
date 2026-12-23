@@ -7,7 +7,6 @@
 //! dynamic content handling, and verified citations.
 
 use crate::models::*;
-use crate::storage::Database;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -459,11 +458,16 @@ impl IntelligentBrowser {
             }
         }
 
+        // Pre-compute engine counts for ranking (to avoid borrow issues)
+        let mut url_engine_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for result in &all_results {
+            *url_engine_counts.entry(result.url.clone()).or_insert(0) += 1;
+        }
+
         // Deduplicate and rank
         all_results.sort_by(|a, b| {
-            // Prefer results appearing in multiple engines
-            let a_engines = all_results.iter().filter(|r| r.url == a.url).count();
-            let b_engines = all_results.iter().filter(|r| r.url == b.url).count();
+            let a_engines = url_engine_counts.get(&a.url).copied().unwrap_or(0);
+            let b_engines = url_engine_counts.get(&b.url).copied().unwrap_or(0);
             b_engines.cmp(&a_engines)
                 .then_with(|| a.position.cmp(&b.position))
         });

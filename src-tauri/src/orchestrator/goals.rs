@@ -1133,7 +1133,7 @@ impl NubiCore {
                 answer.ok_or_else(failed)
             }
             "intelligent_search" => {
-                let query = required(&d.query)?;
+                let query = required(d.arguments.as_ref().and_then(|v| v.get("query")).and_then(|v| v.as_str()).ok_or_else(failed)?)?;
                 let engines = d.arguments.as_ref().and_then(|v| v.get("engines")).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().and_then(|s| crate::intelligent_browser::SearchEngine::from_str(s))).collect::<Vec<_>>());
                 let max_results = d.arguments.as_ref().and_then(|v| v.get("max_results")).and_then(|v| v.as_u64()).map(|v| v as u32);
                 let max_pages = d.arguments.as_ref().and_then(|v| v.get("max_pages")).and_then(|v| v.as_u64()).map(|v| v as u32);
@@ -1142,8 +1142,8 @@ impl NubiCore {
                 Ok(serde_json::to_string(&results)?)
             }
             "intelligent_navigate" => {
-                let session_id = required(&d.arguments.as_ref().and_then(|v| v.get("session_id")).and_then(|v| v.as_str()).ok_or_else(failed)?)?;
-                let url = required(&d.arguments.as_ref().and_then(|v| v.get("url")).and_then(|v| v.as_str()).ok_or_else(failed)?)?;
+                let session_id = required(d.arguments.as_ref().and_then(|v| v.get("session_id")).and_then(|v| v.as_str()).ok_or_else(failed)?)?;
+                let url = required(d.arguments.as_ref().and_then(|v| v.get("url")).and_then(|v| v.as_str()).ok_or_else(failed)?)?;
                 let analysis = self.intelligent_browser.navigate_and_analyze(&session_id, &url).await?;
                 Ok(serde_json::to_string(&analysis)?)
             }

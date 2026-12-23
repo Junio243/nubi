@@ -8,13 +8,11 @@
 //! - HEARTBEAT.md: Goals, recurring tasks, monitoring, proactive awareness
 //! - Automatic evolution tracking and personality adaptation
 
-use crate::memory::{CognitiveMemoryManager, MemoryProfile, MemoryType, MemorySource};
+use crate::memory::{CognitiveMemoryManager, MemoryType, MemorySource};
 use crate::models::*;
-use crate::storage::Database;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
