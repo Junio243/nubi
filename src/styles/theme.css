@@ -29,6 +29,15 @@
   --gutter: 22px;
 }
 
+.terminal-box, .memory-card, .agent-tile {
+  border-radius: var(--radius-md);
+}
+.memory-card {
+  padding: 10px 12px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
 [data-theme="light"],
 :root:not([data-theme="dark"]) {
   color-scheme: light;

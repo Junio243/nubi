@@ -7,6 +7,7 @@ import {
   Notify,
   PluginEntry,
   SkillEntry,
+  SkillProposal,
 } from "../types/nubi";
 import { Locale, t } from "../i18n/translations";
 import { AgentDeltaPayload, isEvent, nubiRpc, subscribeNubiEvents } from "../api/bridge";
@@ -408,6 +409,7 @@ export const McpSkillsPluginsPanel: React.FC<McpSkillsPluginsPanelProps> = ({
   const tr = t(locale);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
   const [skills, setSkills] = useState<SkillEntry[]>([]);
+  const [proposals, setProposals] = useState<SkillProposal[]>([]);
   const [plugins, setPlugins] = useState<PluginEntry[]>([]);
 
   const [mcpName, setMcpName] = useState("");
@@ -425,14 +427,16 @@ export const McpSkillsPluginsPanel: React.FC<McpSkillsPluginsPanelProps> = ({
   const [pluginCmd, setPluginCmd] = useState("");
 
   const reloadAll = async () => {
-    const [m, s, p] = await Promise.all([
+    const [m, s, p, proposed] = await Promise.all([
       nubiRpc<McpServerConfig[]>("list_mcp_servers"),
       nubiRpc<SkillEntry[]>("list_skills"),
       nubiRpc<PluginEntry[]>("list_plugins"),
+      nubiRpc<SkillProposal[]>("list_skill_proposals"),
     ]);
     setMcpServers(m);
     setSkills(s);
     setPlugins(p);
+    setProposals(proposed);
   };
 
   useEffect(() => {
@@ -601,6 +605,32 @@ export const McpSkillsPluginsPanel: React.FC<McpSkillsPluginsPanelProps> = ({
           <Sparkles size={18} color="var(--accent-mint)" />
           {locale === "pt-BR" ? "Descoberta e Instalação de Skills" : "Skills Discovery & Installation"}
         </h3>
+        {proposals.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
+            <strong>{locale === "pt-BR" ? "Propostas do agente, aguardando você" : "Agent proposals waiting for you"}</strong>
+            {proposals.map((proposal) => (
+              <div key={proposal.id} className="card" style={{ background: "var(--bg-surface-subtle)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                  <div>
+                    <strong>{proposal.name}</strong>
+                    <p style={{ fontSize: "0.8rem", color: "var(--text-secondary)", margin: "6px 0" }}>{proposal.description}</p>
+                    <pre style={{ whiteSpace: "pre-wrap", fontSize: "0.75rem" }}>{proposal.instructions}</pre>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button className="btn btn-sm btn-primary" onClick={async () => {
+                      await nubiRpc("resolve_skill_proposal", { id: proposal.id, accept: true });
+                      await reloadAll();
+                    }}>{locale === "pt-BR" ? "Aceitar" : "Accept"}</button>
+                    <button className="btn btn-sm" onClick={async () => {
+                      await nubiRpc("resolve_skill_proposal", { id: proposal.id, accept: false });
+                      await reloadAll();
+                    }}>{locale === "pt-BR" ? "Recusar" : "Reject"}</button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="grid-2" style={{ marginBottom: 16 }}>
           {skills.map((sk) => (

@@ -541,6 +541,6 @@
 .portrait-depth[data-ready] {visibility:visible}
 .portrait-depth[data-ready] + svg {opacity:0;pointer-events:none}
 .portrait-depth[data-ready] + svg * {animation:none!important}
-.room-friend .portrait {width:100%!important;height:auto!important;aspect-ratio:1}
+.room-friend .portrait {width:100%!important;height:auto!important;aspect-ratio:1;filter:drop-shadow(0 10px 16px rgba(90,60,140,.16))}
 .room-friend .portrait::before {content:"";position:absolute;bottom:5%;left:18%;right:18%;height:9%;background:radial-gradient(ellipse,#65266348,transparent 70%)}
 .room-friend .portrait-depth {position:relative}

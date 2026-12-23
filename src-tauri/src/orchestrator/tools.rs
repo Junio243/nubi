@@ -23,9 +23,9 @@ pub(super) const CATALOG: &[ToolSpec] = &[
     ToolSpec { name: "remember_fact", permission: "remember_fact", parameters: "content,category" },
     ToolSpec { name: "recall", permission: "remember_fact", parameters: "content" },
     ToolSpec { name: "run_command", permission: "terminal_exec", parameters: "command" },
-    ToolSpec { name: "browser", permission: "browser_inspect", parameters: "arguments {url: HTTPS, steps: [{op, selector?, value?, file?, url?, index?}]}. Ops: read, inspect, click, fill, select, search, tab, switch, manual, upload, download, screenshot, verify. CSS selectors. End in verify(expected text as value), read, inspect, screenshot or download. Verify after clicks. Same origin. Manual for authentication." },
+    ToolSpec { name: "browser", permission: "browser_inspect", parameters: "arguments {url: HTTPS or localhost HTTP, steps: [{op, selector?, value?, file?, url?, index?}]}. Ops: read, inspect, click, fill, select, search, tab, switch, manual, upload, download, screenshot, verify. CSS selectors. End in verify(expected text as value), read, inspect, screenshot or download. Verify after clicks. Same origin. Manual for authentication." },
     ToolSpec { name: "create_pdf", permission: "write_file", parameters: "path (plain filename.pdf), content" },
-    ToolSpec { name: "browser_inspect", permission: "browser_inspect", parameters: "path (HTTPS URL)" },
+    ToolSpec { name: "browser_inspect", permission: "browser_inspect", parameters: "path (HTTPS URL, or HTTP on localhost)" },
     ToolSpec { name: "github_list", permission: "github_action", parameters: "path (owner/repo)" },
     ToolSpec { name: "mcp_call", permission: "mcp_call", parameters: "server (id),tool,arguments (object)" },
     ToolSpec { name: "delegate_task", permission: "delegate_task", parameters: "target_agent,instructions,title" },
@@ -40,6 +40,7 @@ pub(super) const CATALOG: &[ToolSpec] = &[
     ToolSpec { name: "watch_actions", permission: "github_api", parameters: "path (owner/repo)" },
     ToolSpec { name: "manage_schedule", permission: "automation", parameters: "title (exact name), arguments {op: pause/resume/delete}" },
     ToolSpec { name: "list_schedules", permission: "automation", parameters: "" },
+    ToolSpec { name: "propose_skill", permission: "remember_fact", parameters: "title (skill name), content (instructions), plan (short description). The skill is stored only after the user approves the proposal." },
 ];
 
 pub(super) fn permission_for(name: &str) -> Option<&'static str> {
@@ -75,6 +76,7 @@ pub(super) fn manifest(agent: &AgentProfile, mcp_tool_available: bool) -> Vec<Va
                         | "create_schedule"
                         | "manage_schedule"
                         | "remember_fact"
+                        | "propose_skill"
                         | "browser"
                         | "create_pdf"
                         | "browser_inspect"
@@ -179,6 +181,10 @@ fn native_parameters(name: &str) -> Value {
             &["content"],
         ),
         "recall" => object_schema(json!({"content":{"type":"string"}}), &["content"]),
+        "propose_skill" => object_schema(
+            json!({"title":{"type":"string"},"content":{"type":"string"},"plan":{"type":"string"}}),
+            &["title","content"],
+        ),
         "run_command" => object_schema(json!({"command":{"type":"string"}}), &["command"]),
         "browser" | "mcp_call" => object_schema(
             json!({

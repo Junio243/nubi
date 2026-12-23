@@ -210,12 +210,37 @@ impl IdentityManager {
             version: 1,
         };
 
+        let soul = db
+            .load_identity_blob("soul_profile", "current")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or(soul);
+        let heartbeat = db
+            .load_identity_blob("heartbeat_profile", "current")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or(heartbeat);
+
         Self {
             memory,
             db,
             config: Arc::new(RwLock::new(IdentityConfig::default())),
             soul_profile: Arc::new(RwLock::new(soul)),
             heartbeat_profile: Arc::new(RwLock::new(heartbeat)),
+        }
+    }
+
+    fn persist_soul(&self) {
+        if let Ok(raw) = serde_json::to_string(&*self.soul_profile.read().unwrap()) {
+            let _ = self.db.save_identity_blob("soul_profile", "current", &raw);
+        }
+    }
+
+    fn persist_heartbeat(&self) {
+        if let Ok(raw) = serde_json::to_string(&*self.heartbeat_profile.read().unwrap()) {
+            let _ = self.db.save_identity_blob("heartbeat_profile", "current", &raw);
         }
     }
 
@@ -246,13 +271,28 @@ impl IdentityManager {
             confidence: 0.8,
         };
 
-        // Update soul profile
+        // Personality changes stay in the evolution log until the user accepts them.
+        // Auto-applying a new communication style would change behavior without consent.
         {
             let mut soul = self.soul_profile.write().unwrap();
             soul.evolution_log.push(entry.clone());
             soul.last_updated = Utc::now().to_rfc3339();
             soul.version += 1;
         }
+        self.persist_soul();
+        {
+            let mut heartbeat = self.heartbeat_profile.write().unwrap();
+            heartbeat.pending_reviews.push(PendingReview {
+                id: Uuid::new_v4().to_string(),
+                item_type: "personality".into(),
+                item_id: entry.timestamp.clone(),
+                reason: change_description.to_string(),
+                priority: 6,
+                created_at: entry.timestamp.clone(),
+                assigned_to: None,
+            });
+        }
+        self.persist_heartbeat();
 
         // Store in memory
         self.memory.store_memory(
@@ -295,7 +335,8 @@ impl IdentityManager {
             heartbeat.active_goals.push(goal);
         }
         heartbeat.version += 1;
-        
+        drop(heartbeat);
+        self.persist_heartbeat();
         Ok(())
     }
 
@@ -319,6 +360,8 @@ impl IdentityManager {
             
             heartbeat.completed_milestones.push(milestone.clone());
             heartbeat.version += 1;
+            drop(heartbeat);
+            self.persist_heartbeat();
             
             // Store in memory
             self.memory.store_memory(
@@ -357,11 +400,14 @@ impl IdentityManager {
         
         heartbeat.monitoring_targets.push(target);
         heartbeat.version += 1;
+        drop(heartbeat);
+        self.persist_heartbeat();
         Ok(())
     }
 
     /// Run proactive heartbeat check
     pub async fn run_heartbeat(&self) -> NubiResult<HeartbeatResult> {
+        let result = {
         let mut heartbeat = self.heartbeat_profile.write().unwrap();
         let now = Utc::now();
         heartbeat.last_heartbeat = Some(now.to_rfc3339());
@@ -438,14 +484,29 @@ impl IdentityManager {
         
         heartbeat.next_scheduled = self.calculate_next_scheduled(&heartbeat);
         heartbeat.version += 1;
-        
-        Ok(HeartbeatResult {
+        HeartbeatResult {
             timestamp: now.to_rfc3339(),
             actions_taken,
             notifications,
             active_goals_count: heartbeat.active_goals.len(),
             pending_tasks: heartbeat.recurring_tasks.iter().filter(|t| t.enabled).count(),
-        })
+        }
+        };
+        self.persist_heartbeat();
+        if self.memory.is_consolidation_due() {
+            let _ = self.memory.run_consolidation().await;
+        }
+        if let Ok(pending) = self.db.list_pending_skill_proposals() {
+            if !pending.is_empty() {
+                let mut result = result;
+                result.notifications.push(format!(
+                    "{} skill proposal(s) are waiting for your review.",
+                    pending.len()
+                ));
+                return Ok(result);
+            }
+        }
+        Ok(result)
     }
 
     /// Export identity files

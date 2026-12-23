@@ -361,8 +361,45 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_cognitive_memories_agent ON cognitive_memories(agent_id);
             CREATE INDEX IF NOT EXISTS idx_cognitive_memories_importance ON cognitive_memories(importance);
             CREATE INDEX IF NOT EXISTS idx_cognitive_memories_created ON cognitive_memories(created_at);
+
+            CREATE TABLE IF NOT EXISTS soul_profile (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS heartbeat_profile (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS identity_evolution (
+                id TEXT PRIMARY KEY,
+                timestamp TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                change_description TEXT NOT NULL,
+                previous_state TEXT,
+                new_state TEXT NOT NULL,
+                confidence REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS pending_skill_proposals (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                instructions TEXT NOT NULL,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                agent_id TEXT,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL
+            );
             ",
         )?;
+
+        // Earlier builds inserted cognitive FTS rows both in store_memory and in a trigger.
+        let _ = conn.execute(
+            "DELETE FROM cognitive_memories_fts
+             WHERE rowid NOT IN (
+                 SELECT MIN(rowid) FROM cognitive_memories_fts GROUP BY memory_id
+             )",
+            [],
+        );
 
         let context_index_version = conn
             .query_row(
@@ -1179,6 +1216,9 @@ impl Database {
             tags,
             importance,
             created_at: now,
+            store: "legacy".into(),
+            source: Some("explicit".into()),
+            memory_type: None,
         })
     }
 
@@ -1242,6 +1282,9 @@ impl Database {
             tags,
             importance: 5,
             created_at: now,
+            store: "legacy".into(),
+            source: Some("automatic".into()),
+            memory_type: None,
         })
     }
 
@@ -1278,15 +1321,18 @@ impl Database {
                 )?;
                 let rows = stmt.query_map(params![fts_expr, agent_id, limit as i64], |row| {
                     let tags_raw: String = row.get(4)?;
-                    Ok(MemoryEntry {
-                        id: row.get(0)?,
-                        agent_id: row.get(1)?,
-                        category: row.get(2)?,
-                        content: row.get(3)?,
-                        tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
-                        importance: row.get(5)?,
-                        created_at: row.get(6)?,
-                    })
+            Ok(MemoryEntry {
+                id: row.get(0)?,
+                agent_id: row.get(1)?,
+                category: row.get(2)?,
+                content: row.get(3)?,
+                tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                importance: row.get(5)?,
+                created_at: row.get(6)?,
+                store: "legacy".into(),
+                source: None,
+                memory_type: None,
+            })
                 })?;
                 let results = rows.collect::<Result<Vec<_>, _>>()?;
                 if !results.is_empty() {
@@ -1312,6 +1358,9 @@ impl Database {
                 tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
                 importance: row.get(5)?,
                 created_at: row.get(6)?,
+                store: "legacy".into(),
+                source: None,
+                memory_type: None,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -1332,6 +1381,142 @@ impl Database {
         conn.execute("DELETE FROM memories WHERE id=?1", params![id])?;
         conn.execute("DELETE FROM memories_fts WHERE memory_id=?1", params![id])?;
         Ok(())
+    }
+
+    pub fn save_identity_blob(&self, table: &str, key: &str, value: &str) -> NubiResult<()> {
+        if table != "soul_profile" && table != "heartbeat_profile" {
+            return Err(NubiError::Validation("Unknown identity table".into()));
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            &format!("INSERT INTO {table} (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value"),
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_identity_blob(&self, table: &str, key: &str) -> NubiResult<Option<String>> {
+        if table != "soul_profile" && table != "heartbeat_profile" {
+            return Err(NubiError::Validation("Unknown identity table".into()));
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!("SELECT value FROM {table} WHERE key=?1"),
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn create_skill_proposal(
+        &self,
+        name: &str,
+        description: &str,
+        instructions: &str,
+        tags: Vec<String>,
+        agent_id: Option<&str>,
+    ) -> NubiResult<SkillProposal> {
+        reject_secret(name)?;
+        reject_secret(description)?;
+        reject_secret(instructions)?;
+        if name.trim().is_empty() || instructions.trim().is_empty() {
+            return Err(NubiError::Validation("Skill proposal needs a name and instructions".into()));
+        }
+        if instructions.len() > 8000 {
+            return Err(NubiError::Validation("Skill instructions are too long".into()));
+        }
+        let proposal = SkillProposal {
+            id: format!("skill-proposal-{}", &Uuid::new_v4().to_string()[..8]),
+            name: name.trim().to_string(),
+            description: description.trim().to_string(),
+            instructions: instructions.trim().to_string(),
+            tags,
+            agent_id: agent_id.map(ToString::to_string),
+            status: "pending".into(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO pending_skill_proposals (id, name, description, instructions, tags_json, agent_id, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                proposal.id,
+                proposal.name,
+                proposal.description,
+                proposal.instructions,
+                serde_json::to_string(&proposal.tags)?,
+                proposal.agent_id,
+                proposal.status,
+                proposal.created_at
+            ],
+        )?;
+        Ok(proposal)
+    }
+
+    pub fn list_pending_skill_proposals(&self) -> NubiResult<Vec<SkillProposal>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, instructions, tags_json, agent_id, status, created_at
+             FROM pending_skill_proposals WHERE status='pending' ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let tags_raw: String = row.get(4)?;
+            Ok(SkillProposal {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                instructions: row.get(3)?,
+                tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                agent_id: row.get(5)?,
+                status: row.get(6)?,
+                created_at: row.get(7)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn resolve_skill_proposal(&self, id: &str, accept: bool) -> NubiResult<Option<SkillEntry>> {
+        let proposal = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT id, name, description, instructions, tags_json, agent_id, status, created_at
+                 FROM pending_skill_proposals WHERE id=?1 AND status='pending'",
+                params![id],
+                |row| {
+                    let tags_raw: String = row.get(4)?;
+                    Ok(SkillProposal {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        description: row.get(2)?,
+                        instructions: row.get(3)?,
+                        tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                        agent_id: row.get(5)?,
+                        status: row.get(6)?,
+                        created_at: row.get(7)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| NubiError::NotFound("Skill proposal".into()))?
+        };
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE pending_skill_proposals SET status=?2 WHERE id=?1",
+                params![id, if accept { "accepted" } else { "rejected" }],
+            )?;
+        }
+        if accept {
+            Ok(Some(self.create_custom_skill(
+                &proposal.name,
+                &proposal.description,
+                &proposal.instructions,
+                proposal.tags,
+            )?))
+        } else {
+            Ok(None)
+        }
     }
 
     // --- Tasks & Parallel Delegation ---
