@@ -708,6 +708,8 @@ impl CognitiveMemoryManager {
         self.db.with_conn(|conn| {
             let tx = conn.transaction()?;
 
+            // The AFTER INSERT trigger writes the FTS row. Inserting here as well
+            // duplicated every memory in search results.
             tx.execute(
                 "INSERT INTO cognitive_memories 
                  (id, memory_type, category, content, summary, tags_json, importance, source,
@@ -735,13 +737,6 @@ impl CognitiveMemoryManager {
                     &related_json,
                     &metadata_json,
                 ],
-            )?;
-
-            // Also store in FTS for search
-            let fts_content = format!("{} {} {}", content, tags.join(" "), category);
-            tx.execute(
-                "INSERT INTO cognitive_memories_fts (memory_id, content) VALUES (?1, ?2)",
-                params![&id, fts_content],
             )?;
 
             tx.commit()?;
@@ -1222,6 +1217,86 @@ impl CognitiveMemoryManager {
         Ok(memories)
     }
 
+    /// True when an equivalent memory is already stored, so extraction does not pile up copies.
+    pub fn has_similar_memory(&self, content: &str, agent_id: Option<&str>) -> NubiResult<bool> {
+        let needle = normalize_memory_text(content);
+        if needle.is_empty() {
+            return Ok(false);
+        }
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT content FROM cognitive_memories
+                 WHERE (?1 IS NULL OR agent_id IS NULL OR agent_id = ?1)
+                 ORDER BY created_at DESC LIMIT 200",
+            )?;
+            let rows = stmt.query_map(params![agent_id], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                if normalize_memory_text(&row?) == needle {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// Memories the agent should see for this turn: query matches plus recent learned lessons.
+    pub fn memories_for_prompt(
+        &self,
+        query: &str,
+        agent_id: Option<&str>,
+        limit: usize,
+    ) -> NubiResult<Vec<CognitiveMemory>> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let mut push = |out: &mut Vec<CognitiveMemory>, memory: CognitiveMemory| {
+            if memory.supersedes.is_some() {
+                return;
+            }
+            if seen.insert(memory.id.clone()) {
+                out.push(memory);
+            }
+        };
+        for result in self.query_memories(Some(query), None, agent_id, None, None, Some(3), limit, false)? {
+            push(&mut out, result.memory);
+        }
+        for result in self.query_memories(
+            None,
+            Some(MemoryType::Procedural),
+            agent_id,
+            Some("execution"),
+            None,
+            Some(4),
+            4,
+            false,
+        )? {
+            push(&mut out, result.memory);
+        }
+        if out.len() < limit {
+            for result in self.query_memories(None, None, agent_id, None, None, Some(5), limit, false)? {
+                push(&mut out, result.memory);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    /// Collapse duplicate FTS rows left by earlier builds that inserted twice.
+    pub fn dedupe_fts_index(&self) -> NubiResult<usize> {
+        self.db.with_conn(|conn| {
+            let removed = conn.execute(
+                "DELETE FROM cognitive_memories_fts
+                 WHERE rowid NOT IN (
+                     SELECT MIN(rowid) FROM cognitive_memories_fts GROUP BY memory_id
+                 )",
+                [],
+            )?;
+            Ok(removed)
+        })
+    }
+
     async fn try_extract_preference(
         &self,
         sentence: &str,
@@ -1231,6 +1306,9 @@ impl CognitiveMemoryManager {
     ) -> NubiResult<Option<CognitiveMemory>> {
         let content = format!("Preference observed: {}", sentence);
         if content.len() > 240 {
+            return Ok(None);
+        }
+        if self.has_similar_memory(&content, agent_id)? {
             return Ok(None);
         }
         
@@ -1262,6 +1340,9 @@ impl CognitiveMemoryManager {
         if content.len() > 240 {
             return Ok(None);
         }
+        if self.has_similar_memory(&content, agent_id)? {
+            return Ok(None);
+        }
         
         Ok(Some(self.store_memory(
             MemoryType::Episodic,
@@ -1289,6 +1370,9 @@ impl CognitiveMemoryManager {
     ) -> NubiResult<Option<CognitiveMemory>> {
         let content = format!("Decision: {}", sentence);
         if content.len() > 240 {
+            return Ok(None);
+        }
+        if self.has_similar_memory(&content, agent_id)? {
             return Ok(None);
         }
         
@@ -1622,6 +1706,14 @@ impl CognitiveMemoryManager {
     }
 }
 
+fn normalize_memory_text(value: &str) -> String {
+    value
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Memory update structure
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1726,5 +1818,45 @@ mod tests {
         assert_eq!(MemoryType::from_str("semantic"), Some(MemoryType::Semantic));
         assert_eq!(MemoryType::from_str("procedural"), Some(MemoryType::Procedural));
         assert_eq!(MemoryType::from_str("invalid"), None);
+    }
+
+    #[test]
+    fn store_memory_writes_one_fts_row_and_skips_duplicate_facts() {
+        let tmp = tempdir().unwrap();
+        let workspaces = crate::workspace::WorkspaceManager::new(tmp.path()).unwrap();
+        let db = std::sync::Arc::new(crate::storage::Database::open(&tmp.path().join("nubi.sqlite"), &workspaces).unwrap());
+        let manager = CognitiveMemoryManager::new(db.clone(), None);
+        manager
+            .store_memory(
+                MemoryType::Semantic,
+                "preference",
+                "Preference observed: Prefiro respostas curtas no chat",
+                vec!["preference".into()],
+                4,
+                MemorySource::Automatic,
+                None,
+                None,
+                None,
+                None,
+                0.7,
+                vec![],
+                json!({}),
+            )
+            .unwrap();
+        let (rows, fts): (i64, i64) = db
+            .with_conn(|conn| {
+                Ok((
+                    conn.query_row("SELECT COUNT(*) FROM cognitive_memories", [], |r| r.get(0))?,
+                    conn.query_row("SELECT COUNT(*) FROM cognitive_memories_fts", [], |r| r.get(0))?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(rows, 1);
+        assert_eq!(fts, 1);
+        assert!(manager
+            .has_similar_memory("Preference observed: Prefiro respostas curtas no chat", None)
+            .unwrap());
+        let prompt = manager.memories_for_prompt("respostas curtas", None, 6).unwrap();
+        assert!(prompt.iter().any(|m| m.content.contains("respostas curtas")));
     }
 }

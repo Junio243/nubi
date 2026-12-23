@@ -474,7 +474,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
 
           {messages.length === 0 && liveAgentIds.length === 0 && (
             <div className="empty-state">
-              <AgentAvatar agent={roomAgents[0] ?? placeholderAgent("Nubi")} size={84} />
+              <AgentAvatar agent={roomAgents[0] ?? placeholderAgent("Nubi")} size={104} />
               <div>
                 {tr.chat.retryHint} <strong>{roomAgents.map((a) => a.name).join(", ") || "—"}</strong>.
               </div>
@@ -761,10 +761,13 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           <label><input type="checkbox" checked={memoryOff} onChange={e=>nubiRpc<boolean>("memory_privacy",{disabled:e.target.checked}).then(setMemoryOff).catch(e=>onNotify(String(e)))}/>
             {locale==="pt-BR"?"Pausar memória automática e dos agentes":"Pause automatic and agent memory"}</label>
           <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-            {memories.slice(0, 12).map((mem) => (
-              <div key={mem.id} className="memory-card">
+            {memories.slice(0, 24).map((mem) => (
+              <div key={`${mem.store || "legacy"}:${mem.id}`} className="memory-card">
                 <div className="memory-card-head">
                   <span className="badge badge-lavender">{mem.category}</span>
+                  {mem.store === "cognitive" && (
+                    <span className="badge badge-mint">{mem.source || mem.memoryType || "learned"}</span>
+                  )}
                   <button type="button" className="btn btn-sm" onClick={()=>setEditing(mem)}>{locale==="pt-BR"?"Editar":"Edit"}</button>
                   <button
                     className="btn btn-sm btn-icon btn-plain"

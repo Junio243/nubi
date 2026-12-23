@@ -13,8 +13,9 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Instant;
 use sysinfo::{Pid, ProcessesToUpdate, System};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{timeout, Duration};
 
 const TERMINAL_TIMEOUT_SECS: u64 = 60;
@@ -35,14 +36,29 @@ pub async fn run_workspace_terminal_cancellable(
     command_line: &str,
     cancel: &CancelToken,
 ) -> NubiResult<TerminalExecResult> {
+    run_workspace_terminal_session(workspace_dir, workspace_dir, command_line, cancel, None, &|_, _| {}).await
+}
+
+pub async fn run_workspace_terminal_session(
+    workspace_dir: &Path,
+    cwd: &Path,
+    command_line: &str,
+    cancel: &CancelToken,
+    stdin_rx: Option<UnboundedReceiver<String>>,
+    on_chunk: &(dyn Fn(&str, &str) + Send + Sync),
+) -> NubiResult<TerminalExecResult> {
     if command_line.trim().is_empty() {
         return Err(NubiError::Validation("Command cannot be empty".into()));
     }
     std::fs::create_dir_all(workspace_dir)?;
+    let workspace = workspace_dir.canonicalize().unwrap_or_else(|_| workspace_dir.to_path_buf());
+    let cwd = confine_cwd(&workspace, cwd)?;
     let mut setup = sandbox::prepare(workspace_dir)?;
     let started = Instant::now();
+    let marker = format!("__NUBI_PWD_{}__", uuid::Uuid::new_v4().simple());
+    let wrapped = wrap_command_with_cwd(&workspace, &cwd, command_line, &marker);
 
-    let mut cmd = build_confined_shell(command_line, &setup)?;
+    let mut cmd = build_confined_shell(&wrapped, &setup, stdin_rx.is_some())?;
 
     let mut child = cmd.kill_on_drop(true)
         .spawn()
@@ -52,41 +68,219 @@ pub async fn run_workspace_terminal_cancellable(
         return Err(error);
     }
 
-    // Drain both pipes concurrently so a chatty command can never deadlock on a full pipe,
-    // and cap what it may hand back so output cannot exhaust memory.
-    let stdout_pipe = child.stdout.take().map(|p| tokio::spawn(read_capped(p)));
-    let stderr_pipe = child.stderr.take().map(|p| tokio::spawn(read_capped(p)));
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let mut stdin = child.stdin.take();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
+    let stdout_task = child_stream(stdout_pipe, tx.clone(), "stdout");
+    let stderr_task = child_stream(stderr_pipe, tx, "stderr");
 
-    let (status, cancelled) = tokio::select! {
-        _ = wait_for_cancel(cancel) => {
-            sandbox::terminate(&setup, &mut child).await;
-            (child.wait().await?, true)
+    if let (Some(mut input), Some(mut rx_in)) = (stdin.take(), stdin_rx) {
+        tokio::spawn(async move {
+            while let Some(line) = rx_in.recv().await {
+                if input.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+                if !line.ends_with('\n') && input.write_all(b"\n").await.is_err() {
+                    break;
+                }
+                let _ = input.flush().await;
+            }
+        });
+    }
+
+    let pump = async {
+        while let Some((stream, chunk)) = rx.recv().await {
+            on_chunk(&stream, &chunk);
         }
-        result = timeout(Duration::from_secs(TERMINAL_TIMEOUT_SECS), child.wait()) => match result {
-            Ok(status) => (status?, false),
-            Err(_elapsed) => {
-            sandbox::terminate(&setup, &mut child).await;
-            return Err(NubiError::Provider(format!(
-                "Terminal command timed out after {TERMINAL_TIMEOUT_SECS}s and was stopped"
-            )));
+    };
+
+    let wait = async {
+        tokio::select! {
+            _ = wait_for_cancel(cancel) => {
+                sandbox::terminate(&setup, &mut child).await;
+                Ok::<_, NubiError>((child.wait().await?, true))
+            }
+            result = timeout(Duration::from_secs(TERMINAL_TIMEOUT_SECS), child.wait()) => match result {
+                Ok(status) => Ok((status?, false)),
+                Err(_elapsed) => {
+                    sandbox::terminate(&setup, &mut child).await;
+                    Err(NubiError::Provider(format!(
+                        "Terminal command timed out after {TERMINAL_TIMEOUT_SECS}s and was stopped"
+                    )))
+                }
             }
         }
     };
 
-    let stdout = collect_pipe(stdout_pipe).await;
-    let stderr = collect_pipe(stderr_pipe).await;
+    let (waited, _) = tokio::join!(wait, pump);
+    let (status, cancelled) = waited?;
+    let stdout_raw = stdout_task.await.unwrap_or_default();
+    let stderr = stderr_task.await.unwrap_or_default();
+    let (stdout, mut next_cwd) = split_cwd_marker(&stdout_raw, &marker, &workspace, &cwd);
+    if let Some(file_cwd) = read_cwd_file(&workspace) {
+        next_cwd = file_cwd;
+    }
 
-    let result = TerminalExecResult {
+    Ok(TerminalExecResult {
         command: command_line.to_string(),
-        cwd: workspace_dir.to_string_lossy().to_string(),
+        cwd: next_cwd.to_string_lossy().to_string(),
         exit_code: status.code().unwrap_or(-1),
         stdout,
         stderr,
         duration_ms: started.elapsed().as_millis(),
         cancelled,
         sandbox: setup.mode.to_string(),
+    })
+}
+
+fn strip_verbatim_prefix(path: &Path) -> std::path::PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        std::path::PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        std::path::PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn comparable_path(path: &Path) -> String {
+    let stripped = strip_verbatim_prefix(path);
+    let resolved = stripped.canonicalize().unwrap_or(stripped);
+    let text = strip_verbatim_prefix(&resolved).to_string_lossy().replace('/', "\\");
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+fn path_is_within(workspace: &Path, candidate: &Path) -> bool {
+    let root = comparable_path(workspace);
+    let path = comparable_path(candidate);
+    path == root || path.starts_with(&(root.clone() + "\\")) || path.starts_with(&(root + "/"))
+}
+
+fn confine_cwd(workspace: &Path, cwd: &Path) -> NubiResult<std::path::PathBuf> {
+    let candidate = if cwd.as_os_str().is_empty() {
+        workspace.to_path_buf()
+    } else {
+        strip_verbatim_prefix(cwd)
     };
-    Ok(result)
+    if !candidate.exists() {
+        return Ok(strip_verbatim_prefix(workspace));
+    }
+    let resolved = candidate.canonicalize().unwrap_or(candidate);
+    if path_is_within(workspace, &resolved) {
+        Ok(strip_verbatim_prefix(&resolved))
+    } else {
+        Ok(strip_verbatim_prefix(workspace))
+    }
+}
+
+fn cwd_file(workspace: &Path) -> std::path::PathBuf {
+    workspace.join(".nubi-session-cwd")
+}
+
+fn read_cwd_file(workspace: &Path) -> Option<std::path::PathBuf> {
+    let raw = std::fs::read_to_string(cwd_file(workspace)).ok()?;
+    let reported = raw.trim();
+    if reported.is_empty() {
+        return None;
+    }
+    confine_cwd(workspace, Path::new(reported)).ok()
+}
+
+fn wrap_command_with_cwd(workspace: &Path, cwd: &Path, command_line: &str, marker: &str) -> String {
+    let cwd = strip_verbatim_prefix(cwd);
+    let workspace = strip_verbatim_prefix(workspace);
+    #[cfg(target_os = "windows")]
+    {
+        let cwd_literal = cwd.to_string_lossy().replace('\'', "''");
+        let file_literal = cwd_file(&workspace)
+            .to_string_lossy()
+            .replace('\'', "''");
+        // The process already starts in the workspace. Set-Location is only needed when the
+        // session directory is somewhere else; on Windows that call can stall long enough
+        // for a short command to miss its first output.
+        let enter = if comparable_path(&cwd) == comparable_path(&workspace) {
+            String::new()
+        } else {
+            format!("Set-Location -LiteralPath '{cwd_literal}'; ")
+        };
+        // Run the caller command directly so Start-Sleep and file writes happen immediately.
+        // Exit only for a failing status: Windows PowerShell -Command drops earlier output on exit 0.
+        format!(
+            "{enter}$global:LASTEXITCODE = $null; {command}; $code = 0; if (-not $?) {{ $code = 1 }}; if ($null -ne $LASTEXITCODE) {{ $code = $LASTEXITCODE }}; $loc = (Get-Location).ProviderPath; [IO.File]::WriteAllText('{file}', $loc, (New-Object System.Text.UTF8Encoding $false)); Write-Output ('{marker}' + $loc); if ($code -ne 0) {{ exit $code }}",
+            command = command_line,
+            file = file_literal,
+            marker = marker,
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!(
+            "cd {} || exit 1\n{}\nstatus=$?\nprintf '%s' \"$PWD\" > {}\nprintf '\\n{}%s\\n' \"$PWD\"\nexit $status",
+            shell_single_quote(&cwd.to_string_lossy()),
+            command_line,
+            shell_single_quote(&cwd_file(&workspace).to_string_lossy()),
+            marker
+        )
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn split_cwd_marker(
+    stdout: &str,
+    marker: &str,
+    workspace: &Path,
+    fallback: &Path,
+) -> (String, std::path::PathBuf) {
+    if let Some(index) = stdout.rfind(marker) {
+        let visible = stdout[..index].trim_end_matches(['\n', '\r']).to_string();
+        let reported = stdout[index + marker.len()..].lines().next().unwrap_or("").trim();
+        let next = confine_cwd(workspace, Path::new(reported)).unwrap_or_else(|_| fallback.to_path_buf());
+        (visible, next)
+    } else {
+        (stdout.to_string(), fallback.to_path_buf())
+    }
+}
+
+fn child_stream<R>(
+    pipe: Option<R>,
+    tx: tokio::sync::mpsc::UnboundedSender<(String, String)>,
+    stream: &'static str,
+) -> tokio::task::JoinHandle<String>
+where
+    R: tokio::io::AsyncRead + Send + Unpin + 'static,
+{
+    tokio::spawn(async move {
+        let Some(mut pipe) = pipe else {
+            return String::new();
+        };
+        let mut collected = Vec::new();
+        let mut buf = [0u8; 1024];
+        loop {
+            match pipe.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if collected.len() as u64 >= sandbox::MAX_STREAM_BYTES {
+                        break;
+                    }
+                    let take = n.min((sandbox::MAX_STREAM_BYTES as usize).saturating_sub(collected.len()));
+                    collected.extend_from_slice(&buf[..take]);
+                    let _ = tx.send((stream.to_string(), String::from_utf8_lossy(&buf[..take]).to_string()));
+                }
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&collected).to_string()
+    })
 }
 
 async fn wait_for_cancel(cancel: &CancelToken) {
@@ -96,13 +290,15 @@ async fn wait_for_cancel(cancel: &CancelToken) {
 }
 
 /// Builds the platform shell command wrapped in the OS sandbox launcher (macOS Seatbelt).
-fn build_confined_shell(command_line: &str, setup: &SandboxSetup) -> NubiResult<Command> {
+fn build_confined_shell(command_line: &str, setup: &SandboxSetup, keep_stdin: bool) -> NubiResult<Command> {
     #[cfg(target_os = "windows")]
     let (program, args): (&str, Vec<String>) = (
         "powershell.exe",
         vec![
             "-NoProfile".into(),
             "-NonInteractive".into(),
+            "-ExecutionPolicy".into(),
+            "Bypass".into(),
             "-Command".into(),
             command_line.to_string(),
         ],
@@ -125,7 +321,7 @@ fn build_confined_shell(command_line: &str, setup: &SandboxSetup) -> NubiResult<
     };
 
     cmd.current_dir(setup.workspace_path())
-        .stdin(Stdio::null())
+        .stdin(if keep_stdin { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     sandbox::configure(&mut cmd, setup);
@@ -134,23 +330,6 @@ fn build_confined_shell(command_line: &str, setup: &SandboxSetup) -> NubiResult<
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 
     Ok(cmd)
-}
-
-async fn read_capped(pipe: impl tokio::io::AsyncRead + Send + Unpin) -> Vec<u8> {
-    let mut buffer = Vec::new();
-    let _ = pipe
-        .take(sandbox::MAX_STREAM_BYTES)
-        .read_to_end(&mut buffer)
-        .await;
-    buffer
-}
-
-async fn collect_pipe(task: Option<tokio::task::JoinHandle<Vec<u8>>>) -> String {
-    let bytes = match task {
-        Some(task) => task.await.unwrap_or_default(),
-        None => Vec::new(),
-    };
-    String::from_utf8_lossy(&bytes).to_string()
 }
 
 /// Captures lightweight CPU & RAM telemetry to monitor Nubi's low resource footprint.
@@ -280,9 +459,11 @@ pub struct BrowserPageExtract {
 /// browser inspector can read live documentation and web pages without heavy headless browsers.
 pub async fn inspect_web_url(url: &str) -> NubiResult<BrowserPageExtract> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| NubiError::Validation("Invalid URL".into()))?;
+    if !crate::orchestrator::browser_url_allowed(&parsed) {
         return Err(NubiError::Validation(
-            "URL must start with http:// or https://".into(),
+            "URL must be HTTPS, or HTTP on localhost.".into(),
         ));
     }
     let client = reqwest::Client::builder()
@@ -598,7 +779,13 @@ mod tests {
             .expect("terminal task should finish")
             .expect("cancelled terminal returns captured partial output");
 
-        assert!(started, "terminal did not reach its readiness marker");
+        assert!(
+            started,
+            "terminal did not reach its readiness marker; cancelled={} stdout={:?} stderr={:?}",
+            result.cancelled,
+            result.stdout,
+            result.stderr
+        );
         assert!(result.cancelled);
         assert!(
             result.stdout.contains("before"),
@@ -607,6 +794,47 @@ mod tests {
             result.stderr
         );
         assert!(result.duration_ms < 5_000);
+    }
+
+    #[tokio::test]
+    async fn terminal_keeps_cwd_between_commands_and_hides_the_marker() {
+        std::env::remove_var("NUBI_TERMINAL_NO_SANDBOX");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("nested")).unwrap();
+        let first = if cfg!(target_os = "windows") {
+            "Set-Location nested"
+        } else {
+            "cd nested"
+        };
+        let moved = run_workspace_terminal_session(
+            dir.path(),
+            dir.path(),
+            first,
+            &CancelToken::default(),
+            None,
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved.exit_code, 0);
+        assert!(
+            moved.cwd.replace('\\', "/").ends_with("nested"),
+            "cwd was {} stdout {:?}",
+            moved.cwd,
+            moved.stdout
+        );
+        assert!(!moved.stdout.contains("__NUBI_PWD_"));
+        let second = run_workspace_terminal_session(
+            dir.path(),
+            Path::new(&moved.cwd),
+            if cfg!(target_os = "windows") { "Get-Location" } else { "pwd" },
+            &CancelToken::default(),
+            None,
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+        assert!(second.stdout.contains("nested"), "stdout: {}", second.stdout);
     }
 
     #[tokio::test]

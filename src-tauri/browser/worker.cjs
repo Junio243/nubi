@@ -31,9 +31,15 @@ async function createSession(root,fixture=false) {
   await ctx.routeWebSocket("**/*",ws=>ws.close());
   return session;
 }
+function isLoopback(hostname) {
+  return hostname==="localhost" || hostname==="127.0.0.1" || hostname==="[::1]" || hostname==="::1";
+}
 function validateOrigin(value,fixture) {
   const u=new URL(value);
-  if(u.username||u.password||!(u.protocol==="https:" || (fixture && u.hostname==="127.0.0.1" && u.protocol==="http:")))throw Error("Only HTTPS");
+  const localHttp=u.protocol==="http:" && isLoopback(u.hostname);
+  if(u.username||u.password||!(u.protocol==="https:" || localHttp || (fixture && u.hostname==="127.0.0.1" && u.protocol==="http:"))) {
+    throw Error("Use HTTPS, or HTTP only for localhost.");
+  }
   return u.origin;
 }
 async function snapshot(session) {
@@ -156,6 +162,35 @@ async function runPersistent(input,root,fixture=false) {
     session.allowed.add(validateOrigin(input.url,fixture));
     if(!session.page)session.page=await session.ctx.newPage();
     await session.page.goto(input.url,{waitUntil:"domcontentloaded"});
+    return snapshot(session);
+  }
+  if(["click","click_at","fill","type","press","back","reload","scroll"].includes(input.op)){
+    if(!session.page)throw Error("Browser session has not navigated");
+    const page=session.page;
+    if(input.op==="click"){
+      if(!input.selector)throw Error("A CSS selector is required to click");
+      await page.locator(input.selector).click();
+    } else if(input.op==="click_at"){
+      const x=Number(input.x), y=Number(input.y);
+      if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||y<0||x>4000||y>4000)throw Error("Invalid click coordinates");
+      await page.mouse.click(x,y);
+    } else if(input.op==="fill"||input.op==="type"){
+      if(!input.selector)throw Error("A CSS selector is required to type");
+      if(typeof input.value!=="string"||input.value.length>2000)throw Error("Invalid text");
+      const field=page.locator(input.selector);
+      if(await field.evaluate(e=>e.type==="password"||e.autocomplete==="one-time-code"))throw Error("Manual sign-in required");
+      await field.fill(input.value);
+    } else if(input.op==="press"){
+      if(typeof input.key!=="string"||input.key.length>32)throw Error("Invalid key");
+      await page.keyboard.press(input.key);
+    } else if(input.op==="back"){
+      await page.goBack({waitUntil:"domcontentloaded"}).catch(()=>{});
+    } else if(input.op==="reload"){
+      await page.reload({waitUntil:"domcontentloaded"});
+    } else if(input.op==="scroll"){
+      const dy=Number(input.deltaY);
+      await page.mouse.wheel(0, Number.isFinite(dy)?Math.max(-2000,Math.min(2000,dy)):600);
+    }
     return snapshot(session);
   }
   return runInSession(input,root,session,fixture);

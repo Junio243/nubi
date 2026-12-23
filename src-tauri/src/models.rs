@@ -170,6 +170,30 @@ pub struct MemoryEntry {
     pub tags: Vec<String>,
     pub importance: i32,
     pub created_at: String,
+    /// "legacy" for the original FTS store, "cognitive" for learned/extracted memories.
+    #[serde(default = "default_memory_store")]
+    pub store: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub memory_type: Option<String>,
+}
+
+fn default_memory_store() -> String {
+    "legacy".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillProposal {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    pub tags: Vec<String>,
+    pub agent_id: Option<String>,
+    pub status: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

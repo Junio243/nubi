@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::models::*;
-use crate::memory::{MemorySource, MemoryType};
 use crate::orchestrator::NubiCore;
 use crate::protocols::{discover_mcp_tools, invoke_mcp_tool};
 use crate::providers::{execute_provider_turn, probe_provider_health, ChatTurn};
@@ -197,7 +196,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let a=core.db.create_agent(serde_json::from_value(json!({
                 "name":"Nubi","role":"Personal assistant","personality":"Warm, precise, proactive. Ask for clarification when details are missing.",
                 "avatarVariant":"nubi-core","accentColor":"#8B76F6","providerId":p.id,"model":p.default_model,
-                "autonomyLevel":"supervised","allowedTools":["remember_fact","read_file","write_file","terminal_exec","browser_inspect","github_action","github_api","automation","create_team","delegate_task"]
+                "autonomyLevel":"balanced","allowedTools":["remember_fact","read_file","write_file","terminal_exec","browser_inspect","github_action","github_api","automation","create_team","delegate_task"]
             }))?,&core.workspaces)?;
             let r=core.db.create_room(CreateRoomInput{title:"Nubi".into(),kind:"direct".into(),goal:String::new(),agent_ids:vec![a.id]})?;
             core.db.set_setting("personal_room",&r.id)?;
@@ -262,11 +261,37 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         "list_memories" => {
             let agent_id = opt_str(&args, "agentId");
             let query = opt_str(&args, "query");
-            Ok(serde_json::to_value(core.db.query_memories(
+            let mut memories = core.db.query_memories(
                 agent_id.as_deref(),
                 query.as_deref(),
                 50,
-            )?)?)
+            )?;
+            let cognitive = core.memory.query_memories(
+                query.as_deref(),
+                None,
+                agent_id.as_deref(),
+                None,
+                None,
+                None,
+                50,
+                false,
+            )?;
+            for item in cognitive {
+                memories.push(MemoryEntry {
+                    id: item.memory.id,
+                    agent_id: item.memory.agent_id,
+                    category: item.memory.category,
+                    content: item.memory.content,
+                    tags: item.memory.tags,
+                    importance: item.memory.importance,
+                    created_at: item.memory.created_at,
+                    store: "cognitive".into(),
+                    source: Some(format!("{:?}", item.memory.source).to_lowercase()),
+                    memory_type: Some(item.memory.memory_type.as_str().to_string()),
+                });
+            }
+            memories.truncate(80);
+            Ok(serde_json::to_value(memories)?)
         }
         "store_memory" => {
             let agent_id = opt_str(&args, "agentId");
@@ -282,15 +307,29 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                     .store_memory(agent_id.as_deref(), &category, &content, tags, importance)?;
             Ok(serde_json::to_value(mem)?)
         }
-        "edit_memory"=>{core.db.edit_memory(&req_str(&args,"id")?,&req_str(&args,"content")?)?; Ok(json!(true))}
+        "edit_memory"=>{
+            let id = req_str(&args,"id")?;
+            let content = req_str(&args,"content")?;
+            if core.db.edit_memory(&id, &content).is_err() {
+                core.memory.update_memory(&id, crate::memory::MemoryUpdate { content: Some(content), ..Default::default() })?;
+            }
+            Ok(json!(true))
+        }
         "memory_privacy"=>{
             if let Some(off)=args["disabled"].as_bool(){core.db.set_setting("memory_off",if off{"true"}else{"false"})?}
             Ok(json!(core.db.get_setting("memory_off")?.as_deref()==Some("true")))
         }
         "delete_memory" => {
             let id = req_str(&args, "id")?;
-            core.db.delete_memory(&id)?;
+            let _ = core.db.delete_memory(&id);
+            let _ = core.memory.delete_memory(&id, true);
             Ok(json!({ "deleted": true }))
+        }
+        "list_skill_proposals" => Ok(serde_json::to_value(core.db.list_pending_skill_proposals()?)?),
+        "resolve_skill_proposal" => {
+            let id = req_str(&args, "id")?;
+            let accept = args.get("accept").and_then(Value::as_bool).unwrap_or(false);
+            Ok(serde_json::to_value(core.db.resolve_skill_proposal(&id, accept)?)?)
         }
         "list_tasks" => Ok(serde_json::to_value(core.db.list_tasks()?)?),
         "dispatch_parallel_tasks" => {
@@ -367,14 +406,48 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             }
             let key = format!("terminal:{command_id}:{}", agent.id);
             let turn = core.register_turn(&key);
-            let result = crate::system_tools::run_workspace_terminal_cancellable(
-                &PathBuf::from(&agent.workspace_path),
+            let workspace = PathBuf::from(&agent.workspace_path);
+            let cwd = core
+                .terminal_cwds
+                .lock()
+                .unwrap()
+                .get(&agent.workspace_path)
+                .cloned()
+                .unwrap_or_else(|| workspace.clone());
+            let (stdin_tx, stdin_rx) = tokio::sync::mpsc::unbounded_channel();
+            core.terminal_stdin
+                .lock()
+                .unwrap()
+                .insert(command_id.clone(), stdin_tx);
+            let emit = core.clone();
+            let agent_id_for_event = agent.id.clone();
+            let command_id_for_event = command_id.clone();
+            let result = crate::system_tools::run_workspace_terminal_session(
+                &workspace,
+                &cwd,
                 &command,
                 turn.cancel_token(),
+                Some(stdin_rx),
+                &move |stream, chunk| {
+                    emit.emit_event(
+                        "terminal.output",
+                        json!({
+                            "agentId": agent_id_for_event,
+                            "commandId": command_id_for_event,
+                            "stream": stream,
+                            "chunk": chunk,
+                        }),
+                    );
+                },
             )
             .await;
+            core.terminal_stdin.lock().unwrap().remove(&command_id);
             core.release_turn(&key, turn.cancel_token());
             let res = result?;
+            core.terminal_cwds
+                .lock()
+                .unwrap()
+                .insert(agent.workspace_path.clone(), PathBuf::from(&res.cwd));
             core.db.record_audit(
                 "user",
                 "terminal.exec",
@@ -396,20 +469,58 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let cancelled = core.cancel_turns(Some(&format!("terminal:{command_id}"))) > 0;
             Ok(json!({"cancelled":cancelled}))
         }
+        "terminal_stdin" => {
+            let command_id = req_str(&args, "commandId")?;
+            let data = req_str(&args, "data")?;
+            if data.len() > 4096 {
+                return Err(NubiError::Validation("Terminal input is too long".into()));
+            }
+            let sender = core
+                .terminal_stdin
+                .lock()
+                .unwrap()
+                .get(&command_id)
+                .cloned()
+                .ok_or_else(|| NubiError::Validation("No running terminal command accepts input".into()))?;
+            sender
+                .send(data)
+                .map_err(|_| NubiError::Validation("The terminal command already finished".into()))?;
+            Ok(json!({"sent": true}))
+        }
+        "terminal_cwd" => {
+            let agent = core.db.get_agent(&req_str(&args, "agentId")?)?;
+            let cwd = core
+                .terminal_cwds
+                .lock()
+                .unwrap()
+                .get(&agent.workspace_path)
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from(&agent.workspace_path));
+            Ok(json!({"cwd": cwd}))
+        }
         "inspect_browser_url" => {
             let url = req_str(&args, "url")?;
             let extracted = inspect_web_url(&url).await?;
             Ok(serde_json::to_value(extracted)?)
         }
         "browser_session" => {
+            // The integrated panel is driven by the person at the keyboard, so it uses the
+            // selected agent's workspace without requiring that agent's tool grant.
             let agent = core.db.get_agent(&req_str(&args, "agentId")?)?;
-            if !agent.allowed_tools.iter().any(|tool| tool == "browser_inspect") {
-                return Err(NubiError::PermissionDenied("browser_inspect".into()));
-            }
             let op = opt_str(&args, "op").unwrap_or_else(|| "snapshot".into());
             let request = match op.as_str() {
-                "snapshot" | "close" | "manual" => json!({"op":op}),
-                "navigate" => json!({"op":op,"url":req_str(&args,"url")?}),
+                "snapshot" | "close" | "manual" | "back" | "reload" => json!({"op":op}),
+                "navigate" => {
+                    let url = req_str(&args, "url")?;
+                    let parsed = reqwest::Url::parse(&url)
+                        .map_err(|_| NubiError::Validation("Invalid browser URL".into()))?;
+                    if !crate::orchestrator::browser_url_allowed(&parsed) {
+                        return Err(NubiError::Validation(
+                            "Open an HTTPS address, or HTTP only for localhost.".into(),
+                        ));
+                    }
+                    json!({"op":op,"url":url})
+                }
                 "switch_tab" | "close_tab" => {
                     let index = args["index"]
                         .as_u64()
@@ -417,6 +528,18 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                         .ok_or_else(|| NubiError::Validation("Invalid browser tab index".into()))?;
                     json!({"op":op,"index":index})
                 }
+                "click" | "fill" | "type" => json!({
+                    "op": op,
+                    "selector": req_str(&args, "selector")?,
+                    "value": opt_str(&args, "value").unwrap_or_default(),
+                }),
+                "click_at" => json!({
+                    "op": op,
+                    "x": args.get("x").and_then(Value::as_f64).unwrap_or(-1.0),
+                    "y": args.get("y").and_then(Value::as_f64).unwrap_or(-1.0),
+                }),
+                "press" => json!({"op":op,"key":req_str(&args,"key")?}),
+                "scroll" => json!({"op":op,"deltaY": args.get("deltaY").and_then(Value::as_f64).unwrap_or(600.0)}),
                 _ => return Err(NubiError::Validation("Unsupported browser session action".into())),
             };
             let result = crate::browser::run(

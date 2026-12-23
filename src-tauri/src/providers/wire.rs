@@ -544,6 +544,18 @@ pub(crate) async fn call_ollama_api(
     cancel: &CancelToken,
     on_delta: DeltaSink<'_>,
 ) -> NubiResult<InferenceOutput> {
+    call_ollama_api_with_tools(base_url, model, turns, limits, cancel, None, on_delta).await
+}
+
+pub(crate) async fn call_ollama_api_with_tools(
+    base_url: &str,
+    model: &str,
+    turns: &[ChatTurn],
+    limits: TurnLimits,
+    cancel: &CancelToken,
+    native_tools: Option<&[Value]>,
+    on_delta: DeltaSink<'_>,
+) -> NubiResult<InferenceOutput> {
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/api/chat");
     let messages: Vec<Value> = turns
@@ -551,13 +563,20 @@ pub(crate) async fn call_ollama_api(
         .map(|t| json!({ "role": wire_role(&t.role), "content": t.content }))
         .collect();
     let client = http_client();
+    let tools = native_tools.map(|tools| tools.to_vec());
 
     let make_request = move |level: usize| {
-        client.post(&url).json(&json!({
+        let mut payload = json!({
             "model": model,
             "messages": messages,
             "stream": level < 2
-        }))
+        });
+        if level < 2 {
+            if let Some(tools) = &tools {
+                payload["tools"] = json!(tools);
+            }
+        }
+        client.post(&url).json(&payload)
     };
 
     run_wire(
@@ -590,6 +609,21 @@ fn ollama_frame(payload: &str, out: &mut StreamedText<'_>) -> NubiResult<Flow> {
     if done {
         read_usage(&frame, "", "prompt_eval_count", "eval_count", out);
     }
+    if let Some(calls) = frame
+        .pointer("/message/tool_calls")
+        .and_then(Value::as_array)
+    {
+        for (index, call) in calls.iter().enumerate() {
+            let name = call.pointer("/function/name").and_then(Value::as_str);
+            let args = call.pointer("/function/arguments");
+            let arguments = match args {
+                Some(Value::String(value)) => value.clone(),
+                Some(value) => serde_json::to_string(value)?,
+                None => String::new(),
+            };
+            out.add_native_tool_fragment(index, name, Some(&arguments))?;
+        }
+    }
     let flow = text_frame(
         out,
         &frame,
@@ -604,6 +638,21 @@ fn ollama_json(body: &Value, out: &mut StreamedText<'_>) -> NubiResult<()> {
         return Err(provider_err(ollama_error_hint(err)));
     }
     read_usage(body, "", "prompt_eval_count", "eval_count", out);
+    if let Some(calls) = body
+        .pointer("/message/tool_calls")
+        .and_then(Value::as_array)
+    {
+        for (index, call) in calls.iter().enumerate() {
+            let name = call.pointer("/function/name").and_then(Value::as_str);
+            let args = call.pointer("/function/arguments");
+            let arguments = match args {
+                Some(Value::String(value)) => value.clone(),
+                Some(value) => serde_json::to_string(value)?,
+                None => String::new(),
+            };
+            out.add_native_tool_fragment(index, name, Some(&arguments))?;
+        }
+    }
     if let Some(text) = body.pointer("/message/content").and_then(Value::as_str) {
         out.push(text);
     }

@@ -746,7 +746,7 @@ pub async fn execute_provider_turn_with_native_tools(
 
     match provider.id.as_str() {
         "ollama" => {
-            wire::call_ollama_api(&base, model, turns, limits, cancel, on_delta).await
+            wire::call_ollama_api_with_tools(&base, model, turns, limits, cancel, native_tools, on_delta).await
         }
         "lm-studio" => {
             wire::call_openai_compatible_api_with_tools(

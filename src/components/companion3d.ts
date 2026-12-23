@@ -284,9 +284,9 @@ function sculpt({
           x,
           0.09,
           z,
-          0.089,
-          0.113,
-          0.064,
+          0.102,
+          0.128,
+          0.072,
           eyes === "starry" ? star : ball,
         ),
       );
@@ -294,7 +294,8 @@ function sculpt({
       if (eyes === "sparkle")
         lids.push(part("#fff", x + 0.032, 0.053, z + 0.058, 0.02));
     }
-    part(pink, s * 0.407, -0.047, z - 0.019, 0.109, 0.057, 0.047);
+    part(pink, s * 0.407, -0.047, z - 0.019, 0.128, 0.068, 0.052);
+    part("#ffd0dc", s * 0.39, -0.09, z - 0.01, 0.07, 0.03, 0.03);
     if (activity === "working")
       part(eye, x, 0.26, z, 0.095, 0.021, 0.029).rotation.z = s * 0.32;
   }
@@ -426,11 +427,11 @@ function tick() {
   if (document.hidden || !frames.size) return;
   const time = performance.now() / 1000;
   frames.forEach((draw) => draw(time));
-  timer = window.setTimeout(tick, 85);
+  timer = window.requestAnimationFrame(tick);
 }
 function wake() {
   if (timer === undefined && !document.hidden)
-    timer = window.setTimeout(tick, 0);
+    timer = window.requestAnimationFrame(tick);
 }
 document.addEventListener("visibilitychange", wake);
 export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
@@ -470,8 +471,9 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
   function draw(t: number) {
     const time = t ? t + phase : 0;
     const breath = Math.sin(time * 1.8);
-    root.position.y = -0.047 + breath * 0.026;
-    root.scale.y = 1 + breath * 0.017;
+    root.position.y = -0.047 + breath * 0.034;
+    root.scale.y = 1 + breath * 0.022;
+    root.rotation.z = 0.012 * Math.sin(time * 1.3);
     head.rotation.y = turn + 0.096 * Math.sin(time * 1.12);
     head.rotation.z = 0.035 * Math.sin(time * 1.57);
     if (a === "thinking") head.rotation.z += 0.165 + 0.045 * Math.sin(time * 2);

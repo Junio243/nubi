@@ -277,7 +277,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       <div className="grid-2">
         {visibleAgents.map((ag) => (
           <div key={ag.id} className="card agent-tile" data-testid={`agent-card-${ag.name}`}>
-            <AgentAvatar agent={ag} size={60} />
+            <AgentAvatar agent={ag} size={76} />
             <div className="agent-tile-main">
               <div className="agent-tile-name">
                 {ag.name}

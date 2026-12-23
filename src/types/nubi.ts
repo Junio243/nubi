@@ -140,10 +140,24 @@ export function parseMessageMeta(metadataJson: string | null | undefined): Messa
 export interface MemoryEntry {
   id: string;
   agentId?: string | null;
-  category: "fact" | "preference" | "decision" | "episodic";
+  category: string;
   content: string;
   tags: string[];
   importance: number;
+  createdAt: string;
+  store?: "legacy" | "cognitive";
+  source?: string | null;
+  memoryType?: string | null;
+}
+
+export interface SkillProposal {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  tags: string[];
+  agentId?: string | null;
+  status: string;
   createdAt: string;
 }
 
