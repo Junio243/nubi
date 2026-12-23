@@ -20,6 +20,14 @@ pub struct Database {
     conn: Mutex<Connection>,
 }
 
+pub struct ConversationContext {
+    pub room_title: String,
+    pub sender_kind: String,
+    pub sender_name: String,
+    pub content: String,
+    pub created_at: String,
+}
+
 impl Database {
     pub fn open(db_path: &Path, workspaces: &WorkspaceManager) -> NubiResult<Self> {
         if let Some(parent) = db_path.parent() {
@@ -104,6 +112,21 @@ impl Database {
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
             );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                message_id UNINDEXED,
+                content
+            );
+            CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages BEGIN
+                INSERT INTO messages_fts (message_id, content) VALUES (new.id, new.content);
+            END;
+            CREATE TRIGGER IF NOT EXISTS messages_fts_update AFTER UPDATE OF content ON messages BEGIN
+                DELETE FROM messages_fts WHERE message_id = old.id;
+                INSERT INTO messages_fts (message_id, content) VALUES (new.id, new.content);
+            END;
+            CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages BEGIN
+                DELETE FROM messages_fts WHERE message_id = old.id;
+            END;
 
             CREATE TABLE IF NOT EXISTS memories (
                 id TEXT PRIMARY KEY,
@@ -279,6 +302,27 @@ impl Database {
             );
             ",
         )?;
+
+        let context_index_version = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='messages_fts_version'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if context_index_version.as_deref() != Some("1") {
+            conn.execute("DELETE FROM messages_fts", [])?;
+            conn.execute(
+                "INSERT INTO messages_fts (message_id, content)
+                 SELECT id, content FROM messages",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('messages_fts_version', '1')
+                 ON CONFLICT(key) DO UPDATE SET value='1'",
+                [],
+            )?;
+        }
 
         // Additive migrations for databases created by earlier Nubi versions.
         Self::add_column_if_missing(&conn, "providers", "idle_timeout_secs", "INTEGER NOT NULL DEFAULT 120")?;
@@ -932,6 +976,59 @@ impl Database {
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn query_conversation_context(
+        &self,
+        search_query: &str,
+        current_room_id: Option<&str>,
+        limit: usize,
+    ) -> NubiResult<Vec<ConversationContext>> {
+        let tokens: Vec<String> = search_query
+            .split_whitespace()
+            .map(|word| {
+                word.chars()
+                    .filter(|character| character.is_alphanumeric() || *character == '_')
+                    .collect::<String>()
+            })
+            .filter(|word| !word.is_empty())
+            .map(|word| format!("\"{word}\"*"))
+            .collect();
+        if tokens.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let query = tokens.join(" OR ");
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT r.title, m.sender_kind, m.sender_name, m.content, m.created_at
+             FROM messages_fts f
+             JOIN messages m ON m.id = f.message_id
+             JOIN rooms r ON r.id = m.room_id
+             WHERE messages_fts MATCH ?1
+               AND (?2 IS NULL OR m.room_id != ?2)
+               AND m.sender_kind IN ('user', 'agent')
+             ORDER BY rank ASC, m.created_at DESC
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![query, current_room_id, (limit.min(12) * 3) as i64],
+            |row| {
+                Ok(ConversationContext {
+                    room_title: row.get(0)?,
+                    sender_kind: row.get(1)?,
+                    sender_name: row.get(2)?,
+                    content: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            },
+        )?;
+        let results = rows
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|context| reject_secret(&context.content).is_ok())
+            .take(limit.min(12))
+            .collect();
+        Ok(results)
     }
 
     pub fn append_message(
@@ -2230,6 +2327,76 @@ mod tests {
         let found = db.query_memories(Some(&agents[0].id), Some("ultralight"), 10).unwrap();
         assert_eq!(found.len(), 1);
         assert!(found[0].content.contains("SQLite FTS5"));
+    }
+
+    #[test]
+    fn conversation_context_uses_shared_fts_without_secrets_or_current_room() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = WorkspaceManager::new(tmp.path()).unwrap();
+        let db_path = tmp.path().join("nubi.sqlite");
+        let db = Database::open(&db_path, &ws).unwrap();
+        let agent = db.test_agent(&ws);
+        let old_room = db
+            .create_room(CreateRoomInput {
+                title: "Earlier discussion".into(),
+                kind: "direct".into(),
+                goal: String::new(),
+                agent_ids: vec![agent.id.clone()],
+            })
+            .unwrap();
+        let current_room = db
+            .create_room(CreateRoomInput {
+                title: "Current discussion".into(),
+                kind: "direct".into(),
+                goal: String::new(),
+                agent_ids: vec![agent.id],
+            })
+            .unwrap();
+        db.append_message(
+            &old_room.id,
+            "user",
+            None,
+            "You",
+            "We selected SQLite FTS5 for long-term context.",
+            "{}",
+            0,
+            0,
+        )
+        .unwrap();
+        db.append_message(
+            &old_room.id,
+            "user",
+            None,
+            "You",
+            "password=do-not-retrieve",
+            "{}",
+            0,
+            0,
+        )
+        .unwrap();
+        db.append_message(
+            &current_room.id,
+            "user",
+            None,
+            "You",
+            "SQLite FTS5 is already in this room.",
+            "{}",
+            0,
+            0,
+        )
+        .unwrap();
+        drop(db);
+
+        let reopened = Database::open(&db_path, &ws).unwrap();
+        let context = reopened
+            .query_conversation_context("SQLite FTS5", Some(&current_room.id), 4)
+            .unwrap();
+        assert_eq!(context.len(), 1);
+        assert!(context[0].content.contains("long-term context"));
+        assert!(reopened
+            .query_conversation_context("password", Some(&current_room.id), 4)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

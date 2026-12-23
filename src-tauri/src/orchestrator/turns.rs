@@ -217,7 +217,8 @@ impl NubiCore {
         );
 
         let history = self.db.list_messages(room_id)?;
-        let system_prompt = self.build_agent_system_prompt(agent, teammates, trigger_query)?;
+        let system_prompt =
+            self.build_agent_system_prompt(agent, teammates, trigger_query, Some(room_id))?;
         let mut turns = vec![ChatTurn {
             role: "system".into(),
             content: system_prompt,
@@ -426,6 +427,7 @@ impl NubiCore {
                             &agent,
                             &[],
                             &task.instructions,
+                            room.as_deref(),
                         ) {
                             Ok(system_prompt) => {
                                 let turns = vec![
