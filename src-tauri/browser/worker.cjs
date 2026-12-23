@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// No shell, user profile, script evaluation by the model, or persistent browser.
+// Model input uses bounded declarative browser actions; arbitrary page scripts are not exposed.
 const fs = require("node:fs");
 const path = require("node:path");
 const {chromium} = require(fs.existsSync(path.join(__dirname,"playwright-core/index.js"))
@@ -48,6 +48,7 @@ async function snapshot(session) {
   result.title=await page.title();
   result.observations=[(await page.locator("body").innerText()).slice(0,3000)];
   result.tabs=session.ctx.pages().map(p=>p.url().split(/[?#]/)[0]);
+  result.activeTab=session.ctx.pages().indexOf(page);
   return result;
 }
 async function runInSession({url,steps},root,session,fixture=false) {
@@ -62,7 +63,9 @@ async function runInSession({url,steps},root,session,fixture=false) {
   for(const s of steps){
     const el=()=>page.locator(s.selector);
     switch(s.op){
-      case "tab": page=await session.ctx.newPage(); await page.goto(s.url,{waitUntil:"domcontentloaded"}); session.page=page; break;
+      case "tab":
+        if(session.ctx.pages().length>=8)throw Error("Browser tab limit reached");
+        page=await session.ctx.newPage(); await page.goto(s.url,{waitUntil:"domcontentloaded"}); session.page=page; break;
       case "switch": page=session.ctx.pages()[s.index]; if(!page)throw Error("Unknown tab"); session.page=page; await page.bringToFront();break;
       case "read": observations.push((await page.locator(s.selector||"body").innerText()).slice(0,3000));break;
       case "inspect": observations.push((await page.locator("body").ariaSnapshot()).slice(0,3000));break;
@@ -125,6 +128,7 @@ async function runPersistent(input,root,fixture=false) {
   if(input.op==="snapshot")return snapshot(session);
   if(input.op==="manual"){
     if(!session.page)throw Error("Browser session has not navigated");
+    if(session.ctx.pages().length>=8)throw Error("Browser tab limit reached");
     await runInSession(
       {url:session.page.url(),steps:[{op:"manual"},{op:"read"}]},
       root,
@@ -132,6 +136,21 @@ async function runPersistent(input,root,fixture=false) {
       fixture
     );
     return snapshot(session);
+  }
+  if(input.op==="switch_tab"||input.op==="close_tab"){
+    const index=input.index;
+    if(!Number.isInteger(index)||index<0||index>=session.ctx.pages().length)throw Error("Unknown tab");
+    const page=session.ctx.pages()[index];
+    if(input.op==="switch_tab"){
+      session.page=page;
+      await page.bringToFront();
+      return snapshot(session);
+    }
+    const wasActive=session.page===page;
+    await page.close();
+    const pages=session.ctx.pages();
+    if(wasActive)session.page=pages.at(-1)||null;
+    return session.page?snapshot(session):{closed:true};
   }
   if(input.op==="navigate"){
     session.allowed.add(validateOrigin(input.url,fixture));

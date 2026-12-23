@@ -45,6 +45,17 @@ test("dynamic local page, form, two tabs, file picker, download and screenshot",
  assert.ok(Buffer.from(live.screenshotBase64,"base64").subarray(0,2).equals(Buffer.from([0xff,0xd8])));
  assert.equal(live.screenshotMimeType,"image/jpeg");
  assert.equal(live.tabs.length,1);
+ await runPersistent({url,steps:[{op:"tab",url},{op:"read"}]},root,true);
+ const openedTabs=await runPersistent({op:"snapshot"},root,true);
+ assert.equal(openedTabs.tabs.length,2);
+ assert.equal(openedTabs.activeTab,1);
+ const switched=await runPersistent({op:"switch_tab",index:0},root,true);
+ assert.equal(switched.activeTab,0);
+ const closed=await runPersistent({op:"close_tab",index:1},root,true);
+ assert.equal(closed.tabs.length,1);
+ await assert.rejects(runPersistent({op:"switch_tab",index:1},root,true),/Unknown tab/);
+ const extraTabs=Array.from({length:8},()=>({op:"tab",url}));
+ await assert.rejects(runPersistent({url,steps:[...extraTabs,{op:"read"}]},root,true),/tab limit/i);
 });
 
 test("persistent browser worker keeps one session over its JSON-lines process protocol",async t=>{

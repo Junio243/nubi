@@ -547,16 +547,16 @@ export const IntegratedBrowserPanel: React.FC<IntegratedBrowserPanelProps> = ({
     }
   };
 
-  const sessionAction = async (op: "snapshot" | "manual" | "close") => {
+  const sessionAction = async (
+    op: "snapshot" | "manual" | "close" | "switch_tab" | "close_tab",
+    index?: number
+  ) => {
     if (!agentId) return;
     setBusy(true);
     try {
       const result = await nubiRpc<BrowserSessionSnapshot | { closed: boolean }>(
         "browser_session",
-        {
-          agentId,
-          op,
-        }
+        index === undefined ? { agentId, op } : { agentId, op, index }
       );
       setSession("closed" in result ? null : result);
     } catch (err) {
@@ -631,9 +631,31 @@ export const IntegratedBrowserPanel: React.FC<IntegratedBrowserPanelProps> = ({
       </div>
 
       {session && (
-        <div className="card" style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: "0.8rem" }}>
+        <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, fontSize: "0.8rem" }}>
           <span><strong>{session.title}</strong> · {session.source}</span>
-          <span>{session.tabs.length} {locale === "pt-BR" ? "abas" : "tabs"}</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <select
+              className="select"
+              aria-label={locale === "pt-BR" ? "Aba ativa" : "Active tab"}
+              value={session.activeTab}
+              onChange={(event) => sessionAction("switch_tab", Number(event.target.value))}
+              disabled={busy || session.tabs.length === 0}
+            >
+              {session.tabs.map((url, index) => (
+                <option key={`${index}:${url}`} value={index}>
+                  {locale === "pt-BR" ? "Aba" : "Tab"} {index + 1} · {url}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => sessionAction("close_tab", session.activeTab)}
+              disabled={busy || session.tabs.length === 0}
+            >
+              {locale === "pt-BR" ? "Fechar aba" : "Close tab"}
+            </button>
+          </div>
         </div>
       )}
       <div

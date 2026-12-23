@@ -409,6 +409,13 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let request = match op.as_str() {
                 "snapshot" | "close" | "manual" => json!({"op":op}),
                 "navigate" => json!({"op":op,"url":req_str(&args,"url")?}),
+                "switch_tab" | "close_tab" => {
+                    let index = args["index"]
+                        .as_u64()
+                        .filter(|index| *index < 8)
+                        .ok_or_else(|| NubiError::Validation("Invalid browser tab index".into()))?;
+                    json!({"op":op,"index":index})
+                }
                 _ => return Err(NubiError::Validation("Unsupported browser session action".into())),
             };
             let result = crate::browser::run(

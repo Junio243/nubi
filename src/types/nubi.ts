@@ -326,6 +326,7 @@ export interface BrowserSessionSnapshot {
   title: string;
   observations: string[];
   tabs: string[];
+  activeTab: number;
   screenshotMimeType: string;
   screenshotBase64: string;
 }
