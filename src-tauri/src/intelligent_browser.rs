@@ -481,6 +481,7 @@ impl IntelligentBrowser {
             }
         }
 
+        let total_results = all_results.len() as u32;
         deduped.truncate(max_results as usize);
 
         let search_time = start.elapsed().as_millis() as u64;
@@ -489,7 +490,7 @@ impl IntelligentBrowser {
             query: query.to_string(),
             engines_used: engines.iter().map(|e| e.as_str().to_string()).collect(),
             results: deduped,
-            total_results: all_results.len() as u32,
+            total_results,
             search_time_ms: search_time,
             timestamp: chrono::Utc::now().to_rfc3339(),
         };

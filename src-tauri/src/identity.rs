@@ -10,6 +10,7 @@
 
 use crate::memory::{CognitiveMemoryManager, MemoryType, MemorySource};
 use crate::models::*;
+use crate::storage::Database;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
