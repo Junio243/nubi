@@ -201,14 +201,19 @@ fn wrap_command_with_cwd(workspace: &Path, cwd: &Path, command_line: &str, marke
         let file_literal = cwd_file(&workspace)
             .to_string_lossy()
             .replace('\'', "''");
+        let started_literal = workspace
+            .join(".nubi-term-started")
+            .to_string_lossy()
+            .replace('\'', "''");
         // Run the caller command directly so Start-Sleep and file writes happen immediately.
         // Exit only for a failing status: Windows PowerShell -Command drops earlier output on exit 0.
         format!(
-            "Set-Location -LiteralPath '{cwd}'; $global:LASTEXITCODE = $null; {command}; $code = 0; if (-not $?) {{ $code = 1 }}; if ($null -ne $LASTEXITCODE) {{ $code = $LASTEXITCODE }}; $loc = (Get-Location).ProviderPath; [IO.File]::WriteAllText('{file}', $loc, (New-Object System.Text.UTF8Encoding $false)); Write-Output ('{marker}' + $loc); if ($code -ne 0) {{ exit $code }}",
+            "[IO.File]::WriteAllText('{started}', 'started'); Set-Location -LiteralPath '{cwd}'; $global:LASTEXITCODE = $null; {command}; $code = 0; if (-not $?) {{ $code = 1 }}; if ($null -ne $LASTEXITCODE) {{ $code = $LASTEXITCODE }}; $loc = (Get-Location).ProviderPath; [IO.File]::WriteAllText('{file}', $loc, (New-Object System.Text.UTF8Encoding $false)); Write-Output ('{marker}' + $loc); if ($code -ne 0) {{ exit $code }}",
             cwd = cwd_literal,
             command = command_line,
             file = file_literal,
             marker = marker,
+            started = started_literal,
         )
     }
     #[cfg(not(target_os = "windows"))]
@@ -774,7 +779,8 @@ mod tests {
 
         assert!(
             started,
-            "terminal did not reach its readiness marker; cancelled={} stdout={:?} stderr={:?}",
+            "terminal did not reach its readiness marker; wrapper_started={} cancelled={} stdout={:?} stderr={:?}",
+            dir.path().join(".nubi-term-started").exists(),
             result.cancelled,
             result.stdout,
             result.stderr
