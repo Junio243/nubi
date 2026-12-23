@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-beta.6
+
+- **Advanced Cognitive Memory System**: Episodic, semantic, and procedural memory with automatic fact extraction, periodic consolidation (deduplication, archival, pattern learning), hybrid FTS5 + embedding search, cross-conversation retrieval, and transparent user controls (consent, edit, delete, privacy modes).
+- **Persistent Identity & Personality (SOUL.md)**: Core values, personality traits, communication style, learning philosophy, autonomy approach, error handling, user relationship, and evolution log with confidence tracking.
+- **Proactive Heartbeat System (HEARTBEAT.md)**: Active goals, recurring tasks, monitoring targets, completed milestones, pending reviews; 5-minute proactive checks for scheduled tasks, monitoring, and stalled goals.
+- **Memory Export**: Automatic generation of MEMORY.md, SOUL.md, USER.md, AGENTS.md, HEARTBEAT.md, TOOLS.md files in workspace.
+- **Learning from Execution**: Records success/failure patterns per tool combination for future strategy optimization.
+- All 81 tests pass (80 unit + 1 integration).
+
 ## 0.1.0-beta.5
 
 - Recover from repeated or failed tool calls without discarding verified partial results; retain checkpoints and distinguish tool failures from model responses.

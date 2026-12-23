@@ -8,6 +8,8 @@ mod actions;
 mod google;
 pub mod creator;
 pub mod gateway;
+pub mod identity;
+pub mod memory;
 pub mod models;
 pub mod orchestrator;
 pub mod protocols;

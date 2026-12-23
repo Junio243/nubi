@@ -829,6 +829,30 @@ impl NubiCore {
             )?,
             Err(_) => self.progress(a, room, "failed", name, "No verified result", None)?,
         }
+        // Learn from execution (Beta 6 cognitive memory)
+        if let Ok(ref v) = result {
+            let tools_used = vec![name.to_string()];
+            let _ = self.memory.learn_from_execution(
+                &d.plan.as_deref().unwrap_or(name),
+                &tools_used,
+                v,
+                true,
+                None,
+                Some(&a.id),
+                room,
+            );
+        } else if let Err(ref e) = result {
+            let tools_used = vec![name.to_string()];
+            let _ = self.memory.learn_from_execution(
+                &d.plan.as_deref().unwrap_or(name),
+                &tools_used,
+                &e.to_string(),
+                false,
+                Some(&e.to_string()),
+                Some(&a.id),
+                room,
+            );
+        }
         result
     }
 
