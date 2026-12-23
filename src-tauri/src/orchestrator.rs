@@ -18,6 +18,7 @@ use tokio::task::JoinSet;
 mod goals;
 mod recurrence;
 pub mod session;
+mod tools;
 mod turns;
 
 fn explicit_automatic_memories(message: &str) -> Vec<(&'static str, String)> {
