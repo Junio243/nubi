@@ -201,24 +201,21 @@ fn wrap_command_with_cwd(workspace: &Path, cwd: &Path, command_line: &str, marke
         let file_literal = cwd_file(&workspace)
             .to_string_lossy()
             .replace('\'', "''");
-        let started_literal = workspace
-            .join(".nubi-term-started")
-            .to_string_lossy()
-            .replace('\'', "''");
-        let located_literal = workspace
-            .join(".nubi-term-located")
-            .to_string_lossy()
-            .replace('\'', "''");
+        // The process already starts in the workspace. Set-Location is only needed when the
+        // session directory is somewhere else; on Windows that call can stall long enough
+        // for a short command to miss its first output.
+        let enter = if comparable_path(&cwd) == comparable_path(&workspace) {
+            String::new()
+        } else {
+            format!("Set-Location -LiteralPath '{cwd_literal}'; ")
+        };
         // Run the caller command directly so Start-Sleep and file writes happen immediately.
         // Exit only for a failing status: Windows PowerShell -Command drops earlier output on exit 0.
         format!(
-            "[IO.File]::WriteAllText('{started}', 'started'); Set-Location -LiteralPath '{cwd}'; [IO.File]::WriteAllText('{located}', 'located'); $global:LASTEXITCODE = $null; {command}; $code = 0; if (-not $?) {{ $code = 1 }}; if ($null -ne $LASTEXITCODE) {{ $code = $LASTEXITCODE }}; $loc = (Get-Location).ProviderPath; [IO.File]::WriteAllText('{file}', $loc, (New-Object System.Text.UTF8Encoding $false)); Write-Output ('{marker}' + $loc); if ($code -ne 0) {{ exit $code }}",
-            cwd = cwd_literal,
+            "{enter}$global:LASTEXITCODE = $null; {command}; $code = 0; if (-not $?) {{ $code = 1 }}; if ($null -ne $LASTEXITCODE) {{ $code = $LASTEXITCODE }}; $loc = (Get-Location).ProviderPath; [IO.File]::WriteAllText('{file}', $loc, (New-Object System.Text.UTF8Encoding $false)); Write-Output ('{marker}' + $loc); if ($code -ne 0) {{ exit $code }}",
             command = command_line,
             file = file_literal,
             marker = marker,
-            started = started_literal,
-            located = located_literal,
         )
     }
     #[cfg(not(target_os = "windows"))]
@@ -784,9 +781,7 @@ mod tests {
 
         assert!(
             started,
-            "terminal did not reach its readiness marker; wrapper_started={} located={} cancelled={} stdout={:?} stderr={:?}",
-            dir.path().join(".nubi-term-started").exists(),
-            dir.path().join(".nubi-term-located").exists(),
+            "terminal did not reach its readiness marker; cancelled={} stdout={:?} stderr={:?}",
             result.cancelled,
             result.stdout,
             result.stderr
