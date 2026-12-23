@@ -1024,6 +1024,69 @@ impl Database {
         })
     }
 
+    pub fn upsert_automatic_memory(
+        &self,
+        category: &str,
+        content: &str,
+    ) -> NubiResult<MemoryEntry> {
+        reject_secret(content)?;
+        if !category.starts_with("auto.")
+            || category.len() > 80
+            || content.trim().is_empty()
+            || content.len() > 240
+        {
+            return Err(NubiError::Validation(
+                "Invalid automatic memory".into(),
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        let content = content.trim();
+        let tags = vec!["automatic".to_string()];
+        let tags_json = serde_json::to_string(&tags)?;
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction()?;
+        let existing = tx
+            .query_row(
+                "SELECT id FROM memories WHERE agent_id IS NULL AND category=?1 LIMIT 1",
+                [category],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let id = if let Some(id) = existing {
+            tx.execute(
+                "UPDATE memories SET content=?2, tags_json=?3, importance=5, created_at=?4 WHERE id=?1",
+                params![id, content, tags_json, now],
+            )?;
+            tx.execute(
+                "UPDATE memories_fts SET content=?2, tags=?3 WHERE memory_id=?1",
+                params![id, content, tags.join(" ")],
+            )?;
+            id
+        } else {
+            let id = Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO memories (id, agent_id, category, content, tags_json, importance, created_at)
+                 VALUES (?1, NULL, ?2, ?3, ?4, 5, ?5)",
+                params![id, category, content, tags_json, now],
+            )?;
+            tx.execute(
+                "INSERT INTO memories_fts (memory_id, content, tags) VALUES (?1, ?2, ?3)",
+                params![id, content, tags.join(" ")],
+            )?;
+            id
+        };
+        tx.commit()?;
+        Ok(MemoryEntry {
+            id,
+            agent_id: None,
+            category: category.to_string(),
+            content: content.to_string(),
+            tags,
+            importance: 5,
+            created_at: now,
+        })
+    }
+
     pub fn query_memories(
         &self,
         agent_id: Option<&str>,
@@ -2167,5 +2230,35 @@ mod tests {
         let found = db.query_memories(Some(&agents[0].id), Some("ultralight"), 10).unwrap();
         assert_eq!(found.len(), 1);
         assert!(found[0].content.contains("SQLite FTS5"));
+    }
+
+    #[test]
+    fn automatic_memory_updates_shared_profile_and_fts_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = WorkspaceManager::new(tmp.path()).unwrap();
+        let db = Database::open(&tmp.path().join("nubi.sqlite"), &ws).unwrap();
+
+        let original = db
+            .upsert_automatic_memory("auto.profile.name", "Nome do usuário: Júnior.")
+            .unwrap();
+        let updated = db
+            .upsert_automatic_memory("auto.profile.name", "Nome do usuário: Beatriz.")
+            .unwrap();
+
+        assert_eq!(original.id, updated.id);
+        assert_eq!(updated.tags, vec!["automatic"]);
+        let profile = db
+            .query_memories(None, Some("auto.profile.name"), 10)
+            .unwrap();
+        assert_eq!(profile.len(), 1);
+        assert_eq!(profile[0].content, "Nome do usuário: Beatriz.");
+        assert!(db
+            .query_memories(None, Some("Beatriz"), 10)
+            .unwrap()
+            .iter()
+            .any(|memory| memory.id == original.id));
+        assert!(db
+            .upsert_automatic_memory("auto.profile.name", "password=do-not-store")
+            .is_err());
     }
 }

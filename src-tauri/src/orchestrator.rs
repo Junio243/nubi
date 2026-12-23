@@ -20,6 +20,71 @@ mod recurrence;
 pub mod session;
 mod turns;
 
+fn explicit_automatic_memories(message: &str) -> Vec<(&'static str, String)> {
+    let lower = message.to_lowercase();
+    let mut memories = Vec::new();
+
+    for sentence in message.split(['.', '!', '?', '\n']) {
+        let sentence = sentence.trim_start();
+        let sentence_lower = sentence.to_lowercase();
+        for prefix in ["meu nome é ", "meu nome e ", "me chamo ", "my name is "] {
+            if sentence_lower.starts_with(prefix) {
+                let name = sentence[prefix.len()..]
+                    .split_whitespace()
+                    .take_while(|word| {
+                        !matches!(
+                            word.trim_matches([',', ';', ':']).to_lowercase().as_str(),
+                            "e" | "and"
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .trim_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':'))
+                    .to_string();
+                let valid_name = !name.is_empty()
+                    && name.chars().count() <= 80
+                    && name.split_whitespace().count() <= 5
+                    && !name.chars().any(|c| c.is_ascii_digit() || c == '@')
+                    && crate::storage::reject_secret(&name).is_ok();
+                if valid_name {
+                    memories.push(("auto.profile.name", format!("Nome do usuário: {name}.")));
+                }
+                break;
+            }
+        }
+    }
+
+    let has_language_preference = [
+        "prefiro respostas em ",
+        "prefiro resposta em ",
+        "prefiro que responda em ",
+        "i prefer responses in ",
+        "i prefer answers in ",
+        "please respond in ",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase));
+    if has_language_preference {
+        for (aliases, language) in [
+            (&["português", "portugues", "portuguese"][..], "português"),
+            (&["english", "inglês", "ingles"][..], "inglês"),
+            (&["español", "espanhol", "spanish"][..], "espanhol"),
+            (&["français", "francês", "frances", "french"][..], "francês"),
+            (&["deutsch", "alemão", "alemao", "german"][..], "alemão"),
+        ] {
+            if aliases.iter().any(|alias| lower.contains(alias)) {
+                memories.push((
+                    "auto.preference.response_language",
+                    format!("Prefere respostas em {language}."),
+                ));
+                break;
+            }
+        }
+    }
+
+    memories
+}
+
 #[derive(Clone)]
 pub struct NubiCore {
     pub app_data_dir: PathBuf,
@@ -145,6 +210,11 @@ impl NubiCore {
             self.db
                 .append_message(room_id, "user", None, "You", content.trim(), "{}", 0, 0)?;
         self.emit_event("room.message", serde_json::to_value(&user_msg)?);
+        if self.db.get_setting("memory_off")?.as_deref() != Some("true") {
+            for (category, memory) in explicit_automatic_memories(content) {
+                self.db.upsert_automatic_memory(category, &memory)?;
+            }
+        }
 
         let all_agents = self.db.list_agents()?;
         let room_agents: Vec<AgentProfile> = all_agents
@@ -267,12 +337,11 @@ impl NubiCore {
         teammates: &[AgentProfile],
         user_query: &str,
     ) -> String {
-        let memories = if !agent.allowed_tools.iter().any(|t| t == "remember_fact")
-            || self
-                .db
-                .get_setting("memory_off")
-                .map(|v| v.as_deref() == Some("true"))
-                .unwrap_or(true)
+        let memories = if self
+            .db
+            .get_setting("memory_off")
+            .map(|v| v.as_deref() == Some("true"))
+            .unwrap_or(true)
         {
             vec![]
         } else {
@@ -518,5 +587,126 @@ impl NubiCore {
             access_token_preview: preview,
             connected_clients: self.remote_clients.load(Ordering::Relaxed),
         }
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    use axum::{routing::post, Json, Router};
+    use serde_json::Value;
+
+    #[test]
+    fn extracts_only_explicit_name_and_response_language_preferences() {
+        assert_eq!(
+            explicit_automatic_memories(
+                "Meu nome é Júnior e prefiro respostas em português."
+            ),
+            vec![
+                (
+                    "auto.profile.name",
+                    "Nome do usuário: Júnior.".to_string()
+                ),
+                (
+                    "auto.preference.response_language",
+                    "Prefere respostas em português.".to_string()
+                )
+            ]
+        );
+        assert!(explicit_automatic_memories("Como está o tempo hoje?").is_empty());
+        assert!(explicit_automatic_memories("My name is password=secret").is_empty());
+    }
+
+    #[tokio::test]
+    async fn automatic_memory_survives_restart_and_reaches_a_new_conversation() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let mut agent = core.db.test_agent(&core.workspaces);
+        let mut provider = core.db.get_provider("lm-studio", |_| false).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        provider.base_url = format!("http://{}", listener.local_addr().unwrap());
+        core.db
+            .update_provider(&UpdateProviderInput {
+                id: provider.id.clone(),
+                auth_mode: "local_no_auth".into(),
+                base_url: provider.base_url.clone(),
+                binary_command: String::new(),
+                default_model: "memory-test".into(),
+                enabled: true,
+                api_secret: None,
+                idle_timeout_secs: None,
+            })
+            .unwrap();
+        agent.model = "memory-test".into();
+        agent.provider_id = provider.id.clone();
+        let agent = core
+            .db
+            .update_agent(&agent.id, serde_json::from_value(json!(agent)).unwrap())
+            .unwrap();
+        let received = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let capture = received.clone();
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |Json(request): Json<Value>| {
+                capture.lock().unwrap().push(request);
+                async {
+                    Json(json!({"choices":[{"message":{"content":"Entendido."},"finish_reason":"stop"}]}))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let first_room = core
+            .db
+            .create_room(CreateRoomInput {
+                title: "Primeira conversa".into(),
+                kind: "direct".into(),
+                goal: String::new(),
+                agent_ids: vec![agent.id.clone()],
+            })
+            .unwrap();
+        core.send_room_message(
+            &first_room.id,
+            "Meu nome é Júnior e prefiro respostas em português.",
+        )
+        .await
+        .unwrap();
+        drop(core);
+
+        let reopened = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let second_room = reopened
+            .db
+            .create_room(CreateRoomInput {
+                title: "Nova conversa".into(),
+                kind: "direct".into(),
+                goal: String::new(),
+                agent_ids: vec![agent.id],
+            })
+            .unwrap();
+        reopened
+            .send_room_message(&second_room.id, "Como está o tempo hoje?")
+            .await
+            .unwrap();
+        reopened.db.set_setting("memory_off", "true").unwrap();
+        reopened
+            .send_room_message(&second_room.id, "Meu nome é Ana.")
+            .await
+            .unwrap();
+        server.abort();
+
+        let requests = received.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        let system_prompt = requests[1]["messages"][0]["content"].as_str().unwrap();
+        assert!(system_prompt.contains("Nome do usuário: Júnior."));
+        assert!(system_prompt.contains("Prefere respostas em português."));
+        assert!(!requests[2]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Júnior"));
+        let memories = reopened.db.query_memories(None, None, 10).unwrap();
+        assert_eq!(memories.len(), 2);
+        assert!(memories
+            .iter()
+            .all(|memory| !memory.content.contains("Ana")));
     }
 }

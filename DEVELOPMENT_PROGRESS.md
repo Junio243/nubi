@@ -2,6 +2,8 @@
 
 Base c185f61, branch feat/nubi-beta-4. Repositório público. Sem subagentes.
 
+Requisitos da Beta 5 revisados pelo usuário: não limitar funcionalidades para economizar RAM; priorizar autonomia, memória persistente, raciocínio, navegador, paralelismo, ferramentas, tarefas em segundo plano e recuperação. Usar limites configuráveis para tempo/consumo e preservar segurança/estabilidade.
+
 ## Diagnóstico
 Li a arquitetura, segurança, executor, gateway e ferramentas. O PR #21 já cobre aprovações por chamada, memória FTS5, tarefas, terminal, MCP e conectores limitados. Há seis rodadas fixas e nenhum checkpoint. O navegador do agente lê HTML estático. O Windows local bloqueou binários não assinados na etapa anterior. Manter Smart App Control e validar os binários no CI.
 
@@ -38,3 +40,6 @@ A matriz de 6826c49 aprovou o push e o PR. O PR #22 foi marcado como pronto e in
 
 ## Etapa 10 — recuperação do executor
 Na branch `fix/nubi-runtime-reliability`, corrigi duas falhas do laço de objetivos: uma diretiva idêntica não encerra mais imediatamente a tarefa nem repete efeitos; o modelo recebe uma observação para usar o resultado anterior ou escolher outra estratégia. Falhas posteriores preservam evidências verificadas de etapas anteriores. O novo teste exercita duas gravações reais no workspace isolado, um caminho recusado, repetição bloqueada e conclusão por resposta HTTP local de teste — não é um teste de provedor externo nem do instalador desktop. `cargo test --manifest-path src-tauri\Cargo.toml --no-default-features --lib`: 62 passaram, 1 teste real do GitHub ignorado. Próximo passo — validar a execução pelo aplicativo instalado e seguir com os demais pontos de confiabilidade antes da publicação.
+
+## Etapa 11 — memória automática compartilhada
+`send_room_message` agora extrai declarações explícitas de nome e preferência de idioma, grava-as como perfil compartilhado no SQLite/FTS5 sem exigir chamada manual e atualiza o registro da mesma categoria sem duplicá-lo. A recuperação de memórias não depende mais da permissão de escrita `remember_fact`; o controle de privacidade existente pausa captura e leitura. Um teste de integração usou o caminho real de conversa do core, servidor HTTP local compatível com OpenAI, SQLite persistente, reabertura do core e nova conversa; confirmou nome/idioma no prompt após reinício. A checagem adicional de pausa de memória foi compilada, mas sua execução foi bloqueada pelo Windows Application Control (erro 4551). Antes desse teste adicional, a suíte Rust completa passou (65 aprovados, 1 teste externo do GitHub ignorado). `npm run lint` e `npm run build` passaram; o build reporta o aviso de chunk 517 kB já existente. A suíte frontend teve 33 aprovados e falhou por timeout em `AgentsPanel avatar customizer`; a repetição focada também expirou, ainda sem diagnóstico. O desktop instalado não foi validado. Próximo passo — auditar e fechar as lacunas do navegador realmente integrado.
