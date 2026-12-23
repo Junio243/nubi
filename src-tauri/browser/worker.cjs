@@ -5,6 +5,7 @@ const path = require("node:path");
 const {chromium} = require(fs.existsSync(path.join(__dirname,"playwright-core/index.js"))
   ? "./playwright-core/index.js" : "playwright-core");
 const MAX = 8 * 1024 * 1024;
+const sessions = new Map();
 function safeFile(root,name) {
   if (typeof name !== "string" || !/^[\w -]{1,80}\.(png|pdf|txt|csv|json|jpg|md)$/i.test(name)
     || /^(con|prn|aux|nul|com\d|lpt\d)\./i.test(name)) throw Error("Invalid filename");
@@ -17,75 +18,132 @@ function write(root,name,bytes) {
   if(!fs.readFileSync(file).equals(bytes)) throw Error("Readback failed");
   return {name,bytes:bytes.length};
 }
-async function run({url,steps},root,fixture=false) {
+async function createSession(root,fixture=false) {
+  const browser=await chromium.launch({channel:fs.existsSync(chromium.executablePath())?undefined:"chrome",headless:fixture,chromiumSandbox:true});
+  const ctx=await browser.newContext({serviceWorkers:"block",acceptDownloads:true});
+  const session={browser,ctx,root,allowed:new Set(),page:null};
+  ctx.setDefaultTimeout(12000);
+  await ctx.route("**/*",route=>{
+    const request=route.request();
+    const u=new URL(request.url());
+    return session.allowed.has(u.origin) && !u.username && !u.password ? route.continue():route.abort();
+  });
+  await ctx.routeWebSocket("**/*",ws=>ws.close());
+  return session;
+}
+function validateOrigin(value,fixture) {
+  const u=new URL(value);
+  if(u.username||u.password||!(u.protocol==="https:" || (fixture && u.hostname==="127.0.0.1" && u.protocol==="http:")))throw Error("Only HTTPS");
+  return u.origin;
+}
+async function snapshot(session) {
+  const page=session.page;
+  if(!page)throw Error("Browser session has not navigated");
+  const image=await page.screenshot({type:"jpeg",quality:70});
+  if(image.length>MAX)throw Error("Browser preview exceeds size limit");
+  const result={
+    source:page.url().split(/[?#]/)[0],title:"",screenshotMimeType:"image/jpeg",
+    screenshotBase64:image.toString("base64")
+  };
+  result.title=await page.title();
+  result.observations=[(await page.locator("body").innerText()).slice(0,3000)];
+  result.tabs=session.ctx.pages().map(p=>p.url().split(/[?#]/)[0]);
+  return result;
+}
+async function runInSession({url,steps},root,session,fixture=false) {
   if(!Array.isArray(steps)||!steps.length||steps.length>20)throw Error("Invalid steps");
-  function origin(value) {
-    const u=new URL(value);
-    if(u.username||u.password||!(u.protocol==="https:" || (fixture && u.hostname==="127.0.0.1" && u.protocol==="http:")))throw Error("Only HTTPS");
-    return u.origin;
-  }
   if(!["read","inspect","verify","download","screenshot"].includes(steps.at(-1).op))throw Error("Missing observation");
   if(steps.findLastIndex(s=>["click","search","upload","select","fill"].includes(s.op))>steps.findLastIndex(s=>s.op==="verify"))throw Error("Explicit verification required");
-  const allowed=new Set([origin(url)]);
-  for (const s of steps) if(s.op==="tab")allowed.add(origin(s.url));
-  const browser=await chromium.launch({channel:fs.existsSync(chromium.executablePath())?undefined:"chrome",headless:fixture,chromiumSandbox:true});
-  try {
-    const ctx=await browser.newContext({serviceWorkers:"block",acceptDownloads:true});
-    ctx.setDefaultTimeout(12000);
-    await ctx.route("**/*",route=>{
-      const request=route.request();
-      const u=new URL(request.url());
-      return allowed.has(u.origin) && !u.username && !u.password ? route.continue():route.abort();
-    });
-    await ctx.routeWebSocket("**/*",ws=>ws.close());
-    let page=await ctx.newPage();
-    await page.goto(url,{waitUntil:"domcontentloaded"});
-    const observations=[], files=[];
-    for(const s of steps){
-      const el=()=>page.locator(s.selector);
-      switch(s.op){
-        case "tab": page=await ctx.newPage(); await page.goto(s.url,{waitUntil:"domcontentloaded"}); break;
-        case "switch": page=ctx.pages()[s.index]; await page.bringToFront();break;
-        case "read": observations.push((await page.locator(s.selector||"body").innerText()).slice(0,3000));break;
-        case "inspect": observations.push((await page.locator("body").ariaSnapshot()).slice(0,3000));break;
-        case "click": await el().click();break;
-        case "search":
-        case "fill":
-          if (await el().evaluate(e=>e.type==="password"||e.autocomplete==="one-time-code"))throw Error("Manual sign-in required");
-          await el().fill(s.value);
-          if(s.op==="search")await el().press("Enter");
-          break;
-        case "select": await el().selectOption(s.value);break;
-        case "verify": if(!s.value)throw Error("Expected text required");
-          await el().filter({hasText:s.value}).first().waitFor({state:"visible"}); observations.push({verified:s.value});break;
-        case "screenshot":
-          if(!s.file.endsWith(".png"))throw Error("PNG required");
-          files.push(write(root,s.file,await page.screenshot()));break;
-        case "upload":{
-          const file=safeFile(root,s.file);
-          const info=fs.lstatSync(file);
-          if(!info.isFile()||info.nlink!==1||info.size>MAX)throw Error("Unsafe upload");
-          await el().setInputFiles({name:s.file,mimeType:"application/octet-stream",buffer:fs.readFileSync(file)});break;
-        }
-        case "download":{
-          const [d]=await Promise.all([page.waitForEvent("download"),el().click()]);
-          const file=await d.path();
-          if(fs.statSync(file).size>MAX)throw Error("File too large");
-          files.push(write(root,s.file,fs.readFileSync(file)));break;
-        }
-        case "manual":{
-          // The user closes this separate, local tab to hand control back.
-          const resume=await ctx.newPage();
-          await resume.setContent("<title>Nubi · Continue</title><h1>Nubi</h1><p>Use the other tab to sign in. Close this tab when ready.</p><p>Entre na outra aba. Feche esta aba para continuar.</p>");
-          const done=resume.waitForEvent("close",{timeout:120000});
-          await page.bringToFront();await done;break;
-        }
-        default: throw Error("Unsupported operation");
+  session.allowed.add(validateOrigin(url,fixture));
+  for (const s of steps) if(s.op==="tab")session.allowed.add(validateOrigin(s.url,fixture));
+  let page=session.page;
+  if(!page){page=await session.ctx.newPage();session.page=page;await page.goto(url,{waitUntil:"domcontentloaded"});}
+  const observations=[], files=[];
+  for(const s of steps){
+    const el=()=>page.locator(s.selector);
+    switch(s.op){
+      case "tab": page=await session.ctx.newPage(); await page.goto(s.url,{waitUntil:"domcontentloaded"}); session.page=page; break;
+      case "switch": page=session.ctx.pages()[s.index]; if(!page)throw Error("Unknown tab"); session.page=page; await page.bringToFront();break;
+      case "read": observations.push((await page.locator(s.selector||"body").innerText()).slice(0,3000));break;
+      case "inspect": observations.push((await page.locator("body").ariaSnapshot()).slice(0,3000));break;
+      case "click": await el().click();break;
+      case "search":
+      case "fill":
+        if (await el().evaluate(e=>e.type==="password"||e.autocomplete==="one-time-code"))throw Error("Manual sign-in required");
+        await el().fill(s.value);
+        if(s.op==="search")await el().press("Enter");
+        break;
+      case "select": await el().selectOption(s.value);break;
+      case "verify": if(!s.value)throw Error("Expected text required");
+        await el().filter({hasText:s.value}).first().waitFor({state:"visible"}); observations.push({verified:s.value});break;
+      case "screenshot":
+        if(!s.file.endsWith(".png"))throw Error("PNG required");
+        files.push(write(root,s.file,await page.screenshot()));break;
+      case "upload":{
+        const file=safeFile(root,s.file);
+        const info=fs.lstatSync(file);
+        if(!info.isFile()||info.nlink!==1||info.size>MAX)throw Error("Unsafe upload");
+        await el().setInputFiles({name:s.file,mimeType:"application/octet-stream",buffer:fs.readFileSync(file)});break;
       }
+      case "download":{
+        const [d]=await Promise.all([page.waitForEvent("download"),el().click()]);
+        const file=await d.path();
+        if(fs.statSync(file).size>MAX)throw Error("File too large");
+        files.push(write(root,s.file,fs.readFileSync(file)));break;
+      }
+      case "manual":{
+        const resume=await session.ctx.newPage();
+        await resume.setContent("<title>Nubi · Continue</title><h1>Nubi</h1><p>Use the other tab to sign in. Close this tab when ready.</p><p>Entre na outra aba. Feche esta aba para continuar.</p>");
+        const done=resume.waitForEvent("close",{timeout:120000});
+        await page.bringToFront();await done;break;
+      }
+      default: throw Error("Unsupported operation");
     }
-    if(!["read","inspect","verify","download","screenshot"].includes(steps.at(-1).op))throw Error("Missing observation");
-    return {source:page.url().split(/[?#]/)[0],title:await page.title(),observations,files};
-  }finally{await browser.close()}
+  }
+  if(!["read","inspect","verify","download","screenshot"].includes(steps.at(-1).op))throw Error("Missing observation");
+  return {source:page.url().split(/[?#]/)[0],title:await page.title(),observations,files};
+}
+async function run({url,steps},root,fixture=false) {
+  const session=await createSession(root,fixture);
+  try{return await runInSession({url,steps},root,session,fixture);}
+  finally{await session.browser.close();}
+}
+async function runPersistent(input,root,fixture=false) {
+  if(input.pdf)return pdf(input.pdf,root);
+  let session=sessions.get("default");
+  if(input.op==="close"){
+    if(!session)return {closed:true};
+    if(session.root!==root)throw Error("Browser session workspace mismatch");
+    await session.browser.close();
+    sessions.delete("default");
+    return {closed:true};
+  }
+  if(["snapshot","manual"].includes(input.op)&&!session)throw Error("Browser session has not navigated");
+  session=session||await createSession(root,fixture);
+  sessions.set("default",session);
+  if(session.root!==root)throw Error("Browser session workspace mismatch");
+  if(input.op==="snapshot")return snapshot(session);
+  if(input.op==="manual"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    await runInSession(
+      {url:session.page.url(),steps:[{op:"manual"},{op:"read"}]},
+      root,
+      session,
+      fixture
+    );
+    return snapshot(session);
+  }
+  if(input.op==="navigate"){
+    session.allowed.add(validateOrigin(input.url,fixture));
+    if(!session.page)session.page=await session.ctx.newPage();
+    await session.page.goto(input.url,{waitUntil:"domcontentloaded"});
+    return snapshot(session);
+  }
+  return runInSession(input,root,session,fixture);
+}
+async function closeSessions() {
+  await Promise.all([...sessions.values()].map(s=>s.browser.close().catch(()=>{})));
+  sessions.clear();
 }
 async function pdf({file,text},root){
   if(!file.endsWith(".pdf") || !text.trim()) throw Error("Expected PDF and text");
@@ -99,9 +157,21 @@ async function pdf({file,text},root){
     return write(root,file,bytes);
   }finally{await browser.close()}
 }
-module.exports={run,pdf};
+module.exports={run,pdf,runPersistent,closeSessions};
 if(require.main===module){
-  const input=fs.readFileSync(0,"utf8");
-  const args=JSON.parse(input);
-  (args.pdf ? pdf(args.pdf,process.argv[2]) : run(args,process.argv[2])).then(value=>process.stdout.write(JSON.stringify(value))).catch(()=>{process.exitCode=1;});
+  const root=process.argv[2];
+  const fixture=process.env.NUBI_BROWSER_FIXTURE==="1";
+  let pending=Promise.resolve();
+  const readline=require("node:readline").createInterface({input:process.stdin,crlfDelay:Infinity});
+  readline.on("line",line=>{
+    pending=pending.then(async()=>{
+      try{
+        const value=await runPersistent(JSON.parse(line),root,fixture);
+        process.stdout.write(JSON.stringify(value)+"\n");
+      }catch(error){
+        process.stdout.write(JSON.stringify({error:String(error&&error.message||error).slice(0,400)})+"\n");
+      }
+    });
+  });
+  readline.on("close",()=>{pending.finally(closeSessions);});
 }

@@ -832,11 +832,11 @@ impl NubiCore {
                 .create_workflow(wf)
                 .map(|w| json!({"workflow":w.id,"enabled":w.enabled}).to_string())
         } else if name == "delegate_task" {
-            self.invoke_action(a, d, room, team, depth).await
+            self.invoke_action(a, d, room, team, depth, cancel).await
         } else {
             tokio::select! {
             _=stopped(cancel)=>Err(NubiError::Cancelled),
-            r=self.invoke_action(a,d,room,team,depth)=>r
+            r=self.invoke_action(a,d,room,team,depth,cancel)=>r
             }
         };
         match &result {
@@ -884,6 +884,7 @@ impl NubiCore {
         room: Option<&str>,
         team: &[AgentProfile],
         depth: u8,
+        cancel: &CancelToken,
     ) -> NubiResult<String> {
         let ws = Path::new(&a.workspace_path);
         let path = || required(&d.path);
@@ -918,11 +919,15 @@ impl NubiCore {
                 Ok(json!(self.db.query_memories(Some(&a.id), Some(content()?), 5)?).to_string())
             }
             "run_command" => {
-                let r = run_workspace_terminal(ws, required(&d.command)?).await?;
-                if r.exit_code != 0 {
-                    return Err(NubiError::Validation(format!("Exit {}", r.exit_code)));
-                }
-                Ok(json!({"exit":0,"stdout":r.stdout,"sandbox":r.sandbox}).to_string())
+                let r = run_workspace_terminal_cancellable(ws, required(&d.command)?, cancel).await?;
+                Ok(json!({
+                    "exit": r.exit_code,
+                    "cancelled": r.cancelled,
+                    "stdout": r.stdout,
+                    "stderr": r.stderr,
+                    "sandbox": r.sandbox
+                })
+                .to_string())
             }
             "create_pdf" => {
                 let r = crate::browser::run(ws, json!({"pdf":{"file":path()?,"text":content()?}}))
@@ -934,7 +939,9 @@ impl NubiCore {
                 if args.get("pdf").is_some() {
                     return Err(failed());
                 }
-                Ok(crate::browser::run(ws, args).await?.to_string())
+                let result = crate::browser::run(ws, args).await?;
+                self.emit_event("browser.session.updated", json!({"agentId":a.id}));
+                Ok(result.to_string())
             }
             "browser_inspect" => {
                 let url = reqwest::Url::parse(path()?).map_err(|_| failed())?;
@@ -1192,7 +1199,11 @@ mod tests {
             if ok {
                 assert!(r.unwrap().contains("NUBI_COMMAND_RECEIPT"))
             } else {
-                assert!(r.unwrap_err().to_string().contains("Exit 7"))
+                let result: serde_json::Value =
+                    serde_json::from_str(&r.expect("nonzero exit returns a command receipt"))
+                        .unwrap();
+                assert_eq!(result["exit"], 7);
+                assert_eq!(result["cancelled"], false);
             }
         }
     }

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   AgentProfile,
-  BrowserPageExtract,
+  BrowserSessionSnapshot,
   GitHubIssueOrPr,
   TerminalExecResult,
   WorkspaceFileEntry,
@@ -9,8 +9,6 @@ import {
 import { Locale, t } from "../i18n/translations";
 import {
   subscribeNubiEvents,
-  closeNativeBrowser,
-  dockNativeBrowser,
   isTauriDesktop,
   nubiRpc,
 } from "../api/bridge";
@@ -23,7 +21,6 @@ import {
   GitBranch,
   Terminal as TerminalIcon,
   Globe,
-  ExternalLink,
   Search,
 } from "lucide-react";
 
@@ -391,20 +388,46 @@ export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = (
   const [cmd, setCmd] = useState("");
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<TerminalExecResult[]>([]);
+  const [terminalError, setTerminalError] = useState("");
+  const activeCommandId = useRef<string | null>(null);
 
   const handleExec = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cmd.trim() || !agentId || busy) return;
+    const commandId = crypto.randomUUID();
+    activeCommandId.current = commandId;
+    setTerminalError("");
     setBusy(true);
     try {
       const res = await nubiRpc<TerminalExecResult>("exec_workspace_terminal", {
         agentId,
         command: cmd.trim(),
+        commandId,
       });
       setHistory((prev) => [...prev, res]);
       setCmd("");
+    } catch (error) {
+      setTerminalError(error instanceof Error ? error.message : String(error));
     } finally {
+      if (activeCommandId.current === commandId) activeCommandId.current = null;
       setBusy(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    const commandId = activeCommandId.current;
+    if (!commandId) return;
+    try {
+      const result = await nubiRpc<{ cancelled: boolean }>("cancel_terminal", { commandId });
+      if (!result.cancelled) {
+        setTerminalError(
+          locale === "pt-BR"
+            ? "O comando já terminou ou ainda não pôde ser cancelado."
+            : "The command has finished or could not be cancelled yet."
+        );
+      }
+    } catch (error) {
+      setTerminalError(error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -447,7 +470,7 @@ export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = (
               <div style={{ color: "#a796ff" }}>
                 [{h.cwd}] $ {h.command}{" "}
                 <span style={{ color: h.exitCode === 0 ? "#63dbb8" : "#ff8ab2" }}>
-                  (exit {h.exitCode}, {h.durationMs}ms)
+                  ({h.cancelled ? (locale === "pt-BR" ? "cancelado" : "cancelled") : `exit ${h.exitCode}`}, {h.durationMs}ms)
                 </span>
               </div>
               {h.stdout && <div>{h.stdout}</div>}
@@ -470,143 +493,182 @@ export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = (
         <button type="submit" className="btn btn-primary" disabled={busy} data-testid="terminal-run-btn">
           {busy ? "..." : tr.actions.execute}
         </button>
+        {busy && (
+          <button type="button" className="btn" onClick={handleCancel}>
+            {locale === "pt-BR" ? "Parar" : "Stop"}
+          </button>
+        )}
       </form>
+      {terminalError && (
+        <div role="alert" style={{ color: "var(--accent-coral)", fontSize: "0.85rem" }}>
+          {terminalError}
+        </div>
+      )}
     </div>
   );
 };
 
 interface IntegratedBrowserPanelProps {
   locale: Locale;
+  agents: AgentProfile[];
   onNotify: (msg: string) => void;
 }
 
 export const IntegratedBrowserPanel: React.FC<IntegratedBrowserPanelProps> = ({
   locale,
+  agents,
   onNotify,
 }) => {
+  const [agentId, setAgentId] = useState(agents[0]?.id || "");
   const [urlInput, setUrlInput] = useState("https://tauri.app");
-  const [activeUrl, setActiveUrl] = useState("https://tauri.app");
-  const [extract, setExtract] = useState<BrowserPageExtract | null>(null);
-  const [loadingInspect, setLoadingInspect] = useState(false);
-  const [nativeDocked, setNativeDocked] = useState(false);
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-
-  const syncNativeWebview = async (targetUrl: string) => {
-    if (!isTauriDesktop() || !viewportRef.current) return;
-    const rect = viewportRef.current.getBoundingClientRect();
-    try {
-      const ok = await dockNativeBrowser(targetUrl, {
-        x: rect.left,
-        y: rect.top,
-        width: rect.width,
-        height: rect.height,
-      });
-      setNativeDocked(ok);
-    } catch {
-      setNativeDocked(false);
-    }
-  };
-
-  useEffect(() => {
-    syncNativeWebview(activeUrl);
-    return () => {
-      closeNativeBrowser();
-    };
-  }, [activeUrl]);
+  const [session, setSession] = useState<BrowserSessionSnapshot | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const handleNavigate = async (e: React.FormEvent) => {
     e.preventDefault();
     const formatted =
-      urlInput.startsWith("http://") || urlInput.startsWith("https://")
+      urlInput.startsWith("https://")
         ? urlInput.trim()
         : `https://${urlInput.trim()}`;
     setUrlInput(formatted);
-    setActiveUrl(formatted);
-  };
-
-  const handleAgentExtract = async () => {
-    setLoadingInspect(true);
+    if (!agentId) return;
+    setBusy(true);
     try {
-      const res = await nubiRpc<BrowserPageExtract>("inspect_browser_url", {
-        url: activeUrl,
+      const page = await nubiRpc<BrowserSessionSnapshot>("browser_session", {
+        agentId,
+        op: "navigate",
+        url: formatted,
       });
-      setExtract(res);
+      setSession(page);
     } catch (err) {
       onNotify(String(err));
     } finally {
-      setLoadingInspect(false);
+      setBusy(false);
     }
   };
+
+  const sessionAction = async (op: "snapshot" | "manual" | "close") => {
+    if (!agentId) return;
+    setBusy(true);
+    try {
+      const result = await nubiRpc<BrowserSessionSnapshot | { closed: boolean }>(
+        "browser_session",
+        {
+          agentId,
+          op,
+        }
+      );
+      setSession("closed" in result ? null : result);
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    setSession(null);
+  }, [agentId]);
+
+  useEffect(
+    () =>
+      subscribeNubiEvents((event) => {
+        if (
+          event.topic === "browser.session.updated" &&
+          (event.payload as { agentId?: string }).agentId === agentId
+        ) {
+          nubiRpc<BrowserSessionSnapshot>("browser_session", {
+            agentId,
+            op: "snapshot",
+          })
+            .then(setSession)
+            .catch((err) => onNotify(String(err)));
+        }
+      }),
+    [agentId]
+  );
 
   return (
     <div className="animate-in" style={{ display: "flex", flexDirection: "column", gap: 12, height: "calc(100vh - 110px)" }}>
       <form onSubmit={handleNavigate} style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <Globe size={18} color="var(--accent-lavender)" />
+        <select
+          className="select"
+          aria-label={locale === "pt-BR" ? "Agente do navegador" : "Browser agent"}
+          value={agentId}
+          onChange={(e) => setAgentId(e.target.value)}
+          disabled={busy || agents.length === 0}
+        >
+          {agents.map((agent) => (
+            <option key={agent.id} value={agent.id}>{agent.name}</option>
+          ))}
+        </select>
         <input
           className="input"
           value={urlInput}
           onChange={(e) => setUrlInput(e.target.value)}
           placeholder="https://..."
+          disabled={busy || !agentId}
         />
-        <button type="submit" className="btn btn-primary">
-          {locale === "pt-BR" ? "Navegar" : "Go"}
+        <button type="submit" className="btn btn-primary" disabled={busy || !agentId}>
+          {locale === "pt-BR" ? "Abrir" : "Open"}
         </button>
-        <button
-          type="button"
-          className="btn btn-soft"
-          onClick={handleAgentExtract}
-          disabled={loadingInspect}
-        >
-          {loadingInspect
-            ? "..."
-            : locale === "pt-BR"
-            ? "Extrair Contexto p/ Agentes"
-            : "Extract Context for Agents"}
+        <button type="button" className="btn btn-soft" onClick={() => sessionAction("snapshot")} disabled={busy || !session}>
+          {locale === "pt-BR" ? "Atualizar" : "Refresh"}
         </button>
-        <a
-          href={activeUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="btn btn-icon"
-          title="Open in system browser"
-        >
-          <ExternalLink size={15} />
-        </a>
+        <button type="button" className="btn btn-soft" onClick={() => sessionAction("manual")} disabled={busy || !session}>
+          {locale === "pt-BR" ? "Assumir controle" : "Take control"}
+        </button>
+        <button type="button" className="btn btn-icon" onClick={() => sessionAction("close")} disabled={busy || !session}>
+          ×
+        </button>
       </form>
 
-      {extract && (
-        <div className="card" style={{ maxHeight: 155, overflowY: "auto", fontSize: "0.79rem" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-            <strong>
-              {extract.title} (HTTP {extract.statusCode})
-            </strong>
-            <button className="btn btn-sm" onClick={() => setExtract(null)}>
-              ×
-            </button>
-          </div>
-          <div style={{ color: "var(--text-secondary)" }}>{extract.textPreview}</div>
+      <div style={{ color: "var(--text-muted)", fontSize: "0.78rem" }}>
+        {locale === "pt-BR"
+          ? "Prévia da sessão Playwright persistente no workspace do agente. Assumir controle abre a mesma sessão no Chromium."
+          : "Preview of the persistent Playwright session in this agent workspace. Take control opens that same session in Chromium."}
+      </div>
+
+      {session && (
+        <div className="card" style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: "0.8rem" }}>
+          <span><strong>{session.title}</strong> · {session.source}</span>
+          <span>{session.tabs.length} {locale === "pt-BR" ? "abas" : "tabs"}</span>
         </div>
       )}
-
       <div
-        ref={viewportRef}
         style={{
           flex: 1,
+          minHeight: 200,
           borderRadius: "var(--radius-md)",
           border: "1px solid var(--border-subtle)",
-          overflow: "hidden",
+          overflow: "auto",
           background: "var(--bg-surface)",
+          display: "grid",
+          placeItems: "center",
         }}
       >
-        {!nativeDocked && (
-          <iframe
-            title="Nubi Integrated Web Viewport"
-            src={activeUrl}
-            style={{ width: "100%", height: "100%", border: "none" }}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+        {session ? (
+          <img
+            src={`data:${session.screenshotMimeType};base64,${session.screenshotBase64}`}
+            alt={`${session.title} · ${session.source}`}
+            style={{ display: "block", width: "100%", height: "100%", objectFit: "contain" }}
           />
+        ) : (
+          <span style={{ color: "var(--text-muted)" }}>
+            {busy
+              ? "..."
+              : locale === "pt-BR"
+              ? "Abra uma página HTTPS para iniciar a sessão."
+              : "Open an HTTPS page to start the session."}
+          </span>
         )}
       </div>
+      {session?.observations[0] && (
+        <div className="terminal-box" style={{ maxHeight: 120, overflow: "auto", fontSize: "0.78rem" }}>
+          {session.observations[0]}
+        </div>
+      )}
     </div>
   );
 };

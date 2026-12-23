@@ -8,7 +8,7 @@ use crate::providers::{execute_provider_turn, probe_provider_health, ChatTurn};
 use crate::security::{constant_time_eq, generate_remote_token};
 use crate::system_tools::{
     execute_authorized_computer_action, github_create_issue, github_list_repo_items,
-    inspect_web_url, read_system_snapshot, run_workspace_terminal,
+    inspect_web_url, read_system_snapshot,
 };
 use axum::{
     extract::{
@@ -196,7 +196,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let a=core.db.create_agent(serde_json::from_value(json!({
                 "name":"Nubi","role":"Personal assistant","personality":"Warm, precise, proactive. Ask for clarification when details are missing.",
                 "avatarVariant":"nubi-core","accentColor":"#8B76F6","providerId":p.id,"model":p.default_model,
-                "autonomyLevel":"supervised","allowedTools":["remember_fact","read_file","write_file","browser_inspect","github_action","github_api","automation","create_team","delegate_task"]
+                "autonomyLevel":"supervised","allowedTools":["remember_fact","read_file","write_file","terminal_exec","browser_inspect","github_action","github_api","automation","create_team","delegate_task"]
             }))?,&core.workspaces)?;
             let r=core.db.create_room(CreateRoomInput{title:"Nubi".into(),kind:"direct".into(),goal:String::new(),agent_ids:vec![a.id]})?;
             core.db.set_setting("personal_room",&r.id)?;
@@ -355,8 +355,25 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let agent_id = req_str(&args, "agentId")?;
             let command = req_str(&args, "command")?;
             let agent = core.db.get_agent(&agent_id)?;
-            let res =
-                run_workspace_terminal(&PathBuf::from(&agent.workspace_path), &command).await?;
+            let command_id =
+                opt_str(&args, "commandId").unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            if command_id.len() > 64
+                || !command_id
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '-')
+            {
+                return Err(NubiError::Validation("Invalid terminal command id".into()));
+            }
+            let key = format!("terminal:{command_id}:{}", agent.id);
+            let turn = core.register_turn(&key);
+            let result = crate::system_tools::run_workspace_terminal_cancellable(
+                &PathBuf::from(&agent.workspace_path),
+                &command,
+                turn.cancel_token(),
+            )
+            .await;
+            core.release_turn(&key, turn.cancel_token());
+            let res = result?;
             core.db.record_audit(
                 "user",
                 "terminal.exec",
@@ -366,10 +383,47 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             )?;
             Ok(serde_json::to_value(res)?)
         }
+        "cancel_terminal" => {
+            let command_id = req_str(&args, "commandId")?;
+            if command_id.len() > 64
+                || !command_id
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '-')
+            {
+                return Err(NubiError::Validation("Invalid terminal command id".into()));
+            }
+            let cancelled = core.cancel_turns(Some(&format!("terminal:{command_id}"))) > 0;
+            Ok(json!({"cancelled":cancelled}))
+        }
         "inspect_browser_url" => {
             let url = req_str(&args, "url")?;
             let extracted = inspect_web_url(&url).await?;
             Ok(serde_json::to_value(extracted)?)
+        }
+        "browser_session" => {
+            let agent = core.db.get_agent(&req_str(&args, "agentId")?)?;
+            if !agent.allowed_tools.iter().any(|tool| tool == "browser_inspect") {
+                return Err(NubiError::PermissionDenied("browser_inspect".into()));
+            }
+            let op = opt_str(&args, "op").unwrap_or_else(|| "snapshot".into());
+            let request = match op.as_str() {
+                "snapshot" | "close" | "manual" => json!({"op":op}),
+                "navigate" => json!({"op":op,"url":req_str(&args,"url")?}),
+                _ => return Err(NubiError::Validation("Unsupported browser session action".into())),
+            };
+            let result = crate::browser::run(
+                std::path::Path::new(&agent.workspace_path),
+                request,
+            )
+            .await?;
+            core.db.record_audit(
+                &agent.name,
+                "browser.session",
+                &op,
+                "Shared browser session accessed from integrated panel",
+                "info",
+            )?;
+            Ok(result)
         }
         "list_mcp_servers" => Ok(serde_json::to_value(core.db.list_mcp_servers()?)?),
         "add_mcp_server" => {
