@@ -19,7 +19,7 @@ function write(root,name,bytes) {
   return {name,bytes:bytes.length};
 }
 async function createSession(root,fixture=false) {
-  const browser=await chromium.launch({channel:fs.existsSync(chromium.executablePath())?undefined:"chrome",headless:fixture,chromiumSandbox:true});
+  const browser=await chromium.launch({channel:fs.existsSync(chromium.executablePath())?undefined:"chrome",headless:true,chromiumSandbox:true});
   const ctx=await browser.newContext({serviceWorkers:"block",acceptDownloads:true});
   const session={browser,ctx,root,allowed:new Set(),page:null};
   ctx.setDefaultTimeout(12000);
