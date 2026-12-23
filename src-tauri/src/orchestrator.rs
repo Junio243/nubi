@@ -22,7 +22,6 @@ mod tools;
 mod turns;
 
 fn explicit_automatic_memories(message: &str) -> Vec<(&'static str, String)> {
-    let lower = message.to_lowercase();
     let mut memories = Vec::new();
 
     for sentence in message.split(['.', '!', '?', '\n']) {
@@ -53,30 +52,65 @@ fn explicit_automatic_memories(message: &str) -> Vec<(&'static str, String)> {
                 break;
             }
         }
-    }
 
-    let has_language_preference = [
-        "prefiro respostas em ",
-        "prefiro resposta em ",
-        "prefiro que responda em ",
-        "i prefer responses in ",
-        "i prefer answers in ",
-        "please respond in ",
-    ]
-    .iter()
-    .any(|phrase| lower.contains(phrase));
-    if has_language_preference {
-        for (aliases, language) in [
-            (&["português", "portugues", "portuguese"][..], "português"),
-            (&["english", "inglês", "ingles"][..], "inglês"),
-            (&["español", "espanhol", "spanish"][..], "espanhol"),
-            (&["français", "francês", "frances", "french"][..], "francês"),
-            (&["deutsch", "alemão", "alemao", "german"][..], "alemão"),
+        let language_prefixes = [
+            "prefiro respostas em ",
+            "prefiro resposta em ",
+            "prefiro que responda em ",
+            "i prefer responses in ",
+            "i prefer answers in ",
+            "please respond in ",
+        ];
+        for prefix in language_prefixes {
+            if let Some(position) = sentence_lower.find(prefix) {
+                let before = sentence_lower[..position].trim_end();
+                if before.ends_with("não") || before.ends_with("nao") || before.ends_with("not") {
+                    continue;
+                }
+                let language = sentence_lower[position + prefix.len()..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .trim_matches(|c: char| !c.is_alphanumeric());
+                for (aliases, label) in [
+                    (&["português", "portugues", "portuguese"][..], "português"),
+                    (&["english", "inglês", "ingles"][..], "inglês"),
+                    (&["español", "espanhol", "spanish"][..], "espanhol"),
+                    (&["français", "francês", "frances", "french"][..], "francês"),
+                    (&["deutsch", "alemão", "alemao", "german"][..], "alemão"),
+                ] {
+                    if aliases.contains(&language) {
+                        memories.push((
+                            "auto.preference.response_language",
+                            format!("Prefere respostas em {label}."),
+                        ));
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+
+        for (phrase, preference) in [
+            ("prefiro respostas curtas", "Prefere respostas concisas."),
+            ("prefiro respostas concisas", "Prefere respostas concisas."),
+            ("prefiro respostas diretas", "Prefere respostas diretas."),
+            ("prefiro respostas detalhadas", "Prefere respostas detalhadas."),
+            ("prefiro listas com marcadores", "Prefere listas com marcadores."),
+            ("i prefer concise answers", "Prefers concise answers."),
+            ("i prefer short answers", "Prefers concise answers."),
+            ("i prefer direct answers", "Prefers direct answers."),
+            ("i prefer detailed answers", "Prefers detailed answers."),
+            ("i prefer bullet points", "Prefers bullet points."),
         ] {
-            if aliases.iter().any(|alias| lower.contains(alias)) {
+            if let Some(position) = sentence_lower.find(phrase) {
+                let before = sentence_lower[..position].trim_end();
+                if before.ends_with("não") || before.ends_with("nao") || before.ends_with("not") {
+                    continue;
+                }
                 memories.push((
-                    "auto.preference.response_language",
-                    format!("Prefere respostas em {language}."),
+                    "auto.preference.response_style",
+                    preference.to_string(),
                 ));
                 break;
             }
@@ -770,6 +804,22 @@ mod memory_tests {
         );
         assert!(explicit_automatic_memories("Como está o tempo hoje?").is_empty());
         assert!(explicit_automatic_memories("My name is password=secret").is_empty());
+        assert_eq!(
+            explicit_automatic_memories("Prefiro respostas curtas."),
+            vec![(
+                "auto.preference.response_style",
+                "Prefere respostas concisas.".to_string()
+            )]
+        );
+        assert_eq!(
+            explicit_automatic_memories("I prefer bullet points."),
+            vec![(
+                "auto.preference.response_style",
+                "Prefers bullet points.".to_string()
+            )]
+        );
+        assert!(explicit_automatic_memories("Não prefiro respostas curtas.").is_empty());
+        assert!(explicit_automatic_memories("Não prefiro respostas em português.").is_empty());
     }
 
     #[test]
