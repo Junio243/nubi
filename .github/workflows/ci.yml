@@ -56,6 +56,7 @@ jobs:
 
       - name: Rust unit & integration tests
         working-directory: src-tauri
+        timeout-minutes: 20
         env:
           NUBI_DISABLE_OS_KEYCHAIN: "1"
         run: cargo test --locked --all-targets

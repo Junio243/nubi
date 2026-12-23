@@ -693,7 +693,7 @@ export const IntegratedBrowserPanel: React.FC<IntegratedBrowserPanelProps> = ({
   );
 
   return (
-    <div className="animate-in" style={{ display: "flex", flexDirection: "column", gap: 12, height: "calc(100vh - 110px)" }}>
+    <div className="animate-in browser-panel">
       <form onSubmit={handleNavigate} style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <Globe size={18} color="var(--accent-lavender)" />
         <select
@@ -768,20 +768,10 @@ export const IntegratedBrowserPanel: React.FC<IntegratedBrowserPanelProps> = ({
           </div>
         </div>
       )}
-      <div
-        style={{
-          flex: 1,
-          minHeight: 200,
-          borderRadius: "var(--radius-md)",
-          border: "1px solid var(--border-subtle)",
-          overflow: "auto",
-          background: "var(--bg-surface)",
-          display: "grid",
-          placeItems: "center",
-        }}
-      >
+      <div className="browser-stage">
         {session ? (
           <img
+            className="browser-live"
             src={liveFrame || `data:${session.screenshotMimeType};base64,${session.screenshotBase64}`}
             alt={`${session.title} · ${session.source}`}
             tabIndex={0}
@@ -803,7 +793,6 @@ export const IntegratedBrowserPanel: React.FC<IntegratedBrowserPanelProps> = ({
               event.preventDefault();
               void nubiRpc("browser_session", { agentId, op: "keydown", key: event.key }).catch(() => undefined);
             }}
-            style={{ display: "block", width: "100%", height: "100%", objectFit: "contain", cursor: "pointer" }}
           />
         ) : (
           <span style={{ color: "var(--text-muted)" }}>
@@ -839,9 +828,10 @@ export const IntegratedBrowserPanel: React.FC<IntegratedBrowserPanelProps> = ({
         </div>
       )}
       {session?.observations[0] && (
-        <div className="terminal-box" style={{ maxHeight: 120, overflow: "auto", fontSize: "0.78rem" }}>
-          {session.observations[0]}
-        </div>
+        <details className="browser-notes">
+          <summary>{locale === "pt-BR" ? "Texto da página" : "Page text"}</summary>
+          <div>{session.observations[0]}</div>
+        </details>
       )}
     </div>
   );

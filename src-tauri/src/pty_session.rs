@@ -329,13 +329,28 @@ fn spawn_windows(
         .master
         .take_writer()
         .map_err(|e| NubiError::Provider(format!("ConPTY writer unavailable: {e}")))?;
+    let writer = Arc::new(Mutex::new(writer));
+    let reply = writer.clone();
     let agent = agent_id.to_string();
     thread::spawn(move || {
         let mut buf = [0u8; 8192];
+        let mut pending = Vec::new();
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => on_output(&agent, &String::from_utf8_lossy(&buf[..n])),
+                Ok(n) => {
+                    pending.extend_from_slice(&buf[..n]);
+                    let (visible, answers) = take_terminal_queries(&mut pending);
+                    if !answers.is_empty() {
+                        if let Ok(mut writer) = reply.lock() {
+                            let _ = writer.write_all(&answers);
+                            let _ = writer.flush();
+                        }
+                    }
+                    if !visible.is_empty() {
+                        on_output(&agent, &String::from_utf8_lossy(&visible));
+                    }
+                }
                 Err(_) => break,
             }
         }
@@ -343,7 +358,7 @@ fn spawn_windows(
     });
     let master = pair.master;
     Ok(LiveSession {
-        writer,
+        writer: Box::new(SharedWriter(writer)),
         killer: Box::new(move || {
             let _ = child.kill();
         }),
@@ -360,6 +375,64 @@ fn spawn_windows(
         _setup: setup,
         cwd: cwd.to_path_buf(),
     })
+}
+
+#[cfg(windows)]
+struct SharedWriter(Arc<Mutex<Box<dyn Write + Send>>>);
+
+#[cfg(windows)]
+impl Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("terminal writer lock poisoned"))?
+            .write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("terminal writer lock poisoned"))?
+            .flush()
+    }
+}
+
+/// ConPTY asks the host where the cursor is (`ESC [ 6 n`) and will not run the
+/// shell until that query is answered. Reply here and keep the query out of the
+/// UI stream so xterm does not answer it a second time.
+fn take_terminal_queries(pending: &mut Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+    let mut visible = Vec::new();
+    let mut answers = Vec::new();
+    let mut index = 0;
+    while index < pending.len() {
+        if pending[index] == 0x1b && index + 1 < pending.len() && pending[index + 1] == b'[' {
+            let rest = &pending[index + 2..];
+            if rest.starts_with(b"6n") {
+                answers.extend_from_slice(b"\x1b[1;1R");
+                index += 4;
+                continue;
+            }
+            if rest.starts_with(b"5n") {
+                answers.extend_from_slice(b"\x1b[0n");
+                index += 4;
+                continue;
+            }
+            if rest.starts_with(b"0c") || rest.starts_with(b"c") {
+                answers.extend_from_slice(b"\x1b[?1;2c");
+                index += if rest.starts_with(b"0c") { 4 } else { 3 };
+                continue;
+            }
+            if rest.is_empty() || rest == b"6" || rest == b"5" || rest == b"0" {
+                break;
+            }
+        } else if pending[index] == 0x1b && index + 1 == pending.len() {
+            break;
+        }
+        visible.push(pending[index]);
+        index += 1;
+    }
+    pending.drain(..index);
+    (visible, answers)
 }
 
 /// Runs one command on a real PTY so TTY-aware programs see a terminal.
@@ -399,7 +472,12 @@ mod tests {
             )
             .expect("pty opened");
         assert_eq!(opened["pty"], true);
-        manager.write("agent", "echo NUBI_PTY_OK\n").unwrap();
+        let command = if cfg!(windows) {
+            "echo NUBI_PTY_OK\r"
+        } else {
+            "echo NUBI_PTY_OK\n"
+        };
+        manager.write("agent", command).unwrap();
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(5) {
             if seen.lock().unwrap().contains("NUBI_PTY_OK") {
@@ -414,5 +492,14 @@ mod tests {
             output.contains("NUBI_PTY_OK"),
             "interactive PTY did not echo command output: {output:?}"
         );
+    }
+
+    #[test]
+    fn conpty_cursor_query_is_answered_and_hidden() {
+        let mut pending = b"\x1b[6nhello".to_vec();
+        let (visible, answers) = take_terminal_queries(&mut pending);
+        assert_eq!(visible, b"hello");
+        assert_eq!(answers, b"\x1b[1;1R");
+        assert!(pending.is_empty());
     }
 }
