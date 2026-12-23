@@ -49,14 +49,36 @@ Arquivos criados/modificados:
 
 Testes: Compilação bem-sucedida, 79 testes Rust passando (1 ignorado - GitHub real).
 
-Próximos passos:
-1. Implementar navegação inteligente avançada (pesquisa multi-mecanismo, interação visual)
-2. Terminal e criação de projetos aprimorados
-3. Sistema de skills e extensibilidade
-4. Integrações reais (GitHub, Gmail, Calendar, Telegram, Discord, Ollama, LM Studio, APIs OpenAI-compatible, NVIDIA)
-5. UX de primeiro acesso (onboarding interativo, mascotes 3D, temas pastel)
-6. Validação no desktop instalado com provedores reais
-7. Publicação Beta 6 com instaladores e checksums
+## Etapa 25 — Publicação da Beta 6 Concluída ✅
+
+**Release publicada:** `v0.1.0-beta.6` (https://github.com/Junio243/nubi/releases/tag/v0.1.0-beta.6)
+
+### Artefatos Gerados (10 instaladores + checksums)
+| Plataforma | Artefato |
+|------------|----------|
+| Windows x64 | `Nubi_0.1.0-beta.6_x64-setup.exe`, `Nubi_0.1.0-beta.6_x64_en-US.msi` |
+| macOS x64 | `Nubi_0.1.0-beta.6_x64.dmg`, `Nubi_x64.app.tar.gz` |
+| macOS ARM64 | `Nubi_0.1.0-beta.6_aarch64.dmg`, `Nubi_aarch64.app.tar.gz` |
+| Linux x64 | `Nubi_0.1.0-beta.6_amd64.deb`, `Nubi_0.1.0-beta.6_amd64.AppImage`, `Nubi-0.1.0-beta.6-1.x86_64.rpm` |
+| Verificação | `SHA256SUMS.txt` |
+
+### Validações Realizadas
+- ✅ 81 testes Rust passando (80 unit + 1 integration)
+- ✅ CI matrix: Windows, macOS x86_64, macOS ARM64, Ubuntu 24.04
+- ✅ Security & Dependency Audit: passou
+- ✅ Frontend: lint, build, vitest (34 testes)
+- ✅ Integração E2E: colaboração multi-agente + execução paralela
+- ✅ Release workflow: 4 plataformas + checksums gerados com sucesso
+
+### Funcionalidades Beta 6 Entregues
+1. **Memória Cognitiva Avançada** (Episódica, Semântica, Procedural)
+2. **Extração Automática de Fatos** (sem keywords)
+3. **Consolidação Periódica** (dedup, arquivamento, padrões)
+4. **Aprendizado de Execução** (sucesso/falha por ferramenta)
+5. **Identidade Persistente** (SOUL.md com log de evolução)
+6. **Sistema Proativo** (HEARTBEAT.md com heartbeat 5min)
+7. **Exportação Automática** (6 arquivos .md no workspace)
+8. **APIs RPC Completas** (8 comandos de memória cognitiva)
 
 ---
 
