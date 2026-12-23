@@ -57,21 +57,8 @@ pub async fn run_workspace_terminal_session(
     let started = Instant::now();
     let marker = format!("__NUBI_PWD_{}__", uuid::Uuid::new_v4().simple());
     let wrapped = wrap_command_with_cwd(&workspace, &cwd, command_line, &marker);
-    #[cfg(target_os = "windows")]
-    let script_path = {
-        let path = strip_verbatim_prefix(&workspace).join(format!(
-            ".nubi-term-{}.ps1",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::write(&path, &wrapped)?;
-        path
-    };
-    #[cfg(target_os = "windows")]
-    let launch = script_path.to_string_lossy().into_owned();
-    #[cfg(not(target_os = "windows"))]
-    let launch = wrapped;
 
-    let mut cmd = build_confined_shell(&launch, &setup, stdin_rx.is_some())?;
+    let mut cmd = build_confined_shell(&wrapped, &setup, stdin_rx.is_some())?;
 
     let mut child = cmd.kill_on_drop(true)
         .spawn()
@@ -130,8 +117,6 @@ pub async fn run_workspace_terminal_session(
     let (status, cancelled) = waited?;
     let stdout_raw = stdout_task.await.unwrap_or_default();
     let stderr = stderr_task.await.unwrap_or_default();
-    #[cfg(target_os = "windows")]
-    let _ = std::fs::remove_file(&script_path);
     let (stdout, mut next_cwd) = split_cwd_marker(&stdout_raw, &marker, &workspace, &cwd);
     if let Some(file_cwd) = read_cwd_file(&workspace) {
         next_cwd = file_cwd;
@@ -219,7 +204,7 @@ fn wrap_command_with_cwd(workspace: &Path, cwd: &Path, command_line: &str, marke
         // Run the caller command directly so Start-Sleep and file writes happen immediately.
         // Exit only for a failing status: Windows PowerShell -Command drops earlier output on exit 0.
         format!(
-            "Set-Location -LiteralPath '{cwd}'\r\n$global:LASTEXITCODE = $null\r\n{command}\r\n$code = 0\r\nif (-not $?) {{ $code = 1 }}\r\nif ($null -ne $LASTEXITCODE) {{ $code = $LASTEXITCODE }}\r\n$loc = (Get-Location).ProviderPath\r\n[IO.File]::WriteAllText('{file}', $loc, (New-Object System.Text.UTF8Encoding $false))\r\nWrite-Output ('{marker}' + $loc)\r\nif ($code -ne 0) {{ exit $code }}\r\n",
+            "Set-Location -LiteralPath '{cwd}'; $global:LASTEXITCODE = $null; {command}; $code = 0; if (-not $?) {{ $code = 1 }}; if ($null -ne $LASTEXITCODE) {{ $code = $LASTEXITCODE }}; $loc = (Get-Location).ProviderPath; [IO.File]::WriteAllText('{file}', $loc, (New-Object System.Text.UTF8Encoding $false)); Write-Output ('{marker}' + $loc); if ($code -ne 0) {{ exit $code }}",
             cwd = cwd_literal,
             command = command_line,
             file = file_literal,
@@ -307,7 +292,7 @@ fn build_confined_shell(command_line: &str, setup: &SandboxSetup, keep_stdin: bo
             "-NonInteractive".into(),
             "-ExecutionPolicy".into(),
             "Bypass".into(),
-            "-File".into(),
+            "-Command".into(),
             command_line.to_string(),
         ],
     );
