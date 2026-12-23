@@ -8,6 +8,7 @@
 
 use crate::models::*;
 use crate::storage::Database;
+use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -557,38 +558,35 @@ impl IntelligentBrowser {
         selectors: &SearchSelectors,
         page: u32,
     ) -> NubiResult<Vec<SearchResult>> {
-        // Use a simple HTML parser - in production would use scraper or similar
-        let document = tl::parse(html, tl::ParserOptions::default())?;
-        let parser = document.parser();
+        let document = Html::parse_document(html);
         
         let mut results = Vec::new();
         let mut position = page * 10 + 1;
 
-        for container in document.query_selector(&selectors.container).ok().into_iter().flatten() {
+        let container_selector = Selector::parse(&selectors.container).unwrap();
+        for container in document.select(&container_selector) {
             if results.len() >= 10 { break; }
 
+            let title_selector = Selector::parse(&selectors.title).unwrap();
             let title = container
-                .query_selector(&selectors.title)
-                .ok()
-                .flatten()
-                .and_then(|el| el.inner_text(parser).ok())
-                .map(|t| t.to_string())
+                .select(&title_selector)
+                .next()
+                .map(|el| el.text().collect::<String>())
                 .unwrap_or_default();
 
+            let link_selector = Selector::parse(&selectors.link).unwrap();
             let url = container
-                .query_selector(&selectors.link)
-                .ok()
-                .flatten()
-                .and_then(|el| el.attributes().get("href"))
-                .and_then(|h| h.as_ref().map(|s| s.as_utf8_str().to_string()))
+                .select(&link_selector)
+                .next()
+                .and_then(|el| el.value().attr("href"))
+                .map(|s| s.to_string())
                 .unwrap_or_default();
 
+            let snippet_selector = Selector::parse(&selectors.snippet).unwrap();
             let snippet = container
-                .query_selector(&selectors.snippet)
-                .ok()
-                .flatten()
-                .and_then(|el| el.inner_text(parser).ok())
-                .map(|t| t.to_string())
+                .select(&snippet_selector)
+                .next()
+                .map(|el| el.text().collect::<String>())
                 .unwrap_or_default();
 
             if !title.is_empty() && !url.is_empty() && url.starts_with("http") {
@@ -610,11 +608,9 @@ impl IntelligentBrowser {
 
     /// Check if next page exists
     fn has_next_page(html: &str, next_selector: &str) -> bool {
-        if let Ok(document) = tl::parse(html, tl::ParserOptions::default()) {
-            document.query_selector(next_selector).ok().flatten().is_some()
-        } else {
-            false
-        }
+        let document = Html::parse_document(html);
+        let next_selector = Selector::parse(next_selector).unwrap();
+        document.select(&next_selector).next().is_some()
     }
 
     /// Navigate to URL and analyze page
@@ -657,28 +653,27 @@ impl IntelligentBrowser {
         let parser = document.parser();
 
         // Extract title
+        let title_selector = Selector::parse("title").unwrap();
         let title = document
-            .query_selector("title")
-            .ok()
-            .flatten()
-            .and_then(|el| el.inner_text(parser).ok())
-            .map(|t| t.to_string())
+            .select(&title_selector)
+            .next()
+            .map(|el| el.text().collect::<String>())
             .unwrap_or_default();
 
         // Extract metadata
-        let metadata = Self::extract_metadata(&document, &parser)?;
+        let metadata = Self::extract_metadata(&document)?;
 
         // Extract main content (simplified - would use readability algorithm)
-        let main_content = Self::extract_main_content(&document, &parser)?;
+        let main_content = Self::extract_main_content(&document)?;
 
         // Extract links
-        let links = Self::extract_links(&document, &parser, url)?;
+        let links = Self::extract_links(&document, url)?;
 
         // Extract images
-        let images = Self::extract_images(&document, &parser, url)?;
+        let images = Self::extract_images(&document, url)?;
 
         // Extract tables
-        let tables = Self::extract_tables(&document, &parser)?;
+        let tables = Self::extract_tables(&document)?;
 
         // Calculate content hash
         let content_hash = format!("{:x}", sha2::Sha256::digest(main_content.as_bytes()));
@@ -699,7 +694,7 @@ impl IntelligentBrowser {
         })
     }
 
-    fn extract_metadata(document: &tl::VDom, parser: &tl::Parser) -> NubiResult<PageMetadata> {
+    fn extract_metadata(document: &Html) -> NubiResult<PageMetadata> {
         let mut metadata = PageMetadata {
             description: None,
             keywords: None,
@@ -717,10 +712,12 @@ impl IntelligentBrowser {
         };
 
         // Meta tags
-        for meta in document.query_selector("meta").ok().into_iter().flatten() {
-            let attrs = meta.attributes();
-            let name = attrs.get("name").or_else(|| attrs.get("property")).and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
-            let content = attrs.get("content").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
+        let meta_selector = Selector::parse("meta").unwrap();
+        for meta in document.select(&meta_selector) {
+            let name = meta.value().attr("name")
+                .or_else(|| meta.value().attr("property"))
+                .map(|s| s.to_string());
+            let content = meta.value().attr("content").map(|s| s.to_string());
 
             if let (Some(name), Some(content)) = (name, content) {
                 match name.as_str() {
@@ -739,29 +736,33 @@ impl IntelligentBrowser {
         }
 
         // Canonical link
-        if let Some(canonical) = document.query_selector("link[rel='canonical']").ok().flatten() {
-            metadata.canonical_url = canonical.attributes().get("href").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
+        let canonical_selector = Selector::parse("link[rel='canonical']").unwrap();
+        if let Some(canonical) = document.select(&canonical_selector).next() {
+            metadata.canonical_url = canonical.value().attr("href").map(|s| s.to_string());
         }
 
         // Language
-        if let Some(html_el) = document.query_selector("html").ok().flatten() {
-            metadata.language = html_el.attributes().get("lang").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
+        let html_selector = Selector::parse("html").unwrap();
+        if let Some(html_el) = document.select(&html_selector).next() {
+            metadata.language = html_el.value().attr("lang").map(|s| s.to_string());
         }
 
         // Viewport
-        if let Some(vp) = document.query_selector("meta[name='viewport']").ok().flatten() {
-            metadata.viewport = vp.attributes().get("content").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
+        let viewport_selector = Selector::parse("meta[name='viewport']").unwrap();
+        if let Some(vp) = document.select(&viewport_selector).next() {
+            metadata.viewport = vp.value().attr("content").map(|s| s.to_string());
         }
 
         // Charset
-        if let Some(charset) = document.query_selector("meta[charset]").ok().flatten() {
-            metadata.charset = charset.attributes().get("charset").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
+        let charset_selector = Selector::parse("meta[charset]").unwrap();
+        if let Some(charset) = document.select(&charset_selector).next() {
+            metadata.charset = charset.value().attr("charset").map(|s| s.to_string());
         }
 
         Ok(metadata)
     }
 
-    fn extract_main_content(document: &tl::VDom, parser: &tl::Parser) -> NubiResult<String> {
+    fn extract_main_content(document: &Html) -> NubiResult<String> {
         // Try common content containers
         let content_selectors = [
             "main",
@@ -775,35 +776,34 @@ impl IntelligentBrowser {
         ];
 
         for selector in &content_selectors {
-            if let Some(el) = document.query_selector(selector).ok().flatten() {
-                if let Ok(text) = el.inner_text(parser) {
-                    let content = text.to_string();
-                    if content.len() > 200 {
-                        return Ok(content);
-                    }
+            let sel = Selector::parse(selector).unwrap();
+            if let Some(el) = document.select(&sel).next() {
+                let content = el.text().collect::<String>();
+                if content.len() > 200 {
+                    return Ok(content);
                 }
             }
         }
 
         // Fallback to body
-        if let Some(body) = document.query_selector("body").ok().flatten() {
-            if let Ok(text) = body.inner_text(parser) {
-                return Ok(text.to_string());
-            }
+        let body_selector = Selector::parse("body").unwrap();
+        if let Some(body) = document.select(&body_selector).next() {
+            return Ok(body.text().collect::<String>());
         }
 
         Ok(String::new())
     }
 
-    fn extract_links(document: &tl::VDom, parser: &tl::Parser, base_url: &str) -> NubiResult<Vec<LinkInfo>> {
+    fn extract_links(document: &Html, base_url: &str) -> NubiResult<Vec<LinkInfo>> {
         let base = url::Url::parse(base_url).ok();
         let mut links = Vec::new();
 
-        for link in document.query_selector("a[href]").ok().into_iter().flatten() {
-            let href = link.attributes().get("href").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
-            let text = link.inner_text(parser).ok().map(|t| t.to_string()).unwrap_or_default();
-            let title = link.attributes().get("title").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
-            let rel = link.attributes().get("rel").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
+        let link_selector = Selector::parse("a[href]").unwrap();
+        for link in document.select(&link_selector) {
+            let href = link.value().attr("href").map(|s| s.to_string());
+            let text = link.text().collect::<String>().trim().to_string();
+            let title = link.value().attr("title").map(|s| s.to_string());
+            let rel = link.value().attr("rel").map(|s| s.to_string());
 
             if let Some(href) = href {
                 let url = if let Some(base) = &base {
@@ -835,16 +835,17 @@ impl IntelligentBrowser {
         Ok(links)
     }
 
-    fn extract_images(document: &tl::VDom, parser: &tl::Parser, base_url: &str) -> NubiResult<Vec<ImageInfo>> {
+    fn extract_images(document: &Html, base_url: &str) -> NubiResult<Vec<ImageInfo>> {
         let base = url::Url::parse(base_url).ok();
         let mut images = Vec::new();
 
-        for img in document.query_selector("img[src]").ok().into_iter().flatten() {
-            let src = img.attributes().get("src").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
-            let alt = img.attributes().get("alt").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
-            let title = img.attributes().get("title").and_then(|v| v.as_ref().map(|s| s.as_utf8_str().to_string()));
-            let width = img.attributes().get("width").and_then(|v| v.as_ref().and_then(|s| s.as_utf8_str().parse().ok()));
-            let height = img.attributes().get("height").and_then(|v| v.as_ref().and_then(|s| s.as_utf8_str().parse().ok()));
+        let img_selector = Selector::parse("img[src]").unwrap();
+        for img in document.select(&img_selector) {
+            let src = img.value().attr("src").map(|s| s.to_string());
+            let alt = img.value().attr("alt").map(|s| s.to_string());
+            let title = img.value().attr("title").map(|s| s.to_string());
+            let width = img.value().attr("width").and_then(|s| s.parse().ok());
+            let height = img.value().attr("height").and_then(|s| s.parse().ok());
 
             if let Some(src) = src {
                 let url = if let Some(base) = &base {
@@ -866,28 +867,30 @@ impl IntelligentBrowser {
         Ok(images)
     }
 
-    fn extract_tables(document: &tl::VDom, parser: &tl::Parser) -> NubiResult<Vec<TableInfo>> {
+    fn extract_tables(document: &Html) -> NubiResult<Vec<TableInfo>> {
         let mut tables = Vec::new();
 
-        for table in document.query_selector("table").ok().into_iter().flatten() {
+        let table_selector = Selector::parse("table").unwrap();
+        for table in document.select(&table_selector) {
             let mut headers = Vec::new();
             let mut rows = Vec::new();
-            let caption = table.query_selector("caption").ok().flatten().and_then(|c| c.inner_text(parser).ok()).map(|t| t.to_string());
+
+            let caption_selector = Selector::parse("caption").unwrap();
+            let caption = table.select(&caption_selector).next().map(|c| c.text().collect::<String>());
 
             // Extract headers
-            for th in table.query_selector("th").ok().into_iter().flatten() {
-                if let Ok(text) = th.inner_text(parser) {
-                    headers.push(text.to_string().trim().to_string());
-                }
+            let th_selector = Selector::parse("th").unwrap();
+            for th in table.select(&th_selector) {
+                headers.push(th.text().collect::<String>().trim().to_string());
             }
 
             // Extract rows
-            for tr in table.query_selector("tr").ok().into_iter().flatten() {
+            let tr_selector = Selector::parse("tr").unwrap();
+            for tr in table.select(&tr_selector) {
                 let mut row = Vec::new();
-                for td in tr.query_selector("td").ok().into_iter().flatten() {
-                    if let Ok(text) = td.inner_text(parser) {
-                        row.push(text.to_string().trim().to_string());
-                    }
+                let td_selector = Selector::parse("td").unwrap();
+                for td in tr.select(&td_selector) {
+                    row.push(td.text().collect::<String>().trim().to_string());
                 }
                 if !row.is_empty() {
                     rows.push(row);
