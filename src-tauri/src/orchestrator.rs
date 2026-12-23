@@ -120,6 +120,24 @@ fn explicit_automatic_memories(message: &str) -> Vec<(&'static str, String)> {
     memories
 }
 
+fn merge_agent_turn(
+    joined: Result<NubiResult<Vec<RoomMessage>>, tokio::task::JoinError>,
+    produced: &mut Vec<RoomMessage>,
+    first_error: &mut Option<NubiError>,
+) {
+    let result = match joined {
+        Ok(result) => result,
+        Err(error) => Err(NubiError::Provider(format!(
+            "Agent task terminated unexpectedly: {error}"
+        ))),
+    };
+    match result {
+        Ok(mut messages) => produced.append(&mut messages),
+        Err(error) if first_error.is_none() => *first_error = Some(error),
+        Err(_) => {}
+    }
+}
+
 #[derive(Clone)]
 pub struct NubiCore {
     pub app_data_dir: PathBuf,
@@ -304,9 +322,16 @@ impl NubiCore {
             responders.push(room_agents[0].clone());
         }
 
-        // Execute responding agents concurrently via JoinSet
+        let concurrency = self.budget()?.parallelism;
+        let mut produced = vec![user_msg];
+        let mut first_error = None;
         let mut join_set = JoinSet::new();
         for agent in responders {
+            if join_set.len() >= concurrency {
+                if let Some(joined) = join_set.join_next().await {
+                    merge_agent_turn(joined, &mut produced, &mut first_error);
+                }
+            }
             let core = self.clone();
             let r_id = room_id.to_string();
             let user_text = content.trim().to_string();
@@ -317,11 +342,8 @@ impl NubiCore {
             });
         }
 
-        let mut produced = vec![user_msg];
         while let Some(joined) = join_set.join_next().await {
-            let mut msgs =
-                joined.map_err(|_| NubiError::Provider("Agent interrupted".into()))??;
-            produced.append(&mut msgs);
+            merge_agent_turn(joined, &mut produced, &mut first_error);
         }
 
         // Fire `on_message` plugin hooks & event-triggered no-code workflows asynchronously
@@ -374,6 +396,9 @@ impl NubiCore {
             }
         }
 
+        if let Some(error) = first_error {
+            return Err(error);
+        }
         Ok(produced)
     }
 
