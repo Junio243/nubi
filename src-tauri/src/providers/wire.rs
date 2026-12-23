@@ -56,6 +56,24 @@ pub(crate) async fn call_openai_compatible_api(
     cancel: &CancelToken,
     on_delta: DeltaSink<'_>,
 ) -> NubiResult<InferenceOutput> {
+    call_openai_compatible_api_with_tools(
+        base_url, api_key, model, turns, server_hint, limits, cancel, None, on_delta,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn call_openai_compatible_api_with_tools(
+    base_url: &str,
+    api_key: Option<&str>,
+    model: &str,
+    turns: &[ChatTurn],
+    server_hint: Option<&'static str>,
+    limits: TurnLimits,
+    cancel: &CancelToken,
+    native_tools: Option<&[Value]>,
+    on_delta: DeltaSink<'_>,
+) -> NubiResult<InferenceOutput> {
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/chat/completions");
     let messages: Vec<Value> = turns
@@ -74,6 +92,12 @@ pub(crate) async fn call_openai_compatible_api(
             }
             1 => payload["stream"] = json!(true),
             _ => {}
+        }
+        if level < 2 {
+            if let Some(tools) = native_tools {
+                payload["tools"] = json!(tools);
+                payload["parallel_tool_calls"] = json!(false);
+            }
         }
         let accept = if level == 2 {
             "application/json"
@@ -124,6 +148,19 @@ fn openai_frame(payload: &str, out: &mut StreamedText<'_>) -> NubiResult<Flow> {
         .get("finish_reason")
         .and_then(Value::as_str)
         .is_some();
+    if let Some(calls) = choice
+        .pointer("/delta/tool_calls")
+        .and_then(Value::as_array)
+    {
+        for call in calls {
+            let index = call["index"].as_u64().unwrap_or(0) as usize;
+            let name = call.pointer("/function/name").and_then(Value::as_str);
+            let arguments = call
+                .pointer("/function/arguments")
+                .and_then(Value::as_str);
+            out.add_native_tool_fragment(index, name, arguments)?;
+        }
+    }
     // The answer is complete on `finish_reason`; the usage summary follows in a trailing
     // chunk, so keep draining briefly instead of cutting the read there.
     if choice.pointer("/delta/content").is_some_and(|c| !c.is_null()) {
@@ -145,6 +182,21 @@ fn openai_json(body: &Value, out: &mut StreamedText<'_>) -> NubiResult<()> {
         return Err(provider_err(describe_json_value(err)));
     }
     read_usage(body, "/usage", "prompt_tokens", "completion_tokens", out);
+    if let Some(calls) = body
+        .pointer("/choices/0/message/tool_calls")
+        .and_then(Value::as_array)
+    {
+        for (index, call) in calls.iter().enumerate() {
+            let name = call.pointer("/function/name").and_then(Value::as_str);
+            let args = call.pointer("/function/arguments");
+            let arguments = match args {
+                Some(Value::String(value)) => value.clone(),
+                Some(value @ Value::Object(_)) => serde_json::to_string(value)?,
+                _ => String::new(),
+            };
+            out.add_native_tool_fragment(index, name, Some(&arguments))?;
+        }
+    }
     if let Some(content) = body
         .pointer("/choices/0/message/content")
         .filter(|c| !c.is_null())

@@ -696,6 +696,29 @@ pub async fn execute_provider_turn(
     cancel: &CancelToken,
     on_delta: DeltaSink<'_>,
 ) -> NubiResult<InferenceOutput> {
+    execute_provider_turn_with_native_tools(
+        provider,
+        model_override,
+        turns,
+        workspace_dir,
+        vault,
+        None,
+        cancel,
+        on_delta,
+    )
+    .await
+}
+
+pub async fn execute_provider_turn_with_native_tools(
+    provider: &ProviderConfig,
+    model_override: &str,
+    turns: &[ChatTurn],
+    workspace_dir: &Path,
+    vault: &CredentialVault,
+    native_tools: Option<&[Value]>,
+    cancel: &CancelToken,
+    on_delta: DeltaSink<'_>,
+) -> NubiResult<InferenceOutput> {
     if !provider.enabled {
         return Err(provider_err(format!(
             "{} is switched off. Enable it in AI Providers.",
@@ -726,7 +749,7 @@ pub async fn execute_provider_turn(
             wire::call_ollama_api(&base, model, turns, limits, cancel, on_delta).await
         }
         "lm-studio" => {
-            wire::call_openai_compatible_api(
+            wire::call_openai_compatible_api_with_tools(
                 &base,
                 None,
                 model,
@@ -734,13 +757,14 @@ pub async fn execute_provider_turn(
                 Some(HINT_LM_STUDIO),
                 limits,
                 cancel,
+                native_tools,
                 on_delta,
             )
             .await
         }
         "grok" | "openai-compatible" => {
             let key = secret.as_deref().ok_or_else(key_required)?;
-            wire::call_openai_compatible_api(
+            wire::call_openai_compatible_api_with_tools(
                 &base,
                 Some(key),
                 model,
@@ -748,6 +772,7 @@ pub async fn execute_provider_turn(
                 None,
                 limits,
                 cancel,
+                native_tools,
                 on_delta,
             )
             .await
@@ -832,7 +857,7 @@ pub async fn execute_provider_turn(
                 }
             }
             if let Some(key) = secret.as_deref() {
-                return wire::call_openai_compatible_api(
+                return wire::call_openai_compatible_api_with_tools(
                     &base,
                     Some(key),
                     model,
@@ -840,6 +865,7 @@ pub async fn execute_provider_turn(
                     None,
                     limits,
                     cancel,
+                    native_tools,
                     on_delta,
                 )
                 .await;
@@ -848,7 +874,7 @@ pub async fn execute_provider_turn(
         }
         "github-copilot" => {
             if let Some(key) = secret.as_deref() {
-                return wire::call_openai_compatible_api(
+                return wire::call_openai_compatible_api_with_tools(
                     &base,
                     Some(key),
                     model,
@@ -856,6 +882,7 @@ pub async fn execute_provider_turn(
                     None,
                     limits,
                     cancel,
+                    native_tools,
                     on_delta,
                 )
                 .await;
@@ -904,7 +931,7 @@ pub async fn execute_provider_turn(
                 return Ok(cli::build_cli_output(out, &prompt, "opencode-cli"));
             }
             if secret.is_some() {
-                return wire::call_openai_compatible_api(
+                return wire::call_openai_compatible_api_with_tools(
                     &base,
                     secret.as_deref(),
                     model,
@@ -912,6 +939,7 @@ pub async fn execute_provider_turn(
                     None,
                     limits,
                     cancel,
+                    native_tools,
                     on_delta,
                 )
                 .await;
@@ -933,7 +961,7 @@ pub async fn execute_provider_turn(
                 .await?;
                 return Ok(cli::build_cli_output(out, &prompt, "hermes-cli"));
             }
-            wire::call_openai_compatible_api(
+            wire::call_openai_compatible_api_with_tools(
                 &base,
                 secret.as_deref(),
                 model,
@@ -941,6 +969,7 @@ pub async fn execute_provider_turn(
                 None,
                 limits,
                 cancel,
+                native_tools,
                 on_delta,
             )
             .await
@@ -955,7 +984,7 @@ pub async fn execute_provider_turn(
             let key = secret
                 .as_deref()
                 .ok_or_else(|| provider_err("ZCode needs the `zcode` CLI or a Z.ai / GLM API key."))?;
-            wire::call_openai_compatible_api(&base, Some(key), model, turns, None, limits, cancel, on_delta)
+            wire::call_openai_compatible_api_with_tools(&base, Some(key), model, turns, None, limits, cancel, native_tools, on_delta)
                 .await
         }
         other => Err(provider_err(format!("Unknown provider ID: {other}"))),

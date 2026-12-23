@@ -13,6 +13,7 @@ use futures_util::StreamExt;
 use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -77,6 +78,13 @@ pub(crate) struct StreamedText<'a> {
     started: Instant,
     max_chars: usize,
     sink: DeltaSink<'a>,
+    native_tool_calls: BTreeMap<usize, NativeToolCall>,
+}
+
+#[derive(Default)]
+struct NativeToolCall {
+    name: String,
+    arguments: String,
 }
 
 impl<'a> StreamedText<'a> {
@@ -91,6 +99,7 @@ impl<'a> StreamedText<'a> {
             started: Instant::now(),
             max_chars,
             sink,
+            native_tool_calls: BTreeMap::new(),
         }
     }
 
@@ -115,6 +124,72 @@ impl<'a> StreamedText<'a> {
             (self.sink)(piece);
         }
         !self.truncated
+    }
+
+    pub fn add_native_tool_fragment(
+        &mut self,
+        index: usize,
+        name: Option<&str>,
+        arguments: Option<&str>,
+    ) -> NubiResult<()> {
+        if index != 0 {
+            return Err(provider_err(
+                "Parallel native tool calls are unsupported; request one tool at a time.",
+            ));
+        }
+        let call = self.native_tool_calls.entry(index).or_default();
+        if let Some(name) = name {
+            call.name.push_str(name);
+        }
+        if let Some(arguments) = arguments {
+            call.arguments.push_str(arguments);
+        }
+        if call.name.len() > 128 || call.arguments.len() > 64 * 1024 {
+            return Err(provider_err("Native tool call exceeded its size limit."));
+        }
+        Ok(())
+    }
+
+    pub fn render_native_tool_calls(&mut self) -> NubiResult<()> {
+        if self.native_tool_calls.is_empty() {
+            return Ok(());
+        }
+        if self.native_tool_calls.len() != 1 {
+            return Err(provider_err(
+                "Parallel native tool calls are unsupported; request one tool at a time.",
+            ));
+        }
+        let call = self.native_tool_calls.values().next().unwrap();
+        if call.name.is_empty() {
+            return Err(provider_err("Native tool call did not include a function name."));
+        }
+        let arguments: Value = serde_json::from_str(&call.arguments)
+            .map_err(|_| provider_err("Native tool call arguments were invalid JSON."))?;
+        let Some(arguments) = arguments.as_object() else {
+            return Err(provider_err(
+                "Native tool call arguments must be a JSON object.",
+            ));
+        };
+        let mut directive = serde_json::Map::new();
+        directive.insert("action".into(), Value::String(call.name.clone()));
+        directive.insert(
+            "plan".into(),
+            Value::String("Execute the provider's native tool call".into()),
+        );
+        for (key, value) in arguments {
+            if key == "action" || key == "plan" {
+                return Err(provider_err(
+                    "Native tool arguments cannot override the action or plan.",
+                ));
+            }
+            directive.insert(key.clone(), value.clone());
+        }
+        let directive =
+            serde_json::to_string(&Value::Object(directive)).map_err(|error| {
+                provider_err(format!("Could not encode native tool call: {error}"))
+            })?;
+        self.push(&format!("\n```nubi-action\n{directive}\n```\n"));
+        Ok(())
     }
 }
 
@@ -243,6 +318,7 @@ pub(crate) async fn run_wire(
         break;
     }
 
+    out.render_native_tool_calls()?;
     let prompt_tokens = out
         .prompt_tokens
         .unwrap_or_else(|| estimate_tokens_from_turns(turns));
