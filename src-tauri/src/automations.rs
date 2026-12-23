@@ -416,7 +416,9 @@ pub async fn execute_workflow(
         } else {
             format!("Automation finished: {}", wf.name)
         };
-        let _ = core.db.push_notification(&title, &summary, "automation");
+        if let Err(error) = core.db.push_notification(&title, &summary, "automation") {
+            eprintln!("Automation notification could not be saved: {error}");
+        }
     }
 
     let _ = core.db.record_audit(

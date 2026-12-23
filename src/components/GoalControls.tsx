@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { nubiRpc, subscribeNubiEvents } from "../api/bridge";
 
-type Limits = {mode:string; tokens:number; tools:number; seconds:number; usd:number};
+type Limits = {mode:string; tokens:number; tools:number; seconds:number; usd:number; parallelism:number};
 type Run = {id:string; goal:string; status:string; calls:number; tokens:number; usd:number};
 
 export function GoalControls({room,pt,onError}:{room:string;pt:boolean;onError:(s:string)=>void}) {
@@ -26,7 +26,8 @@ export function GoalControls({room,pt,onError}:{room:string;pt:boolean;onError:(
   },[room]);
   const fields = [
     ["tokens","Tokens",1000,500000],["tools",pt?"Ferramentas":"Tools",1,100],
-    ["seconds",pt?"Segundos":"Seconds",30,7200],["usd",pt?"USD estimado":"Estimated USD",0,50]
+    ["seconds",pt?"Segundos":"Seconds",30,7200],["usd",pt?"USD estimado":"Estimated USD",0,50],
+    ["parallelism",pt?"Tarefas simultâneas":"Concurrent tasks",1,32]
   ] as const;
   return <div className="goal-controls">
     <button className="mention-chip" type="button" aria-expanded={open} onClick={()=>{

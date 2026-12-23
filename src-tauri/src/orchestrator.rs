@@ -8,7 +8,7 @@ use crate::system_tools::run_plugin_hooks;
 use crate::workspace::WorkspaceManager;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -131,6 +131,17 @@ struct AgentActionDirective {
     command: Option<String>,
     #[serde(default)]
     category: Option<String>,
+}
+
+enum ScheduledTask {
+    Schedule(String),
+    Workflow(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScheduledTaskKind {
+    Schedule,
+    Workflow,
 }
 
 impl NubiCore {
@@ -405,24 +416,39 @@ impl NubiCore {
                 ticker.tick().await;
                 let jobs = match core.db.list_schedules() {
                     Ok(j) => j,
-                    Err(_) => continue,
+                    Err(error) => {
+                        eprintln!("Nubi scheduler could not list schedules: {error}");
+                        continue;
+                    }
                 };
                 let now = chrono::Utc::now();
+                let mut due_tasks = VecDeque::new();
                 for job in jobs.into_iter().filter(|j| j.enabled) {
                     let due = recurrence::due(&job, now.with_timezone(&chrono::Local))
                         .unwrap_or_else(|| match job.last_run_at.as_deref() {
                             None => {
                                 let key = format!("schedule-start:{}", job.id);
-                                let start = core
-                                    .db
-                                    .get_setting(&key)
-                                    .ok()
-                                    .flatten()
-                                    .and_then(|v| v.parse::<i64>().ok());
+                                let start = match core.db.get_setting(&key) {
+                                    Ok(value) => value.and_then(|v| v.parse::<i64>().ok()),
+                                    Err(error) => {
+                                        eprintln!(
+                                            "Nubi scheduler could not read start time for {}: {error}",
+                                            job.id
+                                        );
+                                        None
+                                    }
+                                };
                                 if let Some(ts) = start {
                                     now.timestamp().saturating_sub(ts) >= job.interval_seconds
                                 } else {
-                                    let _ = core.db.set_setting(&key, &now.timestamp().to_string());
+                                    if let Err(error) =
+                                        core.db.set_setting(&key, &now.timestamp().to_string())
+                                    {
+                                        eprintln!(
+                                            "Nubi scheduler could not initialize schedule {}: {error}",
+                                            job.id
+                                        );
+                                    }
                                     false
                                 }
                             }
@@ -434,36 +460,171 @@ impl NubiCore {
                                 .unwrap_or(false),
                         });
                     if due {
-                        let _ = core.run_scheduled_job_now(&job.id).await;
+                        due_tasks.push_back(ScheduledTask::Schedule(job.id));
                     }
                 }
 
                 // Also evaluate enabled scheduled no-code workflows
-                if let Ok(workflows) = core.db.list_workflows() {
-                    for wf in workflows
-                        .into_iter()
-                        .filter(|w| w.enabled && w.trigger_kind == "schedule")
-                    {
-                        let interval = wf.trigger_config.interval_seconds.unwrap_or(3600).max(60);
-                        let due = match wf.last_run_at.as_deref().or(Some(&wf.created_at)) {
-                            None => false, // wait one full interval unless run manually
-                            Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
-                                .map(|last| {
-                                    (now - last.with_timezone(&chrono::Utc)).num_seconds()
-                                        >= interval
-                                })
-                                .unwrap_or(false),
+                let workflows = match core.db.list_workflows() {
+                    Ok(workflows) => workflows,
+                    Err(error) => {
+                        eprintln!("Nubi scheduler could not list workflows: {error}");
+                        Vec::new()
+                    }
+                };
+                for wf in workflows
+                    .into_iter()
+                    .filter(|w| w.enabled && w.trigger_kind == "schedule")
+                {
+                    let interval = wf.trigger_config.interval_seconds.unwrap_or(3600).max(60);
+                    let due = match wf.last_run_at.as_deref().or(Some(&wf.created_at)) {
+                        None => false,
+                        Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
+                            .map(|last| {
+                                (now - last.with_timezone(&chrono::Utc)).num_seconds() >= interval
+                            })
+                            .unwrap_or(false),
+                    };
+                    if due {
+                        due_tasks.push_back(ScheduledTask::Workflow(wf.id));
+                    }
+                }
+
+                let concurrency = match core.budget() {
+                    Ok(budget) => budget.parallelism,
+                    Err(error) => {
+                        eprintln!("Nubi scheduler could not read autonomy limits: {error}");
+                        1
+                    }
+                };
+                let mut running = JoinSet::new();
+                while !due_tasks.is_empty() || !running.is_empty() {
+                    while running.len() < concurrency {
+                        let Some(task) = due_tasks.pop_front() else {
+                            break;
                         };
-                        if due {
-                            let _ = crate::automations::execute_workflow(
-                                &core, &wf.id, "schedule", None,
-                            )
-                            .await;
+                        let task_core = core.clone();
+                        running.spawn(async move {
+                            let (kind, id, result) = match task {
+                                ScheduledTask::Schedule(id) => {
+                                    let result = task_core
+                                        .run_scheduled_job_now(&id)
+                                        .await
+                                        .map(|_| ())
+                                        .map_err(|error| (error.to_string(), false, false));
+                                    (ScheduledTaskKind::Schedule, id, result)
+                                }
+                                ScheduledTask::Workflow(id) => {
+                                    let proactive = task_core
+                                        .db
+                                        .get_workflow(&id)
+                                        .map(|workflow| workflow.proactive)
+                                        .unwrap_or_else(|error| {
+                                            eprintln!(
+                                                "Nubi scheduler could not read workflow {id}: {error}"
+                                            );
+                                            false
+                                        });
+                                    let result = crate::automations::execute_workflow(
+                                        &task_core, &id, "schedule", None,
+                                    )
+                                    .await
+                                    .map(|run| {
+                                        if run.status == "failed" {
+                                            Err((run.summary, proactive, true))
+                                        } else {
+                                            Ok(())
+                                        }
+                                    })
+                                    .map_err(|error| (error.to_string(), false, false))
+                                    .and_then(|result| result);
+                                    (ScheduledTaskKind::Workflow, id, result)
+                                }
+                            };
+                            (kind, id, result)
+                        });
+                    }
+
+                    if let Some(joined) = running.join_next().await {
+                        match joined {
+                            Ok((kind, id, Err((error, notification_sent, audit_recorded)))) => {
+                                core.report_scheduler_failure(
+                                    kind,
+                                    &id,
+                                    &error,
+                                    notification_sent,
+                                    audit_recorded,
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                eprintln!("Nubi scheduler task terminated unexpectedly: {error}");
+                            }
                         }
                     }
                 }
             }
         });
+    }
+
+    fn report_scheduler_failure(
+        &self,
+        kind: ScheduledTaskKind,
+        id: &str,
+        error: &str,
+        notification_sent: bool,
+        audit_recorded: bool,
+    ) {
+        let (label, title) = match kind {
+            ScheduledTaskKind::Schedule => ("schedule", "Scheduled task failed"),
+            ScheduledTaskKind::Workflow => ("workflow", "Automation failed"),
+        };
+        if kind == ScheduledTaskKind::Schedule {
+            let summary = format!("Failed: {}", error.chars().take(240).collect::<String>());
+            if let Err(mark_error) = self.db.mark_schedule_ran(id, &summary) {
+                eprintln!("Nubi scheduler could not persist failed schedule {id}: {mark_error}");
+            }
+        } else {
+            if let Err(mark_error) = self.db.mark_workflow_run_meta(id, "failed", true) {
+                eprintln!("Nubi scheduler could not persist failed workflow {id}: {mark_error}");
+            }
+        }
+        if !audit_recorded {
+            if let Err(audit_error) =
+                self.db
+                    .record_audit("scheduler", "scheduled_execution.failed", id, error, "warn")
+            {
+                eprintln!("Nubi scheduler could not audit failed {label} {id}: {audit_error}");
+            }
+        }
+        if !notification_sent {
+            let notification_title = match kind {
+                ScheduledTaskKind::Schedule => format!("{title}: {id}"),
+                ScheduledTaskKind::Workflow => match self.db.get_workflow(id) {
+                    Ok(workflow) => format!("{title}: {}", workflow.name),
+                    Err(workflow_error) => {
+                        eprintln!(
+                            "Nubi scheduler could not load failed workflow {id}: {workflow_error}"
+                        );
+                        format!("{title}: {id}")
+                    }
+                },
+            };
+            let body = error.chars().take(240).collect::<String>();
+            if let Err(notification_error) =
+                self.db
+                    .push_notification(&notification_title, &body, "automation")
+            {
+                eprintln!(
+                    "Nubi scheduler could not notify about failed {label} {id}: {notification_error}"
+                );
+            }
+        }
+        self.emit_event(
+            "scheduler.execution_failed",
+            json!({ "kind": label, "id": id, "error": error }),
+        );
+        eprintln!("Nubi scheduled {label} {id} failed: {error}");
     }
 
     pub async fn run_scheduled_job_now(&self, schedule_id: &str) -> NubiResult<String> {
@@ -616,6 +777,60 @@ mod memory_tests {
         );
         assert!(explicit_automatic_memories("Como está o tempo hoje?").is_empty());
         assert!(explicit_automatic_memories("My name is password=secret").is_empty());
+    }
+
+    #[cfg(test)]
+    mod scheduler_tests {
+        use super::*;
+
+        #[test]
+        fn scheduled_failures_are_persisted_and_notified() {
+            std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+            let tmp = tempfile::tempdir().unwrap();
+            let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+            let scheduled = core
+                .db
+                .create_schedule(
+                    "Retry later",
+                    "",
+                    300,
+                    "missing-agent",
+                    None,
+                    "run task",
+                    true,
+                )
+                .unwrap();
+            let mut events = core.event_tx.subscribe();
+
+            core.report_scheduler_failure(
+                ScheduledTaskKind::Schedule,
+                &scheduled.id,
+                "Provider unavailable",
+                false,
+                false,
+            );
+
+            let saved = core
+                .db
+                .list_schedules()
+                .unwrap()
+                .into_iter()
+                .find(|job| job.id == scheduled.id)
+                .unwrap();
+            assert!(saved.last_run_at.is_some());
+            assert_eq!(
+                saved.last_result.as_deref(),
+                Some("Failed: Provider unavailable")
+            );
+            assert_eq!(
+                core.db.list_notifications().unwrap()[0].body,
+                "Provider unavailable"
+            );
+            assert_eq!(
+                events.try_recv().unwrap()["topic"],
+                "scheduler.execution_failed"
+            );
+        }
     }
 
     #[tokio::test]
