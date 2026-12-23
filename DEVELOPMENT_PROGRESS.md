@@ -80,6 +80,41 @@ Testes: Compilação bem-sucedida, 79 testes Rust passando (1 ignorado - GitHub 
 7. **Exportação Automática** (6 arquivos .md no workspace)
 8. **APIs RPC Completas** (8 comandos de memória cognitiva)
 
+## Etapa 26 — Início da Beta 7: Navegador Inteligente Avançado
+Branch `feat/nubi-beta7-intelligent-browser` criada a partir da main (v0.1.0-beta.6).
+
+**Objetivo:** Evoluir o navegador Playwright compartilhado da Beta 5/6 para um sistema de navegação inteligente com:
+- Pesquisa real em múltiplos mecanismos (Google, Bing, DuckDuckGo, Brave)
+- Navegação entre sites com follow-links e paginação
+- Leitura de páginas dinâmicas com aguardos inteligentes
+- Análise visual via modelos multimodais compatíveis
+- Captura de tela estruturada
+- Download e organização de arquivos
+- Sessões persistentes com recuperação de falhas
+- Referências e citações verificáveis
+- Controle manual pelo usuário
+
+**Arquivos a criar/modificar:**
+- `src-tauri/src/intelligent_browser.rs` (novo - motor de busca multi-engine + análise)
+- `src-tauri/browser/worker.cjs` (evolução - ações avançadas de navegação)
+- `src-tauri/src/browser.rs` (integração com novo motor)
+- `src-tauri/src/orchestrator/goals.rs` (novas tools de busca/navegação)
+- `src-tauri/src/gateway.rs` (novos comandos RPC)
+
+## Etapa 26.1 — Navegador Inteligente: Core Implementado
+- Criado `intelligent_browser.rs` (~900 linhas) com:
+  - Busca multi-engine (Google, Bing, DuckDuckGo, Brave, Startpage)
+  - Agregação e deduplicação de resultados com ranking por consenso
+  - Cache de resultados com TTL configurável
+  - Extração estruturada de páginas (metadados, links, imagens, tabelas)
+  - Geração de citações verificáveis
+  - Sessões persistentes com histórico de busca e URLs visitadas
+- Adicionado ao `NubiCore` e gateway RPC
+- Novas tools: `intelligent_search`, `intelligent_navigate`, `intelligent_browser_session`
+- Integração com `orchestrator/goals.rs` para uso por agentes
+
+**Próximo:** Evoluir `browser/worker.cjs` para ações avançadas de navegação (follow links, paginação, scroll infinito, interação visual)
+
 ---
 
 # Nubi beta.4 — diário de engenharia

@@ -1132,6 +1132,28 @@ impl NubiCore {
                 )?;
                 answer.ok_or_else(failed)
             }
+            "intelligent_search" => {
+                let query = required(&d.query)?;
+                let engines = d.arguments.as_ref().and_then(|v| v.get("engines")).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().and_then(crate::intelligent_browser::SearchEngine::from_str)).collect::<Vec<_>>());
+                let max_results = d.arguments.as_ref().and_then(|v| v.get("max_results")).and_then(|v| v.as_u64()).map(|v| v as u32);
+                let max_pages = d.arguments.as_ref().and_then(|v| v.get("max_pages")).and_then(|v| v.as_u64()).map(|v| v as u32);
+                
+                let results = self.intelligent_browser.search(&query, engines, max_results, max_pages).await?;
+                Ok(serde_json::to_string(&results)?)
+            }
+            "intelligent_navigate" => {
+                let session_id = required(&d.session_id)?;
+                let url = required(&d.url)?;
+                let analysis = self.intelligent_browser.navigate_and_analyze(&session_id, &url).await?;
+                Ok(serde_json::to_string(&analysis)?)
+            }
+            "intelligent_browser_session" => {
+                let workspace_root = d.arguments.as_ref().and_then(|v| v.get("workspace_root")).and_then(|v| v.as_str()).map(|s| s.to_string());
+                let config = d.arguments.as_ref().and_then(|v| v.get("config")).cloned();
+                let ws_root = workspace_root.unwrap_or_else(|| a.workspace_path.clone());
+                let session = self.intelligent_browser.create_session(&ws_root, config)?;
+                Ok(serde_json::to_string(&session)?)
+            }
             _ => Err(failed()),
         }
     }

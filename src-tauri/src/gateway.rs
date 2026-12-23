@@ -951,6 +951,50 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let profile = core.memory.get_memory_profile(agent_id.as_deref())?;
             Ok(serde_json::to_value(profile)?)
         }
+        // Intelligent Browser (Beta 7)
+        "intelligent_browser_create_session" => {
+            let workspace_root = req_str(&args, "workspaceRoot")?;
+            let config = args.get("config").cloned();
+            let session = core.intelligent_browser.create_session(&workspace_root, config)?;
+            Ok(serde_json::to_value(session)?)
+        }
+        "intelligent_browser_get_session" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let session = core.intelligent_browser.get_session(&session_id);
+            Ok(serde_json::to_value(session)?)
+        }
+        "intelligent_browser_delete_session" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let deleted = core.intelligent_browser.delete_session(&session_id);
+            Ok(json!({ "deleted": deleted }))
+        }
+        "intelligent_browser_search" => {
+            let query = req_str(&args, "query")?;
+            let engines = args.get("engines").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().and_then(crate::intelligent_browser::SearchEngine::from_str)).collect::<Vec<_>>());
+            let max_results = args.get("maxResults").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let max_pages = args.get("maxPages").and_then(|v| v.as_u64()).map(|v| v as u32);
+            
+            let results = core.intelligent_browser.search(&query, engines, max_results, max_pages).await?;
+            Ok(serde_json::to_value(results)?)
+        }
+        "intelligent_browser_navigate" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let url = req_str(&args, "url")?;
+            let analysis = core.intelligent_browser.navigate_and_analyze(&session_id, &url).await?;
+            Ok(serde_json::to_value(analysis)?)
+        }
+        "intelligent_browser_add_citation" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let citation: crate::intelligent_browser::Citation = serde_json::from_value(args.get("citation").cloned().unwrap_or(Value::Null))?;
+            core.intelligent_browser.add_citation(&session_id, citation)?;
+            Ok(json!({ "added": true }))
+        }
+        "intelligent_browser_generate_citations" => {
+            let results: crate::intelligent_browser::AggregatedSearchResults = serde_json::from_value(args.get("results").cloned().unwrap_or(Value::Null))?;
+            let max_citations = args.get("maxCitations").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+            let citations = core.intelligent_browser.generate_citations(&results, max_citations);
+            Ok(serde_json::to_value(citations)?)
+        }
         other => Err(NubiError::Validation(format!(
             "Unknown RPC command: {other}"
         ))),

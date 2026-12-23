@@ -24,6 +24,9 @@ pub(super) const CATALOG: &[ToolSpec] = &[
     ToolSpec { name: "recall", permission: "remember_fact", parameters: "content" },
     ToolSpec { name: "run_command", permission: "terminal_exec", parameters: "command" },
     ToolSpec { name: "browser", permission: "browser_inspect", parameters: "arguments {url: HTTPS, steps: [{op, selector?, value?, file?, url?, index?}]}. Ops: read, inspect, click, fill, select, search, tab, switch, manual, upload, download, screenshot, verify. CSS selectors. End in verify(expected text as value), read, inspect, screenshot or download. Verify after clicks. Same origin. Manual for authentication." },
+    ToolSpec { name: "intelligent_search", permission: "browser_inspect", parameters: "query, engines?, max_results?, max_pages?. Multi-engine search with aggregated results from Google, Bing, DuckDuckGo, Brave. Returns ranked, deduplicated results with citations." },
+    ToolSpec { name: "intelligent_navigate", permission: "browser_inspect", parameters: "session_id, url. Navigate to URL and extract structured content (main text, links, images, tables, metadata)." },
+    ToolSpec { name: "intelligent_browser_session", permission: "browser_inspect", parameters: "workspace_root?, config?. Create or get persistent browser session for intelligent navigation." },
     ToolSpec { name: "create_pdf", permission: "write_file", parameters: "path (plain filename.pdf), content" },
     ToolSpec { name: "browser_inspect", permission: "browser_inspect", parameters: "path (HTTPS URL)" },
     ToolSpec { name: "github_list", permission: "github_action", parameters: "path (owner/repo)" },
@@ -235,6 +238,29 @@ fn native_parameters(name: &str) -> Value {
         "gmail" | "calendar" | "drive" | "github" | "telegram" | "discord" => {
             object_schema(arguments, &["arguments"])
         }
+        "intelligent_search" => object_schema(
+            json!({
+                "query":{"type":"string"},
+                "engines":{"type":"array","items":{"type":"string","enum":["google","bing","duckduckgo","brave","startpage"]}},
+                "max_results":{"type":"number"},
+                "max_pages":{"type":"number"}
+            }),
+            &["query"],
+        ),
+        "intelligent_navigate" => object_schema(
+            json!({
+                "session_id":{"type":"string"},
+                "url":{"type":"string"}
+            }),
+            &["session_id","url"],
+        ),
+        "intelligent_browser_session" => object_schema(
+            json!({
+                "workspace_root":{"type":"string"},
+                "config":{"type":"object"}
+            }),
+            &[],
+        ),
         _ => object_schema(json!({}), &[]),
     }
 }

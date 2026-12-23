@@ -157,6 +157,8 @@ pub struct NubiCore {
     pub memory: Arc<crate::memory::CognitiveMemoryManager>,
     /// Identity and personality manager (Beta 6)
     pub identity: Arc<crate::identity::IdentityManager>,
+    /// Intelligent browser with multi-engine search (Beta 7)
+    pub intelligent_browser: Arc<crate::intelligent_browser::IntelligentBrowser>,
 }
 
 #[derive(Debug, Clone)]
@@ -241,6 +243,9 @@ impl NubiCore {
         
         // Initialize identity and personality manager (Beta 6)
         let identity = Arc::new(crate::identity::IdentityManager::new(memory.clone(), db.clone()));
+        
+        // Initialize intelligent browser with multi-engine search (Beta 7)
+        let intelligent_browser = Arc::new(crate::intelligent_browser::IntelligentBrowser::new(None)?);
 
         Ok(Self {
             app_data_dir,
@@ -260,6 +265,7 @@ impl NubiCore {
             auth_limiter: Arc::new(crate::gateway::AuthRateLimiter::default()),
             memory,
             identity,
+            intelligent_browser,
         })
     }
 

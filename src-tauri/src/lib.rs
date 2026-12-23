@@ -9,6 +9,7 @@ mod google;
 pub mod creator;
 pub mod gateway;
 pub mod identity;
+pub mod intelligent_browser;
 pub mod memory;
 pub mod models;
 pub mod orchestrator;
