@@ -29,7 +29,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-> **Experimental beta notice:** Nubi is currently in `v0.1.0-beta.4` (experimental pre-release). **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release.
+> **Experimental beta notice:** Nubi is currently in `v0.1.0-beta.5` (experimental pre-release). **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release.
 
 ---
 
