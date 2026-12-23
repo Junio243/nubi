@@ -81,10 +81,20 @@ pub(crate) fn sandbox_disabled_by_env() -> bool {
 
 /// Prepares the confinement for a command about to run inside `workspace`.
 pub(crate) fn prepare(workspace: &Path) -> NubiResult<SandboxSetup> {
-    let private_tmp = make_private_tmp()?;
+    #[cfg(target_os = "macos")]
+    let (workspace, private_tmp) = {
+        // Seatbelt matches resolved filesystem paths; normalize macOS /var symlinks first.
+        let private_tmp = make_private_tmp()?;
+        (
+            std::fs::canonicalize(workspace)?,
+            std::fs::canonicalize(private_tmp)?,
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (workspace, private_tmp) = (workspace.to_path_buf(), make_private_tmp()?);
     let mut setup = SandboxSetup {
         mode: "sanitized-env",
-        workspace: workspace.to_path_buf(),
+        workspace,
         private_tmp: Some(private_tmp),
         #[cfg(target_os = "macos")]
         profile_path: None,
@@ -535,6 +545,8 @@ mod tests {
         }
 
         let setup = prepare(dir.path()).expect("sandbox prepare");
+        #[cfg(target_os = "macos")]
+        assert_eq!(setup.workspace, std::fs::canonicalize(dir.path()).unwrap());
         if cfg!(target_os = "linux") {
             assert_eq!(setup.mode, "linux-landlock");
         } else if cfg!(target_os = "macos") {
