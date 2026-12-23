@@ -27,6 +27,9 @@ pub(super) const CATALOG: &[ToolSpec] = &[
     ToolSpec { name: "intelligent_search", permission: "browser_inspect", parameters: "query, engines?, max_results?, max_pages?. Multi-engine search with aggregated results from Google, Bing, DuckDuckGo, Brave. Returns ranked, deduplicated results with citations." },
     ToolSpec { name: "intelligent_navigate", permission: "browser_inspect", parameters: "session_id, url. Navigate to URL and extract structured content (main text, links, images, tables, metadata)." },
     ToolSpec { name: "intelligent_browser_session", permission: "browser_inspect", parameters: "workspace_root?, config?. Create or get persistent browser session for intelligent navigation." },
+    ToolSpec { name: "intelligent_follow", permission: "browser_inspect", parameters: "session_id, href?, text?. Follow a public HTTPS link already found on the current page." },
+    ToolSpec { name: "intelligent_paginate", permission: "browser_inspect", parameters: "session_id, selector?. Click the next-page control and extract the new page." },
+    ToolSpec { name: "intelligent_scroll", permission: "browser_inspect", parameters: "session_id, steps?. Scroll the current page to load additional dynamic content." },
     ToolSpec { name: "create_pdf", permission: "write_file", parameters: "path (plain filename.pdf), content" },
     ToolSpec { name: "browser_inspect", permission: "browser_inspect", parameters: "path (HTTPS URL)" },
     ToolSpec { name: "github_list", permission: "github_action", parameters: "path (owner/repo)" },
@@ -260,6 +263,28 @@ fn native_parameters(name: &str) -> Value {
                 "config":{"type":"object"}
             }),
             &[],
+        ),
+        "intelligent_follow" => object_schema(
+            json!({
+                "session_id":{"type":"string"},
+                "href":{"type":"string"},
+                "text":{"type":"string"}
+            }),
+            &["session_id"],
+        ),
+        "intelligent_paginate" => object_schema(
+            json!({
+                "session_id":{"type":"string"},
+                "selector":{"type":"string"}
+            }),
+            &["session_id"],
+        ),
+        "intelligent_scroll" => object_schema(
+            json!({
+                "session_id":{"type":"string"},
+                "steps":{"type":"number"}
+            }),
+            &["session_id"],
         ),
         _ => object_schema(json!({}), &[]),
     }

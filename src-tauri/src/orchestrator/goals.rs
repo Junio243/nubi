@@ -22,6 +22,38 @@ use tokio::time::sleep;
 use super::session::{compact, Budget, Checkpoint};
 use sha2::{Digest, Sha256};
 
+impl NubiCore {
+    fn recheck_workspace_receipts(&self, agent: &AgentProfile, receipts: &[String]) -> NubiResult<()> {
+        let workspace = Path::new(&agent.workspace_path);
+        for receipt in receipts {
+            if let Some(rest) = receipt.strip_prefix("write_file ") {
+                let path = rest.split(" · ").next().unwrap_or("").trim();
+                if path.is_empty() {
+                    continue;
+                }
+                self.workspaces.read_text_file(workspace, path).map_err(|_| {
+                    NubiError::Validation(format!("Missing or unreadable file receipt: {path}"))
+                })?;
+            } else if let Some(rest) = receipt.strip_prefix("create_pdf ") {
+                let path = rest.split(" · ").next().unwrap_or("").trim();
+                if path.is_empty() {
+                    continue;
+                }
+                let confined = self.workspaces.resolve_confined_path(workspace, path)?;
+                let bytes = std::fs::read(&confined).map_err(|_| {
+                    NubiError::Validation(format!("Missing PDF receipt: {path}"))
+                })?;
+                if !bytes.starts_with(b"%PDF-") {
+                    return Err(NubiError::Validation(format!(
+                        "PDF receipt failed independent read-back: {path}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn required(v: &Option<String>) -> NubiResult<&str> {
     v.as_deref()
         .filter(|s| !s.trim().is_empty())
@@ -491,13 +523,21 @@ impl NubiCore {
                 let d = actions.pop().unwrap();
                 if d.action == "finish" {
                     if evidence && obligations.iter().all(|op| completed.contains(*op)) {
-                        out.content = required(&d.content)?.to_owned();
-                        return Ok(out);
+                        match self.recheck_workspace_receipts(a, &c.receipts) {
+                            Ok(()) => {
+                                out.content = required(&d.content)?.to_owned();
+                                return Ok(out);
+                            }
+                            Err(error) => format!(
+                                "Independent verification failed. Recheck the files and try again. {error}"
+                            ),
+                        }
+                    } else {
+                        format!(
+                            "Cannot finish without a successful tool result. Required receipts: {:?}",
+                            obligations
+                        )
                     }
-                    format!(
-                        "Cannot finish without a successful tool result. Required receipts: {:?}",
-                        obligations
-                    )
                 } else {
                     if round + 1 == rounds || c.calls >= limits.tools {
                         break;
@@ -527,6 +567,12 @@ impl NubiCore {
                                     | "list_workflows"
                                     | "browser_inspect"
                                     | "github_list"
+                                    | "intelligent_search"
+                                    | "intelligent_navigate"
+                                    | "intelligent_follow"
+                                    | "intelligent_paginate"
+                                    | "intelligent_scroll"
+                                    | "intelligent_browser_session"
                             ) {
                                 c.seen.remove(&fingerprint);
                             } else {
@@ -1164,6 +1210,25 @@ impl NubiCore {
                 let ws_root = workspace_root.unwrap_or_else(|| a.workspace_path.clone());
                 let session = self.intelligent_browser.create_session(&ws_root, config)?;
                 Ok(serde_json::to_string(&session)?)
+            }
+            "intelligent_follow" => {
+                let session_id = d.arguments.as_ref().and_then(|v| v.get("session_id")).and_then(|v| v.as_str()).ok_or_else(failed)?;
+                let href = d.arguments.as_ref().and_then(|v| v.get("href")).and_then(|v| v.as_str());
+                let text = d.arguments.as_ref().and_then(|v| v.get("text")).and_then(|v| v.as_str());
+                let analysis = self.intelligent_browser.follow_link(session_id, href, text).await?;
+                Ok(serde_json::to_string(&analysis)?)
+            }
+            "intelligent_paginate" => {
+                let session_id = d.arguments.as_ref().and_then(|v| v.get("session_id")).and_then(|v| v.as_str()).ok_or_else(failed)?;
+                let selector = d.arguments.as_ref().and_then(|v| v.get("selector")).and_then(|v| v.as_str());
+                let analysis = self.intelligent_browser.paginate(session_id, selector).await?;
+                Ok(serde_json::to_string(&analysis)?)
+            }
+            "intelligent_scroll" => {
+                let session_id = d.arguments.as_ref().and_then(|v| v.get("session_id")).and_then(|v| v.as_str()).ok_or_else(failed)?;
+                let steps = d.arguments.as_ref().and_then(|v| v.get("steps")).and_then(|v| v.as_u64()).map(|v| v as u32);
+                let analysis = self.intelligent_browser.scroll_page(session_id, steps).await?;
+                Ok(serde_json::to_string(&analysis)?)
             }
             _ => Err(failed()),
         }

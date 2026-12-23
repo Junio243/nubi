@@ -76,14 +76,18 @@ Construa automações de múltiplas etapas visualmente, com gatilhos manuais, ag
 
 ---
 
-## Integrações de IA Suportadas (12 Adaptadores Oficiais)
+## Integrações de IA Suportadas
+
+Uma assinatura de chatbot **não** inclui acesso à API ou à CLI. O Nubi verifica a interface oficial de cada provedor antes de considerá-lo pronto.
 
 | Provedor | Interface oficial | Autenticação suportada |
 | :--- | :--- | :--- |
 | **OpenAI Codex** | CLI `@openai/codex` (`codex exec`) e OpenAI API | Assinatura ChatGPT (CLI) ou `OPENAI_API_KEY` |
 | **Claude Code** | CLI `claude` (`claude -p`) e Anthropic Messages API | Assinatura Claude (CLI) ou `ANTHROPIC_API_KEY` |
 | **Google Gemini** | CLI `@google/gemini-cli` (`gemini -p`) e Gemini REST v1beta | Conta Google (CLI) ou `GEMINI_API_KEY` |
-| **xAI Grok** | xAI REST API (`https://api.x.ai/v1`) | `XAI_API_KEY` |
+| **xAI Grok** | CLI Grok (`grok -p`) e xAI REST API (`https://api.x.ai/v1`) | Login da CLI Grok ou `XAI_API_KEY` |
+| **Kimi Code** | CLI Kimi Code (`kimi -p`) e API Moonshot (`https://api.moonshot.ai/v1`) | Login Kimi Code ou chave Moonshot |
+| **Google Antigravity** | CLI Antigravity (`agy -p`) | Conta da CLI Antigravity |
 | **Hermes Agent** | CLI Nous Research `hermes` e gateway compatível com OpenAI | Perfil Hermes local ou chave de API |
 | **OpenCode** | CLI `opencode` (`opencode run`) e daemon HTTP OpenCode | Conta OpenCode CLI ou chave de API |
 | **ZCode** | CLI Z.ai `zcode` e GLM REST API | Login ZCode CLI ou chave de API Z.ai |

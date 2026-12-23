@@ -12,7 +12,7 @@ The [installer run](https://github.com/Junio243/nubi/actions/runs/50956016198) t
 
 Chrome on Windows loaded a production React bundle through the Rust gateway. The three product flows passed with a new SQLite database. The screenshots in [screens](screens/) are from that session. They show the browser client, not an installed Tauri window.
 
-- Sign in, load the seeded agents, pet the launcher mascot, create an agent, check the 12 provider cards, save a file, run a terminal echo and add persistent memory.
+- Sign in, load the seeded agents, pet the launcher mascot, create an agent, check the provider cards, save a file, run a terminal echo and add persistent memory. A chatbot subscription does not include API or CLI access.
 - Generate a local team proposal, confirm schedules are initially off, opt in, activate and inspect the new room. Some generated room messages mix Portuguese and English.
 - Scan local tools, discover an MCP recipe, generate a workflow, execute it locally and inspect run history.
 

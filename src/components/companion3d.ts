@@ -214,13 +214,15 @@ function sculpt({
           s * 0.44;
       part("#d8fff6", 0.323, 0.99, 0.092, 0.07);
     }
-    if (k === "owl") {
-      for (const s of sides) {
-        part(soft, s * 0.45, 0.56, 0, 0.32, 0.119, 0.22).rotation.z = s * 0.4;
-        part(cream, s * 0.266, 0.105, 0.427, 0.32, 0.32, 0.201);
-      }
-      part(cream, 0, -0.45, 0.2, 0.46, 0.31, 0.32);
-      part(gold, 0, -0.033, 0.674, 0.094, 0.122, 0.089);
+    if (k === "pebble") {
+      part(soft, 0, 0.02, 0, 0.78, 0.7, 0.68, box);
+      part("#342948", 0, 0.08, 0.52, 0.58, 0.28, 0.12, box);
+      part(ice, -0.16, 0.1, 0.6, 0.08);
+      part(ice, 0.16, 0.1, 0.6, 0.08);
+      part(pink, -0.28, -0.08, 0.5, 0.08, 0.05, 0.04);
+      part(pink, 0.28, -0.08, 0.5, 0.08, 0.05, 0.04);
+      part(soft, 0, 0.52, 0, 0.05, 0.18, 0.05);
+      part(gold, 0, 0.68, 0, 0.07);
     }
   }
   for (const s of sides) {
@@ -304,7 +306,7 @@ function sculpt({
   else if (activity === "done" || activity === "birth" || mouth === "joy") {
     part("#612543", 0, -0.06, z + 0.064, 0.106, 0.08, 0.042);
     part(pink, 0, -0.099, z + 0.098, 0.063, 0.037, 0.017);
-  } else if (k !== "owl")
+  } else if (k !== "pebble")
     stroke(lip, 0, -0.039, z + 0.064, mouth === "pout" ? 0.115 : -0.113, 0.087);
   if (k !== "star") part(gold, 0, -0.454, 0.598, 0.119, 0.119, 0.105, star);
   if (accessory === "antenna" || accessory === "antenna-twin") {
@@ -472,6 +474,13 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     const breath = Math.sin(time * 1.8);
     root.position.y = -0.047 + breath * 0.026;
     root.scale.y = 1 + breath * 0.017;
+    if (a === "working") {
+      root.position.x = 0.045 * Math.sin(time * 7);
+      root.rotation.z = 0.03 * Math.sin(time * 7);
+    } else {
+      root.position.x = 0;
+      root.rotation.z = 0;
+    }
     head.rotation.y = turn + 0.096 * Math.sin(time * 1.12);
     head.rotation.z = 0.035 * Math.sin(time * 1.57);
     if (a === "thinking") head.rotation.z += 0.165 + 0.045 * Math.sin(time * 2);

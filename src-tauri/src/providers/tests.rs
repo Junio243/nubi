@@ -1041,3 +1041,16 @@ async fn windows_cmd_shims_receive_flags_and_a_stdin_prompt() {
         assert!(text.contains("second line"), "{text}");
     }
 }
+
+#[tokio::test]
+async fn missing_cli_is_not_confirmed() {
+    assert!(super::confirm_cli("nubi-missing-cli-binary").await.is_err());
+}
+
+#[tokio::test]
+async fn installed_github_cli_responds_to_version() {
+    if crate::providers::locate_binary("gh").is_some() {
+        let version = super::confirm_cli("gh").await.expect("gh --version");
+        assert!(version.to_lowercase().contains("gh version") || version.contains("2."));
+    }
+}

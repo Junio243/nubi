@@ -10,7 +10,7 @@ const shells: Record<Species, string> = {
     "M11 56C13 5 87 5 89 56C95 69 84 74 75 69Q69 79 58 72Q50 79 41 72Q30 79 25 69Q4 74 11 56",
   cat: "M16 52L17 23Q18 10 30 18L42 26Q50 24 58 26L70 18Q82 10 83 23L84 52Q92 81 50 80Q8 81 16 52",
   fox: "M19 50Q11 6 26 15L42 27H58L74 15Q89 6 81 50L90 62Q85 77 50 80Q15 77 10 62Z",
-  owl: "M16 26Q33 33 50 25Q67 33 84 26Q86 34 80 40C97 69 79 91 50 91S3 69 20 40Q14 34 16 26",
+  pebble: "M22 28Q50 14 78 28Q90 40 88 58Q86 84 50 86Q14 84 12 58Q10 40 22 28",
   bear: "M15 55C15 14 85 14 85 55Q89 78 50 78Q11 78 15 55",
   bunny: "M18 52C19 14 81 14 82 52Q85 77 50 77Q15 77 18 52",
   sprout: "M13 57C13 14 87 14 87 57Q87 89 50 89Q13 89 13 57",
@@ -115,14 +115,14 @@ export function Plush({
           <ellipse cx="67" cy="14" rx="5" ry="3" fill="#fff" opacity=".64" />
         </>
       )}
-      {(fluffy || kind === "owl" || kind === "sprout") &&
+      {(fluffy || kind === "pebble" || kind === "sprout") &&
         pair(
           <ellipse
             cx="34"
             cy="86"
             rx="9"
             ry="7"
-            fill={kind === "owl" ? "#ffbf62" : pod}
+            fill={kind === "pebble" ? "#9ad4ff" : pod}
           />,
         )}
       <path d={shells[kind]} fill="white" />
@@ -153,7 +153,15 @@ export function Plush({
       {kind === "sprout" && (
         <rect x="21" y="37" width="58" height="32" rx="16" fill={milk} />
       )}
-      {kind === "owl" && pair(<circle cx="38" cy="52" r="14" fill={milk} />)}
+      {kind === "pebble" && (
+        <>
+          <rect x="24" y="34" width="52" height="28" rx="12" fill="#231E3D" />
+          <circle cx="38" cy="48" r="5" fill="#91f5ff" />
+          <circle cx="62" cy="48" r="5" fill="#91f5ff" />
+          <circle cx="28" cy="62" r="5" fill="#ff91ae" opacity=".7" />
+          <circle cx="72" cy="62" r="5" fill="#ff91ae" opacity=".7" />
+        </>
+      )}
       {kind === "star" && (
         <path
           d="M15 51C-22 75 122 75 85 51"

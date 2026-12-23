@@ -12,10 +12,152 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::str::FromStr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// Rejects credentials in URLs, non-HTTPS schemes and destinations that resolve to
+/// loopback, private, link-local or otherwise non-public addresses.
+pub fn validate_navigation_url(raw: &str) -> NubiResult<url::Url> {
+    let parsed = url::Url::parse(raw.trim())
+        .map_err(|e| NubiError::Validation(format!("Invalid URL: {e}")))?;
+    if parsed.scheme() != "https" {
+        return Err(NubiError::Validation(
+            "Intelligent browser navigation requires HTTPS.".into(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(NubiError::Validation(
+            "URLs with embedded credentials are not allowed.".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| NubiError::Validation("URL is missing a host.".into()))?;
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+        return Err(NubiError::Validation(
+            "Loopback destinations are not allowed.".into(),
+        ));
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !is_public_ip(ip) {
+            return Err(NubiError::Validation(
+                "Private or local network destinations are not allowed.".into(),
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Resolves the host and rejects any destination that is not a public address.
+pub async fn assert_public_https(raw: &str) -> NubiResult<url::Url> {
+    let parsed = validate_navigation_url(raw)?;
+    if parsed.host_str().and_then(|host| host.parse::<IpAddr>().ok()).is_some() {
+        return Ok(parsed);
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| NubiError::Validation("URL is missing a host.".into()))?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let mut resolved = false;
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| NubiError::Validation(format!("Could not resolve host: {e}")))?;
+    for addr in addrs {
+        resolved = true;
+        if !is_public_ip(addr.ip()) {
+            return Err(NubiError::Validation(
+                "Host resolves to a private or local network address.".into(),
+            ));
+        }
+    }
+    if !resolved {
+        return Err(NubiError::Validation("Host did not resolve.".into()));
+    }
+    Ok(parsed)
+}
+
+fn normalize_citation_url(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+pub fn safe_css_selector(raw: &str) -> NubiResult<String> {
+    let selector = raw.trim();
+    if selector.is_empty() || selector.len() > 180 {
+        return Err(NubiError::Validation("Invalid selector".into()));
+    }
+    if !selector
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || " #.:[]=\"'>-(),+~*^$|".contains(c))
+    {
+        return Err(NubiError::Validation("Invalid selector".into()));
+    }
+    Ok(selector.to_string())
+}
+
+pub fn match_follow_target(
+    analysis: &PageAnalysis,
+    href: Option<&str>,
+    text: Option<&str>,
+) -> NubiResult<String> {
+    if let Some(href) = href.map(str::trim).filter(|s| !s.is_empty()) {
+        let resolved = url::Url::parse(&analysis.url)
+            .ok()
+            .and_then(|base| base.join(href).ok())
+            .map(|u| u.to_string())
+            .unwrap_or_else(|| href.to_string());
+        validate_navigation_url(&resolved)?;
+        return Ok(resolved);
+    }
+    let needle = text
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| NubiError::Validation("Provide a link href or visible text.".into()))?
+        .to_lowercase();
+    analysis
+        .links
+        .iter()
+        .find(|link| {
+            validate_navigation_url(&link.url).is_ok()
+                && (link.text.to_lowercase().contains(&needle)
+                    || link
+                        .title
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&needle))
+        })
+        .map(|link| link.url.clone())
+        .ok_or_else(|| NubiError::NotFound("No matching public link on the current page.".into()))
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => is_public_v6(v6),
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.octets()[0] == 0
+        || ip.octets() == [169, 254, 169, 254])
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_unique_local()
+        || ip.is_unicast_link_local())
+}
 
 /// Supported search engines
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -415,8 +557,9 @@ impl IntelligentBrowser {
         max_pages: Option<u32>,
     ) -> NubiResult<AggregatedSearchResults> {
         let start = Instant::now();
-        let config = self.config.read().unwrap();
-        
+        // Clone before any `.await`: `std::sync::RwLockReadGuard` is not `Send`.
+        let config = self.config.read().unwrap().clone();
+
         let engines = engines.unwrap_or_else(|| config.default_engines.clone());
         let max_results = max_results.unwrap_or(config.max_total_results);
         let max_pages = max_pages.unwrap_or(config.max_pages_per_query);
@@ -481,7 +624,7 @@ impl IntelligentBrowser {
             }
         }
 
-        let total_results = all_results.len() as u32;
+        let total_results = deduped.len() as u32;
         deduped.truncate(max_results as usize);
 
         let search_time = start.elapsed().as_millis() as u64;
@@ -528,6 +671,7 @@ impl IntelligentBrowser {
             }
 
             let url = engine.search_url(query, page);
+            validate_navigation_url(&url)?;
             let response = tokio::time::timeout(timeout, async {
                 client
                     .get(&url)
@@ -637,32 +781,214 @@ impl IntelligentBrowser {
         session_id: &str,
         url: &str,
     ) -> NubiResult<PageAnalysis> {
-        // This would integrate with the Playwright worker for actual navigation
-        // For now, return a basic analysis via HTTP
-        let response = self.http_client
+        let parsed = assert_public_https(url).await?;
+        let canonical = parsed.as_str().to_string();
+        let session = self.get_session(session_id);
+        let workspace = session.as_ref().map(|s| s.workspace_root.clone());
+        let (html, screenshot, source, final_url) = self
+            .load_page_html(workspace.as_deref(), &canonical)
+            .await?;
+        let fetched = assert_public_https(&final_url).await?;
+        let canonical = fetched.as_str().to_string();
+        let mut analysis = Self::analyze_page_content(&canonical, &html)?;
+        if source == "playwright" {
+            analysis.content_type = "text/html; source=playwright".into();
+        }
+
+        if let Some(mut session) = session {
+            if session.tabs.is_empty() {
+                session.tabs.push(BrowserTab {
+                    id: Uuid::new_v4().to_string(),
+                    url: canonical.clone(),
+                    title: analysis.title.clone(),
+                    favicon: None,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                    last_accessed: chrono::Utc::now().to_rfc3339(),
+                    scroll_position: 0,
+                    page_analysis: Some(analysis.clone()),
+                    screenshot: screenshot.clone(),
+                });
+                session.active_tab_index = 0;
+            } else if let Some(tab) = session.tabs.get_mut(session.active_tab_index) {
+                tab.page_analysis = Some(analysis.clone());
+                tab.url = canonical.clone();
+                tab.title = analysis.title.clone();
+                tab.screenshot = screenshot;
+                tab.last_accessed = chrono::Utc::now().to_rfc3339();
+            }
+            if !session.visited_urls.iter().any(|v| v.url == canonical) {
+                session.visited_urls.push(VisitedUrlRecord {
+                    url: canonical.clone(),
+                    title: analysis.title.clone(),
+                    visit_count: 1,
+                    first_visit: chrono::Utc::now().to_rfc3339(),
+                    last_visit: chrono::Utc::now().to_rfc3339(),
+                    time_spent_ms: 0,
+                });
+            }
+            session.last_activity = chrono::Utc::now().to_rfc3339();
+            self.verify_session_citations(&mut session, &analysis);
+            self.update_session(session);
+        }
+
+        Ok(analysis)
+    }
+
+    /// Follow a link already present on the current page.
+    pub async fn follow_link(
+        &self,
+        session_id: &str,
+        href: Option<&str>,
+        text: Option<&str>,
+    ) -> NubiResult<PageAnalysis> {
+        let session = self
+            .get_session(session_id)
+            .ok_or_else(|| NubiError::NotFound("Session not found".into()))?;
+        let analysis = session
+            .tabs
+            .get(session.active_tab_index)
+            .and_then(|tab| tab.page_analysis.clone())
+            .ok_or_else(|| NubiError::Validation("Navigate to a page before following a link.".into()))?;
+        let target = match_follow_target(&analysis, href, text)?;
+        self.navigate_and_analyze(session_id, &target).await
+    }
+
+    /// Click the next-page control and extract the resulting page.
+    pub async fn paginate(
+        &self,
+        session_id: &str,
+        selector: Option<&str>,
+    ) -> NubiResult<PageAnalysis> {
+        if let Some(selector) = selector {
+            safe_css_selector(selector)?;
+        }
+        self.advance_session(
+            session_id,
+            json!({
+                "op": "paginate",
+                "selector": selector
+            }),
+        )
+        .await
+    }
+
+    /// Scroll the current page to load additional dynamic content.
+    pub async fn scroll_page(&self, session_id: &str, steps: Option<u32>) -> NubiResult<PageAnalysis> {
+        self.advance_session(
+            session_id,
+            json!({
+                "op": "scroll",
+                "steps": steps.unwrap_or(3).clamp(1, 8)
+            }),
+        )
+        .await
+    }
+
+    async fn advance_session(&self, session_id: &str, payload: Value) -> NubiResult<PageAnalysis> {
+        let session = self
+            .get_session(session_id)
+            .ok_or_else(|| NubiError::NotFound("Session not found".into()))?;
+        let root = session.workspace_root.clone();
+        if root.trim().is_empty() {
+            return Err(NubiError::Validation(
+                "Pagination and scrolling require a Playwright workspace session.".into(),
+            ));
+        }
+        let value = crate::browser::run(Path::new(&root), payload).await?;
+        let html = value
+            .get("html")
+            .and_then(Value::as_str)
+            .ok_or_else(|| NubiError::Provider("Browser worker returned no page HTML.".into()))?;
+        let final_url = value
+            .get("finalUrl")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("source").and_then(Value::as_str))
+            .ok_or_else(|| NubiError::Provider("Browser worker returned no page URL.".into()))?;
+        let parsed = assert_public_https(final_url).await?;
+        let mut analysis = Self::analyze_page_content(parsed.as_str(), html)?;
+        analysis.content_type = "text/html; source=playwright".into();
+        let screenshot = value
+            .get("screenshotBase64")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        if let Some(mut session) = self.get_session(session_id) {
+            if let Some(tab) = session.tabs.get_mut(session.active_tab_index) {
+                tab.page_analysis = Some(analysis.clone());
+                tab.url = analysis.url.clone();
+                tab.title = analysis.title.clone();
+                tab.screenshot = screenshot;
+                tab.last_accessed = chrono::Utc::now().to_rfc3339();
+            }
+            session.last_activity = chrono::Utc::now().to_rfc3339();
+            self.verify_session_citations(&mut session, &analysis);
+            self.update_session(session);
+        }
+        Ok(analysis)
+    }
+
+    fn verify_session_citations(&self, session: &mut IntelligentBrowserSession, analysis: &PageAnalysis) {
+        let fetched = normalize_citation_url(&analysis.url);
+        let haystack = analysis.main_content.to_lowercase();
+        for citation in &mut session.citations {
+            if normalize_citation_url(&citation.source_url) != fetched {
+                continue;
+            }
+            let snippet = citation.snippet.trim().to_lowercase();
+            let snippet_ok = snippet.len() < 12
+                || haystack.contains(&snippet.chars().take(48).collect::<String>());
+            citation.verification_status = if snippet_ok {
+                VerificationStatus::Verified
+            } else {
+                VerificationStatus::Unverified
+            };
+            if !analysis.title.is_empty() {
+                citation.source_title = analysis.title.clone();
+            }
+        }
+    }
+
+    async fn load_page_html(
+        &self,
+        workspace_root: Option<&str>,
+        url: &str,
+    ) -> NubiResult<(String, Option<String>, &'static str, String)> {
+        if let Some(root) = workspace_root.filter(|p| !p.trim().is_empty()) {
+            match crate::browser::run(Path::new(root), json!({"op":"extract","url":url})).await {
+                Ok(value) => {
+                    if let Some(html) = value.get("html").and_then(Value::as_str) {
+                        let shot = value
+                            .get("screenshotBase64")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string);
+                        let final_url = value
+                            .get("finalUrl")
+                            .and_then(Value::as_str)
+                            .unwrap_or(url)
+                            .to_string();
+                        return Ok((html.to_string(), shot, "playwright", final_url));
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Playwright extract unavailable, falling back to HTTPS fetch: {error}");
+                }
+            }
+        }
+
+        let user_agent = self.config.read().unwrap().user_agent.clone();
+        let response = self
+            .http_client
             .get(url)
-            .header("User-Agent", self.config.read().unwrap().user_agent.clone())
+            .header("User-Agent", user_agent)
             .send()
             .await?;
 
         if !response.status().is_success() {
             return Err(NubiError::Provider(format!("HTTP {}", response.status())));
         }
-
+        let final_url = response.url().as_str().to_string();
+        assert_public_https(&final_url).await?;
         let html = response.text().await?;
-        let analysis = Self::analyze_page_content(url, &html)?;
-        
-        // Update session
-        if let Some(mut session) = self.get_session(session_id) {
-            if let Some(tab) = session.tabs.get_mut(session.active_tab_index) {
-                tab.page_analysis = Some(analysis.clone());
-                tab.url = url.to_string();
-            }
-            session.last_activity = chrono::Utc::now().to_rfc3339();
-            self.update_session(session);
-        }
-
-        Ok(analysis)
+        Ok((html, None, "https", final_url))
     }
 
     /// Analyze page content for structured data
@@ -828,6 +1154,9 @@ impl IntelligentBrowser {
                 } else {
                     href.clone()
                 };
+                if validate_navigation_url(&url).is_err() {
+                    continue;
+                }
 
                 let is_internal = if let Some(base) = &base {
                     base.join(&href).map(|u| u.domain() == base.domain()).unwrap_or(false)
@@ -950,7 +1279,7 @@ impl IntelligentBrowser {
                 snippet: r.snippet.clone(),
                 access_date: chrono::Utc::now().to_rfc3339(),
                 relevance_score: 1.0 - (i as f32 * 0.1),
-                verification_status: VerificationStatus::Verified,
+                verification_status: VerificationStatus::Pending,
             })
             .collect()
     }
@@ -984,5 +1313,93 @@ mod tests {
         let browser = IntelligentBrowser::new(None).unwrap();
         let session = browser.create_session("/tmp/test", None).unwrap();
         assert!(!session.id.is_empty());
+    }
+
+    #[test]
+    fn rejects_unsafe_navigation_targets() {
+        assert!(validate_navigation_url("https://example.com/docs").is_ok());
+        assert!(validate_navigation_url("http://example.com").is_err());
+        assert!(validate_navigation_url("https://user:pass@example.com").is_err());
+        assert!(validate_navigation_url("https://127.0.0.1/admin").is_err());
+        assert!(validate_navigation_url("https://192.168.0.10/").is_err());
+        assert!(validate_navigation_url("https://localhost/secret").is_err());
+        assert!(validate_navigation_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn citations_start_pending_until_a_page_is_fetched() {
+        let browser = IntelligentBrowser::new(None).unwrap();
+        let results = AggregatedSearchResults {
+            query: "nubi".into(),
+            engines_used: vec!["duckduckgo".into()],
+            results: vec![SearchResult {
+                engine: "duckduckgo".into(),
+                title: "Example".into(),
+                url: "https://example.com".into(),
+                snippet: "Example site".into(),
+                position: 1,
+                page: 0,
+                timestamp: chrono::Utc::now().to_rfc3339(),
+            }],
+            total_results: 1,
+            search_time_ms: 1,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+        };
+        let citations = browser.generate_citations(&results, 1);
+        assert_eq!(citations[0].verification_status, VerificationStatus::Pending);
+    }
+
+    #[test]
+    fn follow_targets_must_be_public_https_links() {
+        let analysis = PageAnalysis {
+            url: "https://example.com/docs".into(),
+            title: "Docs".into(),
+            content_type: "text/html".into(),
+            main_content: "Read the guide".into(),
+            structured_data: None,
+            links: vec![
+                LinkInfo {
+                    url: "https://example.com/guide".into(),
+                    text: "Guide".into(),
+                    title: None,
+                    is_internal: true,
+                    rel: None,
+                },
+                LinkInfo {
+                    url: "javascript:alert(1)".into(),
+                    text: "Nope".into(),
+                    title: None,
+                    is_internal: false,
+                    rel: None,
+                },
+            ],
+            images: vec![],
+            tables: vec![],
+            metadata: PageMetadata {
+                description: None,
+                keywords: None,
+                author: None,
+                published_time: None,
+                modified_time: None,
+                og_title: None,
+                og_description: None,
+                og_image: None,
+                twitter_card: None,
+                canonical_url: None,
+                language: None,
+                viewport: None,
+                charset: None,
+            },
+            visual_analysis: None,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            content_hash: "abc".into(),
+        };
+        assert_eq!(
+            match_follow_target(&analysis, None, Some("guide")).unwrap(),
+            "https://example.com/guide"
+        );
+        assert!(match_follow_target(&analysis, Some("javascript:alert(1)"), None).is_err());
+        assert!(safe_css_selector("a[rel='next']").is_ok());
+        assert!(safe_css_selector("a;alert(1)").is_err());
     }
 }
