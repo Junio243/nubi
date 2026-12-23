@@ -11,7 +11,9 @@ use crate::storage::Database;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -35,6 +37,17 @@ impl SearchEngine {
             SearchEngine::DuckDuckGo => "duckduckgo",
             SearchEngine::Brave => "brave",
             SearchEngine::Startpage => "startpage",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.to_lowercase().as_str() {
+            "google" => Some(SearchEngine::Google),
+            "bing" => Some(SearchEngine::Bing),
+            "duckduckgo" | "ddg" => Some(SearchEngine::DuckDuckGo),
+            "brave" => Some(SearchEngine::Brave),
+            "startpage" => Some(SearchEngine::Startpage),
+            _ => None,
         }
     }
 
@@ -649,8 +662,7 @@ impl IntelligentBrowser {
 
     /// Analyze page content for structured data
     fn analyze_page_content(url: &str, html: &str) -> NubiResult<PageAnalysis> {
-        let document = tl::parse(html, tl::ParserOptions::default())?;
-        let parser = document.parser();
+        let document = Html::parse_document(html);
 
         // Extract title
         let title_selector = Selector::parse("title").unwrap();
@@ -676,7 +688,7 @@ impl IntelligentBrowser {
         let tables = Self::extract_tables(&document)?;
 
         // Calculate content hash
-        let content_hash = format!("{:x}", sha2::Sha256::digest(main_content.as_bytes()));
+        let content_hash = format!("{:x}", Sha256::digest(main_content.as_bytes()));
 
         Ok(PageAnalysis {
             url: url.to_string(),
