@@ -137,6 +137,52 @@ Validação desta etapa: `cargo test --lib` com 91 aprovados e 1 ignorado; `tsc 
 
 Próximo: validar follow-links em páginas HTTPS públicas autorizadas e ampliar a casa 3D com interações entre agentes.
 
+## Etapa 29 — Unificação com o PR #27 e autonomia de verdade (Beta 8)
+
+Branch `feat/nubi-beta8-autonomy`, criada de `origin/cursor/nubi-autonomy-terminal-browser-ddf2` (PR #27) com o
+Beta 7 inteligente integrado por merge.
+
+**Integração.** O PR #27 traz terminal PTY/ConPTY, frames ao vivo do Playwright, memória semântica com embeddings,
+`heartbeat.rs`, `mcp_host.rs` e os sculpts 3D refeitos; o PR #25 traz o navegador inteligente multi-engine, as sessões,
+follow/paginate/scroll e as citações. O merge manteve a união: `scraper` fixado em 0.29, `lib.rs` sem módulo duplicado,
+uma única extração de memória (a que anexa embeddings), e `validateOrigin`/handlers do worker com o lado mais restritivo
+de cada um.
+
+**Defeito real encontrado ao integrar:** o worker comparava `url.protocol` com `"https"` em vez de `"https:"`. Toda
+navegação HTTPS era recusada com "Use HTTPS, or HTTP only for localhost" — o navegador nunca abria uma página. Corrigido.
+
+**Autonomia.** A decisão de usar ferramentas não vem mais de palavras-chave no prompt (`executable()` foi removido):
+todo turno é agêntico, o modelo vê o manifesto de ferramentas e ainda pode responder em prosa. A aprovação por chamada
+virou política (`policy.rs`): `supervised` confirma escritas, leituras web e comandos; `balanced` (novo padrão) confirma
+só o que sai da máquina, sobrescreve arquivo ou instala pacotes; `autonomous` confirma só comandos destrutivos. Aprovar
+um pedido grava um grant por ferramenta (`tool_grant:<tool>`), então a operação rotineira nunca pergunta de novo — e um
+grant nunca autoriza comando destrutivo. Um diálogo sem resposta não descarta mais a execução: fica pendente para retomar.
+Os grants aparecem em Governança e podem ser revogados pela interface.
+
+**Busca web.** Três defeitos faziam "pesquise X" voltar vazio: o DuckDuckGo era consultado em `/html/` (página em
+branco) e devolve links de redirecionamento protocolo-relativos; o Bing embrulha todo resultado em `/ck/a?…&u=a1<base64>`;
+o Google usa `/url?q=`. Agora os links são normalizados para o destino real, links internos de buscador são descartados,
+e quando um buscador recusa o navegador headless a mesma consulta é buscada com requisição simples. Um extrator genérico
+de âncoras cobre marcação fora dos seletores. Verificado com marcação real capturada em `src-tauri/tests/fixtures/bing-sample.html`
+e contra uma resposta ao vivo do bing.com.
+
+**Monitoramento de preço.** Monitores `web` liam só o título por HTTP. Agora leem a página pelo navegador ao vivo (lojas
+renderizam preço em JavaScript) e as condições aceitam comparação: `abaixo de`, `menor que`, `below`, `under`, `<`, `>`,
+com números no formato `R$ 1.299,90` e `USD 1,299.00`.
+
+**Validação desta etapa:** `cargo check` e `cargo test --lib` com 113 aprovados e 2 ignorados (rede); `tsc --noEmit`;
+Vitest 34/34; `npm run build`; `node --check` no worker. O binário `src-tauri/target/debug/nubi.exe` abriu a janela com
+o `vite` em 1420 e a interface foi inspecionada por captura de tela (Central Nubi, casa 3D com os companheiros).
+Não foi possível testar com um provedor real: não há credenciais autorizadas nesta máquina, e nenhum modelo local
+(Ollama/LM Studio) está em execução. O caminho de busca foi validado até a fonte; o laço completo com LLM fica para CI
+e para a primeira execução com credencial.
+
+**Nota de ambiente:** o Windows Smart App Control bloqueia intermitentemente o binário de teste recém-compilado
+(`os error 4551`); as execuções registradas acima passaram, e a suíte completa roda no CI multi-plataforma.
+
+Próximo: rodar o laço completo com um provedor real, validar follow/paginate em páginas públicas e ampliar a casa 3D
+com interação entre agentes.
+
 ---
 
 # Nubi beta.4 — diário de engenharia
