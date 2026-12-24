@@ -460,11 +460,12 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 .sum::<u64>();
             if c.tokens + estimate >= limits.tokens
                 || (price > 0.0 && c.usd + estimate as f64 * price >= limits.usd)
+                || c.calls >= limits.tools
                 || stalls >= 3
             {
-                return Err(NubiError::Validation(
-                    "Budget reached or no progress".into(),
-                ));
+                // Running out of room is not a failure. Ask for the answer the agent
+                // can already support instead of throwing the whole run away.
+                return self.answer_with_what_it_has(a, p, turns, cancel, sink).await;
             }
             if cancel.is_cancelled() {
                 return Err(NubiError::Cancelled);
@@ -555,7 +556,9 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     }
                 } else {
                     if round + 1 == rounds || c.calls >= limits.tools {
-                        break;
+                        return self
+                            .answer_with_what_it_has(a, p, turns.clone(), cancel, sink)
+                            .await;
                     }
                     let mut key = serde_json::to_value(&d)?;
                     key["plan"] = Value::Null;
@@ -660,6 +663,44 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         Err(NubiError::Validation(format!(
             "Step limit reached. {last_error}"
         )))
+    }
+
+    /// Closes a run that is out of rounds, tools or tokens with the best answer the
+    /// agent can support, instead of discarding everything it verified.
+    async fn answer_with_what_it_has(
+        &self,
+        a: &AgentProfile,
+        p: &ProviderConfig,
+        mut turns: Vec<ChatTurn>,
+        cancel: &CancelToken,
+        sink: DeltaSink<'_>,
+    ) -> NubiResult<InferenceOutput> {
+        turns.push(ChatTurn {
+            role: "user".into(),
+            content: "No more tool calls are available in this run. Answer now with what you actually verified, name what is still uncertain, and do not invent results.".into(),
+        });
+        let gate = std::sync::Mutex::new(ProseGate::default());
+        let prose = |piece: &str| {
+            if let Some(text) = gate.lock().expect("prose gate poisoned").feed(piece) {
+                sink(&text);
+            }
+        };
+        let mut out = execute_provider_turn_with_native_tools(
+            p,
+            &a.model,
+            &turns,
+            Path::new(&a.workspace_path),
+            &self.vault,
+            None,
+            cancel,
+            &prose,
+        )
+        .await?;
+        let (visible, _, _) = split_action_blocks(&out.content);
+        if !visible.trim().is_empty() {
+            out.content = visible;
+        }
+        Ok(out)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1036,9 +1077,18 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 Ok(format!("{} · {} bytes ✓", path()?, r["bytes"]))
             }
             "browser" => {
-                let args = d.arguments.clone().ok_or_else(failed)?;
+                let mut args = d.arguments.clone().ok_or_else(failed)?;
                 if args.get("pdf").is_some() {
                     return Err(failed());
+                }
+                // A browser call that does not say what to read would come back as a
+                // screenshot and nothing an agent can quote. Default to reading it.
+                let has_steps = args
+                    .get("steps")
+                    .and_then(Value::as_array)
+                    .is_some_and(|steps| !steps.is_empty());
+                if !has_steps && args.get("url").is_some() {
+                    args["steps"] = json!([{"op":"read"}]);
                 }
                 let result = crate::browser::run(ws, args).await?;
                 self.emit_event("browser.session.updated", json!({"agentId":a.id}));

@@ -26,10 +26,12 @@ impl Default for Budget {
     fn default() -> Self {
         Self {
             mode: "balanced".into(),
-            tokens: 48000,
-            seconds: 600,
-            tools: 16,
-            usd: 0.5,
+            // A real research or coding task needs a dozen lookups before it can
+            // answer, so the default leaves room for that.
+            tokens: 90000,
+            seconds: 900,
+            tools: 32,
+            usd: 1.0,
             parallelism: default_parallelism(),
         }
     }
