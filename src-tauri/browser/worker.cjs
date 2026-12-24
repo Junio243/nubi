@@ -263,7 +263,7 @@ async function runPersistent(input,root,fixture=false) {
     else await session.page.keyboard.press(input.key);
     return snapshot(session);
   }
-  if(["click","click_at","fill","type","press","back","reload","scroll"].includes(input.op)){
+  if(["click","click_at","fill","type","press","back","reload"].includes(input.op)){
     if(!session.page)throw Error("Browser session has not navigated");
     const page=session.page;
     if(input.op==="click"){
@@ -309,10 +309,17 @@ async function runPersistent(input,root,fixture=false) {
   }
   if(input.op==="scroll"){
     if(!session.page)throw Error("Browser session has not navigated");
-    const steps=Math.min(Math.max(Number(input.steps)||3,1),8);
-    for(let i=0;i<steps;i++){
-      await session.page.evaluate(()=>window.scrollBy(0,window.innerHeight));
-      await session.page.waitForTimeout(180);
+    if(input.deltaY!==undefined && input.deltaY!==null && Number.isFinite(Number(input.deltaY))){
+      // Driven by the live panel: a wheel tick in the direction the user moved.
+      const dy=Math.max(-2000,Math.min(2000,Number(input.deltaY)));
+      await session.page.mouse.wheel(0,dy);
+    } else {
+      // Driven by an agent: whole viewport steps that load more content.
+      const steps=Math.min(Math.max(Number(input.steps)||3,1),8);
+      for(let i=0;i<steps;i++){
+        await session.page.evaluate(()=>window.scrollBy(0,window.innerHeight));
+        await session.page.waitForTimeout(180);
+      }
     }
     await settle(session.page);
     return extractCurrent(session);
