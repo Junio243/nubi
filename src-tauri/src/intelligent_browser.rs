@@ -97,6 +97,139 @@ pub fn safe_css_selector(raw: &str) -> NubiResult<String> {
     Ok(selector.to_string())
 }
 
+/// Bing encodes the real target in the `u` parameter, prefixed with `a1`.
+fn decode_bing_target(encoded: &str) -> Option<String> {
+    use base64::Engine as _;
+    let payload = encoded.strip_prefix("a1").unwrap_or(encoded);
+    let padded = match payload.len() % 4 {
+        2 => format!("{payload}=="),
+        3 => format!("{payload}="),
+        _ => payload.to_string(),
+    };
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&padded))
+        .ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    text.starts_with("http").then_some(text)
+}
+
+/// Plain request used when the headless browser is refused by an engine.
+async fn fetch_search_html(url: &str) -> NubiResult<String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+        .build()?;
+    let response = client
+        .get(url)
+        .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err(NubiError::NotFound(format!(
+            "Search engine answered {}",
+            response.status()
+        )));
+    }
+    Ok(response.text().await?)
+}
+
+/// Last-resort result extraction: every engine's results are anchors with a title.
+fn generic_results(html: &str, engine: &SearchEngine, page: u32) -> Vec<SearchResult> {
+    let document = Html::parse_document(html);
+    let anchor = Selector::parse("a[href]").expect("static selector");
+    let mut results: Vec<SearchResult> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for element in document.select(&anchor) {
+        if results.len() >= 10 {
+            break;
+        }
+        let text = element.text().collect::<String>().trim().to_string();
+        if text.len() < 12 || text.len() > 200 {
+            continue;
+        }
+        let Some(url) = element.value().attr("href").and_then(normalize_result_url) else {
+            continue;
+        };
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        let snippet = element
+            .parent()
+            .and_then(scraper::ElementRef::wrap)
+            .map(|parent| {
+                let raw = parent.text().collect::<String>();
+                let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                collapsed.chars().take(280).collect::<String>()
+            })
+            .unwrap_or_default();
+        results.push(SearchResult {
+            engine: engine.as_str().to_string(),
+            title: text,
+            url,
+            snippet,
+            position: page * 10 + results.len() as u32 + 1,
+            page,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+        });
+    }
+    results
+}
+
+/// Turns whatever a result page links to into the URL a citation can point at.
+///
+/// DuckDuckGo answers with protocol-relative redirect links (`//duckduckgo.com/l/?uddg=…`)
+/// and every engine links back into itself; neither is a usable source, and the old
+/// `starts_with("http")` check silently dropped every DuckDuckGo result.
+pub fn normalize_result_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let absolute = if trimmed.starts_with("//") {
+        format!("https:{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    let parsed = url::Url::parse(&absolute).ok()?;
+    // DuckDuckGo: /l/?uddg=<url>, Google: /url?q=<url>.
+    if let Some((_, target)) = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "uddg" || key == "q")
+    {
+        if target.starts_with("http") {
+            return normalize_result_url(&target);
+        }
+    }
+    let host = parsed.host_str()?.to_lowercase();
+    // Bing: /ck/a?…&u=a1<base64url of the target>.
+    if parsed.path().starts_with("/ck/a") {
+        if let Some((_, encoded)) = parsed.query_pairs().find(|(key, _)| key == "u") {
+            if let Some(decoded) = decode_bing_target(&encoded) {
+                return normalize_result_url(&decoded);
+            }
+        }
+    }
+    const ENGINE_HOSTS: &[&str] = &[
+        "duckduckgo.com",
+        "google.com",
+        "bing.com",
+        "search.brave.com",
+        "startpage.com",
+    ];
+    if ENGINE_HOSTS
+        .iter()
+        .any(|engine| host == *engine || host.ends_with(&format!(".{engine}")))
+    {
+        return None;
+    }
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
 pub fn match_follow_target(
     analysis: &PageAnalysis,
     href: Option<&str>,
@@ -197,7 +330,11 @@ impl SearchEngine {
         match self {
             SearchEngine::Google => format!("https://www.google.com/search?q={}&start={}", encoded, page * 10),
             SearchEngine::Bing => format!("https://www.bing.com/search?q={}&first={}", encoded, page * 10 + 1),
-            SearchEngine::DuckDuckGo => format!("https://duckduckgo.com/html/?q={}&s={}", encoded, page * 50),
+            SearchEngine::DuckDuckGo => {
+                // The bare /html/ path answers with an empty page; the html. host is
+                // the one that still serves server-rendered results.
+                format!("https://html.duckduckgo.com/html/?q={}&s={}", encoded, page * 50)
+            }
             SearchEngine::Brave => format!("https://search.brave.com/search?q={}&offset={}", encoded, page * 10),
             SearchEngine::Startpage => format!("https://www.startpage.com/sp/search?q={}&page={}", encoded, page + 1),
         }
@@ -751,11 +888,15 @@ impl IntelligentBrowser {
                 .map(|el| el.text().collect::<String>())
                 .unwrap_or_default();
 
-            if !title.is_empty() && !url.is_empty() && url.starts_with("http") {
+            if !title.is_empty() && !url.is_empty() {
+                let url = match normalize_result_url(&url) {
+                    Some(url) => url,
+                    None => continue,
+                };
                 results.push(SearchResult {
                     engine: engine.as_str().to_string(),
                     title: title.trim().to_string(),
-                    url: url.trim().to_string(),
+                    url,
                     snippet: snippet.trim().to_string(),
                     position,
                     page,
@@ -763,6 +904,12 @@ impl IntelligentBrowser {
                 });
                 position += 1;
             }
+        }
+
+        if results.is_empty() {
+            // Result markup changes, and engines that refuse a headless browser
+            // still ship plain anchors. Fall back to reading those.
+            results = generic_results(html, engine, page);
         }
 
         Ok(results)
@@ -1296,9 +1443,11 @@ pub async fn intelligent_search(
         return Err(NubiError::Validation("Search query cannot be empty".into()));
     }
     let selected: Vec<SearchEngine> = if engines.is_empty() {
+        // Bing keeps serving server-rendered results to a plain request, which
+        // makes it the dependable first engine; the others add consensus.
         vec![
-            SearchEngine::DuckDuckGo,
             SearchEngine::Bing,
+            SearchEngine::DuckDuckGo,
             SearchEngine::Brave,
         ]
     } else {
@@ -1307,6 +1456,7 @@ pub async fn intelligent_search(
             .filter_map(|name| SearchEngine::from_str(name))
             .collect()
     };
+    let consulted = selected.len();
     let mut merged: Vec<Value> = Vec::new();
     let mut consensus: HashMap<String, (usize, Value)> = HashMap::new();
     for engine in selected {
@@ -1314,14 +1464,23 @@ pub async fn intelligent_search(
         if validate_navigation_url(&url).is_err() {
             continue;
         }
-        let html = match crate::browser::run(workspace, json!({"op":"extract","url":url})).await {
+        let mut html = match crate::browser::run(workspace, json!({"op":"extract","url":url})).await {
             Ok(page) => page
                 .get("html")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
-            Err(_) => continue,
+            Err(_) => String::new(),
         };
+        // Some engines answer a headless browser with an empty stub but serve the
+        // same query to a plain request. Try both before giving up on an engine.
+        if html.len() < 2000 {
+            if let Ok(response) = fetch_search_html(&url).await {
+                if response.len() > html.len() {
+                    html = response;
+                }
+            }
+        }
         if html.trim().is_empty() {
             continue;
         }
@@ -1372,7 +1531,7 @@ pub async fn intelligent_search(
         "query": query,
         "results": merged,
         "citations": citations,
-        "engines_consulted": engines.len(),
+        "engines_consulted": consulted,
     }))
 }
 
@@ -1459,6 +1618,78 @@ mod tests {
         };
         let citations = browser.generate_citations(&results, 1);
         assert_eq!(citations[0].verification_status, VerificationStatus::Pending);
+    }
+
+    #[ignore = "reaches the public internet"]
+    #[tokio::test]
+    async fn live_engine_html_parses_into_sources() {
+        // The fast half of a search: fetch the engine and parse it with the same
+        // code the goal executor uses, without waiting on a headless browser.
+        let engine = SearchEngine::Bing;
+        let url = engine.search_url("nubi autonomous agent", 0);
+        let html = fetch_search_html(&url).await.expect("live engine reachable");
+        let results = IntelligentBrowser::parse_search_results(
+            &html,
+            &engine,
+            &engine.result_selectors(),
+            0,
+        )
+        .unwrap();
+        assert!(
+            results.len() >= 3,
+            "a live search must return sources, got {}",
+            results.len()
+        );
+        assert!(results[0].url.starts_with("http"));
+    }
+
+    #[test]
+    fn real_bing_markup_yields_usable_results() {
+        // Captured from a live bing.com/search response with three organic results.
+        let html = include_str!("../tests/fixtures/bing-sample.html");
+        let engine = SearchEngine::Bing;
+        let results = IntelligentBrowser::parse_search_results(
+            html,
+            &engine,
+            &engine.result_selectors(),
+            0,
+        )
+        .unwrap();
+        assert!(
+            results.len() >= 3,
+            "expected at least three results, got {results:?}"
+        );
+        for result in &results {
+            assert!(result.url.starts_with("http"));
+            assert!(!result.title.trim().is_empty());
+            assert!(!result.url.contains("bing.com/search"));
+        }
+    }
+
+    #[test]
+    fn duckduckgo_redirect_links_become_citable_urls() {
+        // Exactly the shape html.duckduckgo.com returns today.
+        let html = r#"
+        <div class="result results_links">
+          <h2><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs&amp;rut=aa">Example docs</a></h2>
+          <a class="result__snippet">A page about examples.</a>
+        </div>
+        <div class="result results_links">
+          <h2><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fduckduckgo.com%2Fsettings">Settings</a></h2>
+        </div>"#;
+        let engine = SearchEngine::DuckDuckGo;
+        let results = IntelligentBrowser::parse_search_results(
+            html,
+            &engine,
+            &engine.result_selectors(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(results.len(), 1, "engine-internal links are not sources");
+        assert_eq!(results[0].url, "https://example.com/docs");
+        assert_eq!(results[0].title, "Example docs");
+        assert_eq!(results[0].snippet, "A page about examples.");
+        assert!(engine.search_url("nubi", 0).contains("html.duckduckgo.com"));
     }
 
     #[test]

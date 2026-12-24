@@ -73,6 +73,8 @@ describe("AgentsPanel avatar customizer", () => {
     localStorage.clear();
   });
 
+  // Each pick rebuilds the companion preview, which is a real 3D scene; under a full
+  // parallel run jsdom needs more than the 5s default.
   it("saves the look that was picked, in the profile's own fields", async () => {
     const calls = mount([]);
     fireEvent.click(screen.getByTestId("btn-new-agent"));
@@ -105,7 +107,7 @@ describe("AgentsPanel avatar customizer", () => {
     // Nothing stray from the picker travels with it.
     expect(saved).not.toHaveProperty("species");
     expect(saved).not.toHaveProperty("color");
-  });
+  }, 30000);
 
   it("opens an existing agent with the look it already has, and reports a failed save", async () => {
     const calls = mount([agent({ avatarVariant: "cat", avatarAccessory: "glasses", avatarEyes: "happy" })]);

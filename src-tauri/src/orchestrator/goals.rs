@@ -393,11 +393,10 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         started: std::time::Instant,
     ) -> NubiResult<InferenceOutput> {
         let obligations = obligations(goal);
-        // Every turn is agentic. The model always sees the tool manifest and decides
-        // for itself whether the request needs the real world; it may still answer in
-        // prose. Keyword matching on the prompt used to decide this, which is why a
-        // plainly worded request was answered like a chat message.
-        let mut needs = true;
+        // Every turn is agentic: the model always sees the tool manifest and decides
+        // for itself whether the request needs the real world, and may still answer in
+        // prose. Keyword matching used to decide this, which is why a plainly worded
+        // request was answered like a chat message.
         let _ = self.identity.set_active_goal(crate::identity::ActiveGoal {
             id: format!("goal-{}", &a.id),
             description: goal.chars().take(240).collect(),
@@ -531,7 +530,6 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     return Ok(out);
                 }
             }
-            needs = true;
             stalls += 1;
             let observation = if bad != 0 || actions.len() != 1 {
                 "Return exactly one complete action block. Text alone cannot verify execution."
