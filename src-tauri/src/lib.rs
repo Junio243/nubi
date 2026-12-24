@@ -16,6 +16,7 @@ pub mod models;
 pub mod orchestrator;
 pub mod protocols;
 pub mod providers;
+pub mod policy;
 pub mod pty_session;
 pub mod sandbox;
 pub mod semantic;

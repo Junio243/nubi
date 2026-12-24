@@ -2244,6 +2244,42 @@ impl Database {
         .map_err(Into::into)
     }
 
+    /// Every setting whose key starts with `prefix`, without the prefix.
+    /// Used for the persisted per-tool approval grants.
+    pub fn list_settings_with_prefix(
+        &self,
+        prefix: &str,
+    ) -> NubiResult<std::collections::HashMap<String, String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT key, value FROM app_settings WHERE key LIKE ?1")?;
+        let rows = stmt.query_map(params![format!("{prefix}%")], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (key, value) = row?;
+            out.insert(key.trim_start_matches(prefix).to_string(), value);
+        }
+        Ok(out)
+    }
+
+    /// Records that the user approved this tool for the running workspace, so the
+    /// dialog does not come back for every routine call.
+    pub fn remember_tool_grant(&self, tool: &str) -> NubiResult<()> {
+        self.set_setting(&format!("{}{}", crate::policy::GRANT_PREFIX, tool), "allow")
+    }
+
+    /// `allow` | `deny` | `ask` for one tool. `ask` removes the grant.
+    pub fn set_tool_grant(&self, tool: &str, decision: &str) -> NubiResult<()> {
+        let key = format!("{}{}", crate::policy::GRANT_PREFIX, tool);
+        if decision == "ask" {
+            let conn = self.conn.lock().unwrap();
+            conn.execute("DELETE FROM app_settings WHERE key=?1", params![key])?;
+            return Ok(());
+        }
+        self.set_setting(&key, decision)
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> NubiResult<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

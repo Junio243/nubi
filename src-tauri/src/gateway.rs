@@ -944,7 +944,25 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let res = core.db.resolve_permission(&id, approved)?;
+            // An approval is also the answer to "may I do this again?".
+            if approved {
+                if let Some(tool) = res.scope.strip_prefix("goal.") {
+                    core.db.remember_tool_grant(tool)?;
+                }
+            }
             Ok(serde_json::to_value(res)?)
+        }
+        "list_tool_grants" => Ok(json!(core.db.list_settings_with_prefix(
+            crate::policy::GRANT_PREFIX
+        )?)),
+        "set_tool_grant" => {
+            let tool = req_str(&args, "tool")?;
+            let decision = opt_str(&args, "decision").unwrap_or_else(|| "ask".into());
+            if !matches!(decision.as_str(), "allow" | "deny" | "ask") {
+                return Err(NubiError::Validation("Unknown grant decision".into()));
+            }
+            core.db.set_tool_grant(&tool, &decision)?;
+            Ok(json!({ "tool": tool, "decision": decision }))
         }
         "get_token_usage" => Ok(serde_json::to_value(core.db.get_token_usage_summary()?)?),
         "list_audit_logs" => Ok(serde_json::to_value(core.db.list_audit_logs(150)?)?),
