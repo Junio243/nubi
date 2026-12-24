@@ -10,6 +10,7 @@ import type { AgentProfile } from "../types/nubi";
 import type { Locale, TranslationTable } from "../i18n/translations";
 import { AgentAvatar } from "./MascotWidgets";
 import { TurnPulse, useAppMood } from "../hooks/useAppMood";
+import { mountRoomEnvironment } from "./room3d";
 import "../styles/room.css";
 
 interface RoomProps {
@@ -20,6 +21,7 @@ interface RoomProps {
   tr: TranslationTable;
   onChat: (a: AgentProfile) => void;
   onEdit: (a: AgentProfile) => void;
+  completedTasks?: number;
 }
 
 function readOrder(key: string): string[] {
@@ -41,6 +43,7 @@ export function CompanionRoom({
   tr,
   onChat,
   onEdit,
+  completedTasks = 0,
 }: RoomProps) {
   const pt = locale === "pt-BR";
   const key =
@@ -56,6 +59,7 @@ export function CompanionRoom({
     moved: boolean;
   } | null>(null);
   const strip = useRef<HTMLDivElement>(null);
+  const sceneHost = useRef<HTMLCanvasElement>(null);
   const look = useAppMood("none", Boolean(wave), pulse);
   const byId = new Map(agents.map((a) => [a.id, a]));
   const ids = [
@@ -77,6 +81,11 @@ export function CompanionRoom({
     const timer = setTimeout(() => setWave(""), 1200);
     return () => clearTimeout(timer);
   }, [wave]);
+
+  useEffect(() => {
+    if (!sceneHost.current) return;
+    return mountRoomEnvironment(sceneHost.current);
+  }, []);
 
   function move(id: string, to: number) {
     if (!ids.includes(id) || to < 0 || to >= ids.length) return;
@@ -114,8 +123,14 @@ export function CompanionRoom({
   if (!agents.length) return null;
   return (
     <section className="companion-room" aria-label={tr.overview.teamTitle}>
+      <canvas ref={sceneHost} className="room-scene" aria-hidden="true" />
       <div
-        className="room-floor"
+        className={
+          "room-floor living-world" +
+          (completedTasks >= 3 ? " unlock-plant" : "") +
+          (completedTasks >= 8 ? " unlock-lamp" : "")
+        }
+        data-hour={new Date().getHours()}
         ref={strip}
         tabIndex={0}
         role="group"

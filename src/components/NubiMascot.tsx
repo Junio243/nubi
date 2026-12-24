@@ -45,7 +45,7 @@ export type Species =
   | "sprout"
   | "fox"
   | "bear"
-  | "owl"
+  | "pebble"
   | "jelly";
 
 export type AccessoryKind =
@@ -89,7 +89,7 @@ const SPECIES_IDS: readonly Species[] = [
   "sprout",
   "fox",
   "bear",
-  "owl",
+  "pebble",
   "jelly",
 ];
 
@@ -97,7 +97,8 @@ const SPECIES_IDS: readonly Species[] = [
 const LEGACY_LOOK: Record<string, { species: Species; accessory: AccessoryKind }> = {
   "nubi-core": { species: "cloud", accessory: "antenna" },
   "aurora-coder": { species: "cat", accessory: "headphones" },
-  "atlas-architect": { species: "owl", accessory: "antenna-twin" },
+  "atlas-architect": { species: "pebble", accessory: "antenna-twin" },
+  owl: { species: "pebble", accessory: "glasses" },
   "lyra-researcher": { species: "sprout", accessory: "halo" },
   "pixel-designer": { species: "fox", accessory: "beret" },
   "sentinel-auditor": { species: "bunny", accessory: "shield" },
@@ -117,7 +118,7 @@ export const SPECIES_DEFAULT_ACCESSORY: Record<Species, AccessoryKind> = {
   sprout: "none",
   fox: "scarf",
   bear: "none",
-  owl: "glasses",
+  pebble: "antenna",
   jelly: "star-clip",
 };
 
@@ -151,7 +152,7 @@ export const SPECIES_OPTIONS: ReadonlyArray<{ id: Species; label: BiLabel }> = [
   { id: "sprout", label: { pt: "Broto", en: "Sprout" } },
   { id: "fox", label: { pt: "Raposinha", en: "Fox" } },
   { id: "bear", label: { pt: "Ursinho", en: "Bear" } },
-  { id: "owl", label: { pt: "Corujinha", en: "Owl" } },
+  { id: "pebble", label: { pt: "Robô Pebble", en: "Pebble robot" } },
   { id: "jelly", label: { pt: "Água-viva", en: "Jelly" } },
 ];
 
@@ -203,13 +204,13 @@ export const CHARACTER_PRESETS: ReadonlyArray<CharacterPreset> = [
     eyes: "round",
     accentColor: "#8B76F6",
   },
-  { id:"sol-star", name:"Sol", tagline:{pt:"Otimista e curiosa",en:"Sunny & curious"}, species:"star", accessory:"none", eyes:"sparkle-joy", accentColor:"#ffb94e" },
-  { id:"mist-ghost", name:"Mist", tagline:{pt:"Discreto e gentil",en:"Gentle & quiet"}, species:"ghost", accessory:"bow", eyes:"round-wonder", accentColor:"#bc92f1" },
+  { id:"lumi-star", name:"Lumi", tagline:{pt:"Otimista e curiosa",en:"Sunny & curious"}, species:"star", accessory:"none", eyes:"sparkle-joy", accentColor:"#ffb94e" },
+  { id:"boo-ghost", name:"Boo", tagline:{pt:"Discreto e gentil",en:"Gentle & quiet"}, species:"ghost", accessory:"bow", eyes:"round-wonder", accentColor:"#bc92f1" },
   { id:"mochi-cat", name:"Mochi", tagline:{pt:"Esperta e brincalhona",en:"Quick & playful"}, species:"cat", accessory:"flower", eyes:"wink-joy", accentColor:"#f59884" },
-  { id:"kiwi-sprout", name:"Kiwi", tagline:{pt:"Paciente e atento",en:"Patient & attentive"}, species:"sprout", accessory:"none", eyes:"happy-joy", accentColor:"#72cdaa" },
+  { id:"sprout-plant", name:"Sprout", tagline:{pt:"Paciente e atento",en:"Patient & attentive"}, species:"sprout", accessory:"none", eyes:"happy-joy", accentColor:"#72cdaa" },
   {
-    id: "pip-fox",
-    name: "Pip",
+    id: "miu-fox",
+    name: "Miu",
     tagline: { pt: "Ágil e criativo", en: "Clever & playful" },
     species: "fox",
     accessory: "scarf",
@@ -217,17 +218,17 @@ export const CHARACTER_PRESETS: ReadonlyArray<CharacterPreset> = [
     accentColor: "#F59376",
   },
   {
-    id: "sábio-owl",
-    name: "Sábio",
+    id: "pebble-bot",
+    name: "Pebble",
     tagline: { pt: "Analítico e atento", en: "Wise & sharp" },
-    species: "owl",
-    accessory: "glasses",
+    species: "pebble",
+    accessory: "antenna",
     eyes: "sparkle",
     accentColor: "#66B2FF",
   },
   {
-    id: "momo-bear",
-    name: "Momo",
+    id: "coco-bear",
+    name: "Coco",
     tagline: { pt: "Gentil e confiável", en: "Cozy & reliable" },
     species: "bear",
     accessory: "chef-hat",
@@ -235,8 +236,8 @@ export const CHARACTER_PRESETS: ReadonlyArray<CharacterPreset> = [
     accentColor: "#E5A33B",
   },
   {
-    id: "lumi-jelly",
-    name: "Lumi",
+    id: "boba-jelly",
+    name: "Boba",
     tagline: { pt: "Fluida e mágica", en: "Dreamy & bright" },
     species: "jelly",
     accessory: "star-clip",
@@ -244,8 +245,8 @@ export const CHARACTER_PRESETS: ReadonlyArray<CharacterPreset> = [
     accentColor: "#5FD0D4",
   },
   {
-    id: "brisa-bunny",
-    name: "Brisa",
+    id: "pippin-bunny",
+    name: "Pippin",
     tagline: { pt: "Doce e organizada", en: "Sweet & organized" },
     species: "bunny",
     accessory: "flower",
@@ -744,6 +745,11 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
   React.useEffect(() => {
     const target=canvas.current;
     if (!target || typeof WebGL2RenderingContext === "undefined") return;
+    try {
+      if (!document.createElement("canvas").getContext("webgl2")) return;
+    } catch {
+      return;
+    }
     let disposed = false;
     let release: (() => void) | undefined;
     const observer = new IntersectionObserver(([entry])=>{

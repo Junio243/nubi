@@ -426,6 +426,8 @@ impl Database {
         Self::add_column_if_missing(&conn, "providers", "idle_timeout_secs", "INTEGER NOT NULL DEFAULT 120")?;
         Self::add_column_if_missing(&conn, "agents", "avatar_accessory", "TEXT NOT NULL DEFAULT 'none'")?;
         Self::add_column_if_missing(&conn, "agents", "avatar_eyes", "TEXT NOT NULL DEFAULT 'round'")?;
+        Self::add_column_if_missing(&conn, "cognitive_memories", "embedding_json", "TEXT")?;
+        Self::add_column_if_missing(&conn, "cognitive_memories", "embedding_source", "TEXT")?;
         Ok(())
     }
 
@@ -465,7 +467,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
 
-        // 1. Seed all 12 official provider adapters if absent
+        // 1. Seed all official provider adapters if absent
         let default_providers = vec![
             (
                 "openai-codex",
@@ -500,12 +502,12 @@ impl Database {
             (
                 "grok",
                 "xAI Grok",
-                "cloud_api",
-                "api_key",
+                "cli_agent",
+                "cli_account",
                 "https://api.x.ai/v1",
-                "",
-                "grok-3-mini",
-                "https://docs.x.ai",
+                "grok",
+                "grok-4.7",
+                "https://docs.x.ai/build/overview",
             ),
             (
                 "hermes-agent",
@@ -587,6 +589,26 @@ impl Database {
                 "gpt-4o-mini",
                 "https://platform.openai.com/docs/api-reference/chat",
             ),
+            (
+                "kimi-code",
+                "Kimi Code",
+                "cli_agent",
+                "cli_account",
+                "https://api.moonshot.ai/v1",
+                "kimi",
+                "kimi-k2.5",
+                "https://moonshotai.github.io/kimi-code/en/",
+            ),
+            (
+                "antigravity",
+                "Google Antigravity",
+                "cli_agent",
+                "cli_account",
+                "https://antigravity.google",
+                "agy",
+                "antigravity-default",
+                "https://antigravity.google/docs/cli/reference/",
+            ),
         ];
 
         for (id, name, cat, auth, url, bin, model, docs) in default_providers {
@@ -597,6 +619,10 @@ impl Database {
                 params![id, name, cat, auth, url, bin, model, docs],
             )?;
         }
+        conn.execute(
+            "UPDATE providers SET binary_command='grok', official_docs_url='https://docs.x.ai/build/overview' WHERE id='grok' AND (binary_command='' OR binary_command IS NULL)",
+            [],
+        )?;
 
         // 3. Seed official discoverable Skills catalog
         let skill_count: i64 =
@@ -712,7 +738,7 @@ impl Database {
                     "Clube de Estudos & Pesquisa",
                     "Tutor didático e assistente de resumos rápidos com flashcards e quizzes.",
                     "estudos",
-                    "owl",
+                    "pebble",
                     "#66B2FF",
                     serde_json::json!({
                         "prompt": "Quero uma equipe de IAs para me ajudar a estudar, criar resumos simples, montar revisões diárias e responder dúvidas com exemplos."
@@ -2190,7 +2216,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn price(id:&str)->f64{match id {"ollama"|"lm-studio"=>0.0,"claude-code"=>0.0045,"openai-codex"|"openai-compatible"|"github-copilot"|"cursor"=>0.0025,"gemini"=>0.0012,"grok"=>0.003,_=>0.002}}
+    pub fn price(id:&str)->f64{match id {"ollama"|"lm-studio"=>0.0,"claude-code"=>0.0045,"openai-codex"|"openai-compatible"|"github-copilot"|"cursor"=>0.0025,"gemini"=>0.0012,"grok"=>0.003,"kimi-code"=>0.002,"antigravity"=>0.002,_=>0.002}}
     pub fn save_checkpoint(&self,id:&str,room:&str,data:&str)->NubiResult<()>{
         self.conn.lock().unwrap().execute("INSERT OR REPLACE INTO goal_runs VALUES (?1,?2,?3,?4)",params![id,room,data,Utc::now().to_rfc3339()])?;
         Ok(())
@@ -2216,6 +2242,42 @@ impl Database {
         )
         .optional()
         .map_err(Into::into)
+    }
+
+    /// Every setting whose key starts with `prefix`, without the prefix.
+    /// Used for the persisted per-tool approval grants.
+    pub fn list_settings_with_prefix(
+        &self,
+        prefix: &str,
+    ) -> NubiResult<std::collections::HashMap<String, String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT key, value FROM app_settings WHERE key LIKE ?1")?;
+        let rows = stmt.query_map(params![format!("{prefix}%")], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (key, value) = row?;
+            out.insert(key.trim_start_matches(prefix).to_string(), value);
+        }
+        Ok(out)
+    }
+
+    /// Records that the user approved this tool for the running workspace, so the
+    /// dialog does not come back for every routine call.
+    pub fn remember_tool_grant(&self, tool: &str) -> NubiResult<()> {
+        self.set_setting(&format!("{}{}", crate::policy::GRANT_PREFIX, tool), "allow")
+    }
+
+    /// `allow` | `deny` | `ask` for one tool. `ask` removes the grant.
+    pub fn set_tool_grant(&self, tool: &str, decision: &str) -> NubiResult<()> {
+        let key = format!("{}{}", crate::policy::GRANT_PREFIX, tool);
+        if decision == "ask" {
+            let conn = self.conn.lock().unwrap();
+            conn.execute("DELETE FROM app_settings WHERE key=?1", params![key])?;
+            return Ok(());
+        }
+        self.set_setting(&key, decision)
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> NubiResult<()> {
@@ -2552,7 +2614,9 @@ mod tests {
         let db = Database::open(&tmp.path().join("nubi.sqlite"), &ws).unwrap();
 
         let providers = db.list_providers(|_| false).unwrap();
-        assert_eq!(providers.len(), 12);
+        assert_eq!(providers.len(), 14);
+        assert!(providers.iter().any(|provider| provider.id == "kimi-code"));
+        assert!(providers.iter().any(|provider| provider.id == "antigravity"));
 
         let agents = db.list_agents().unwrap();
         assert!(agents.is_empty());

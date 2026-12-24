@@ -2,19 +2,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod automations;
-mod browser;
+pub(crate) mod browser;
 mod connectors;
 mod actions;
 mod google;
 pub mod creator;
 pub mod gateway;
 pub mod identity;
+pub mod intelligent_browser;
 pub mod memory;
+pub mod skills;
 pub mod models;
 pub mod orchestrator;
 pub mod protocols;
 pub mod providers;
+pub mod policy;
+pub mod pty_session;
 pub mod sandbox;
+pub mod semantic;
+pub mod mcp_host;
+pub mod heartbeat;
 pub mod security;
 pub mod smart_setup;
 pub mod storage;

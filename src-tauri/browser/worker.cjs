@@ -18,8 +18,29 @@ function write(root,name,bytes) {
   if(!fs.readFileSync(file).equals(bytes)) throw Error("Readback failed");
   return {name,bytes:bytes.length};
 }
+function bundledChromium() {
+  try {
+    const executable=chromium.executablePath();
+    return executable && fs.existsSync(executable) ? executable : "";
+  } catch {
+    return "";
+  }
+}
+async function launchBrowser() {
+  const bundled=bundledChromium();
+  const channels=bundled ? [undefined] : process.platform==="win32" ? ["chrome","msedge"] : ["chrome"];
+  let lastError;
+  for (const channel of channels) {
+    try {
+      return await chromium.launch({channel,headless:true,chromiumSandbox:true,timeout:20000});
+    } catch (error) {
+      lastError=error;
+    }
+  }
+  throw lastError || Error("No Chromium, Chrome, or Edge browser is available");
+}
 async function createSession(root,fixture=false) {
-  const browser=await chromium.launch({channel:fs.existsSync(chromium.executablePath())?undefined:"chrome",headless:fixture,chromiumSandbox:true});
+  const browser=await launchBrowser();
   const ctx=await browser.newContext({serviceWorkers:"block",acceptDownloads:true});
   const session={browser,ctx,root,allowed:new Set(),page:null};
   ctx.setDefaultTimeout(12000);
@@ -34,28 +55,74 @@ async function createSession(root,fixture=false) {
 function isLoopback(hostname) {
   return hostname==="localhost" || hostname==="127.0.0.1" || hostname==="[::1]" || hostname==="::1";
 }
+function isPrivateHost(host) {
+  const name=String(host||"").toLowerCase();
+  if(name==="localhost"||name.endsWith(".localhost")||name==="::1"||name==="[::1]")return true;
+  const m=/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(name);
+  if(!m)return false;
+  const a=+m[1],b=+m[2];
+  return a===0||a===10||a===127||a>=224||(a===169&&b===254)||(a===192&&b===168)||(a===172&&b>=16&&b<=31);
+}
 function validateOrigin(value,fixture) {
   const u=new URL(value);
+  if(u.username||u.password)throw Error("Use HTTPS, or HTTP only for localhost.");
   const localHttp=u.protocol==="http:" && isLoopback(u.hostname);
-  if(u.username||u.password||!(u.protocol==="https:" || localHttp || (fixture && u.hostname==="127.0.0.1" && u.protocol==="http:"))) {
-    throw Error("Use HTTPS, or HTTP only for localhost.");
-  }
+  if(localHttp || (fixture && u.hostname==="127.0.0.1" && u.protocol==="http:"))return u.origin;
+  if(u.protocol!=="https:"||isPrivateHost(u.hostname))throw Error("Use HTTPS, or HTTP only for localhost.");
   return u.origin;
+}
+function safeSelector(value,fallback) {
+  const selector=typeof value==="string"&&value.trim()?value.trim():fallback;
+  if(!selector||selector.length>180||!/^[\w\s.#:[\]="'>\-(),+~*^$|]+$/.test(selector))throw Error("Invalid selector");
+  return selector;
+}
+async function settle(page) {
+  await page.waitForLoadState("domcontentloaded").catch(()=>{});
+  await page.waitForLoadState("networkidle",{timeout:4000}).catch(()=>{});
+}
+async function extractCurrent(session) {
+  if(!session.page)throw Error("Browser session has not navigated");
+  const html=(await session.page.content()).slice(0,1500000);
+  const shot=await snapshot(session);
+  return {...shot,html,finalUrl:session.page.url().split(/[?#]/)[0]};
 }
 async function snapshot(session) {
   const page=session.page;
   if(!page)throw Error("Browser session has not navigated");
-  const image=await page.screenshot({type:"jpeg",quality:70});
+  const image=await page.screenshot({type:"jpeg",quality:82});
   if(image.length>MAX)throw Error("Browser preview exceeds size limit");
   const result={
     source:page.url().split(/[?#]/)[0],title:"",screenshotMimeType:"image/jpeg",
-    screenshotBase64:image.toString("base64")
+    screenshotBase64:image.toString("base64"), live:true
   };
   result.title=await page.title();
   result.observations=[(await page.locator("body").innerText()).slice(0,3000)];
   result.tabs=session.ctx.pages().map(p=>p.url().split(/[?#]/)[0]);
   result.activeTab=session.ctx.pages().indexOf(page);
   return result;
+}
+async function startLive(session) {
+  if(!session.page)return;
+  if(session.cdp){
+    try{await session.cdp.send("Page.stopScreencast");}catch{}
+  }
+  const cdp=await session.page.context().newCDPSession(session.page);
+  session.cdp=cdp;
+  await cdp.send("Page.startScreencast",{format:"jpeg",quality:78,maxWidth:1440,maxHeight:900,everyNthFrame:1});
+  cdp.on("Page.screencastFrame",async ({data,metadata,sessionId})=>{
+    process.stdout.write(JSON.stringify({
+      event:"screencast",mimeType:"image/jpeg",data,
+      width:metadata&&metadata.deviceWidth,height:metadata&&metadata.deviceHeight,
+      url:session.page?session.page.url().split(/[?#]/)[0]:""
+    })+"\n");
+    try{await cdp.send("Page.screencastFrameAck",{sessionId});}catch{}
+  });
+}
+async function extractCurrent(session) {
+  if(!session.page)throw Error("Browser session has not navigated");
+  const html=(await session.page.content()).slice(0,1500000);
+  const shot=await snapshot(session);
+  return {...shot,html,finalUrl:session.page.url().split(/[?#]/)[0]};
 }
 async function runInSession({url,steps},root,session,fixture=false) {
   if(!Array.isArray(steps)||!steps.length||steps.length>20)throw Error("Invalid steps");
@@ -162,9 +229,41 @@ async function runPersistent(input,root,fixture=false) {
     session.allowed.add(validateOrigin(input.url,fixture));
     if(!session.page)session.page=await session.ctx.newPage();
     await session.page.goto(input.url,{waitUntil:"domcontentloaded"});
+    await settle(session.page);
     return snapshot(session);
   }
-  if(["click","click_at","fill","type","press","back","reload","scroll"].includes(input.op)){
+  if(input.op==="extract"||input.op==="follow"){
+    session.allowed.add(validateOrigin(input.url,fixture));
+    if(!session.page)session.page=await session.ctx.newPage();
+    await session.page.goto(input.url,{waitUntil:"domcontentloaded",timeout:20000});
+    await settle(session.page);
+    return extractCurrent(session);
+  }
+  if(input.op==="live_start"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    await startLive(session);
+    return snapshot(session);
+  }
+  if(input.op==="pointer"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    const page=session.page;
+    const x=Number(input.x), y=Number(input.y);
+    if(!Number.isFinite(x)||!Number.isFinite(y))throw Error("Invalid pointer");
+    if(input.kind==="move") await page.mouse.move(x,y);
+    else if(input.kind==="down") await page.mouse.down();
+    else if(input.kind==="up") await page.mouse.up();
+    else if(input.kind==="wheel") await page.mouse.wheel(Number(input.deltaX)||0, Number(input.deltaY)||0);
+    else await page.mouse.click(x,y);
+    return snapshot(session);
+  }
+  if(input.op==="keydown"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    if(typeof input.key!=="string"||input.key.length>32)throw Error("Invalid key");
+    if(input.key.length===1) await session.page.keyboard.type(input.key);
+    else await session.page.keyboard.press(input.key);
+    return snapshot(session);
+  }
+  if(["click","click_at","fill","type","press","back","reload"].includes(input.op)){
     if(!session.page)throw Error("Browser session has not navigated");
     const page=session.page;
     if(input.op==="click"){
@@ -193,6 +292,38 @@ async function runPersistent(input,root,fixture=false) {
     }
     return snapshot(session);
   }
+  if(input.op==="paginate"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    const selector=safeSelector(input.selector,"a[rel='next'], a.pagination-next, .pagination__next, a[aria-label='Next'], a[aria-label='Next page']");
+    const next=session.page.locator(selector).first();
+    if(await next.count()===0)throw Error("No next page");
+    const href=await next.getAttribute("href");
+    if(href){
+      const absolute=new URL(href,session.page.url()).href;
+      session.allowed.add(validateOrigin(absolute,fixture));
+    }
+    await next.click();
+    await settle(session.page);
+    session.allowed.add(validateOrigin(session.page.url(),fixture));
+    return extractCurrent(session);
+  }
+  if(input.op==="scroll"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    if(input.deltaY!==undefined && input.deltaY!==null && Number.isFinite(Number(input.deltaY))){
+      // Driven by the live panel: a wheel tick in the direction the user moved.
+      const dy=Math.max(-2000,Math.min(2000,Number(input.deltaY)));
+      await session.page.mouse.wheel(0,dy);
+    } else {
+      // Driven by an agent: whole viewport steps that load more content.
+      const steps=Math.min(Math.max(Number(input.steps)||3,1),8);
+      for(let i=0;i<steps;i++){
+        await session.page.evaluate(()=>window.scrollBy(0,window.innerHeight));
+        await session.page.waitForTimeout(180);
+      }
+    }
+    await settle(session.page);
+    return extractCurrent(session);
+  }
   return runInSession(input,root,session,fixture);
 }
 async function closeSessions() {
@@ -201,7 +332,7 @@ async function closeSessions() {
 }
 async function pdf({file,text},root){
   if(!file.endsWith(".pdf") || !text.trim()) throw Error("Expected PDF and text");
-  const browser=await chromium.launch({channel:fs.existsSync(chromium.executablePath())?undefined:"chrome",headless:true,chromiumSandbox:true});
+  const browser=await launchBrowser();
   try{
     const page=await browser.newPage();
     await page.setContent('<style>body{font:12pt/1.55 sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;color:#31294b}</style><body></body>');

@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-8B76F6.svg" alt="License: Apache 2.0" /></a>
-  <img src="https://img.shields.io/badge/Status-Experimental_Beta_(v0.1.0--beta.4)-F59E0B.svg" alt="Status: Experimental Beta" />
+  <img src="https://img.shields.io/badge/Status-Experimental_Beta_(v0.1.0--beta.6)-F59E0B.svg" alt="Status: Experimental Beta" />
   <img src="https://img.shields.io/badge/Tauri-2.x-66B2FF.svg" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-Stable-4BC29F.svg" alt="Rust" />
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-EDE8FF.svg" alt="Platforms" />
@@ -29,7 +29,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-> **Experimental beta notice:** Nubi is currently in `v0.1.0-beta.5` (experimental pre-release). **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release.
+> **Experimental beta notice:** Nubi is currently in `v0.1.0-beta.6` on `main`; Beta 7 work continues on `feat/nubi-beta7-intelligent-browser`. **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release. A chatbot subscription does not include API or CLI access.
 
 ---
 
@@ -76,14 +76,18 @@ Build multi-step automations visually with manual, schedule, or event triggers, 
 
 ---
 
-## Supported AI Integrations (12 Official Adapters)
+## Supported AI Integrations
+
+A chatbot subscription does not include API or CLI access. Nubi checks the official interface for each provider before treating it as ready.
 
 | Provider | Official interface | Supported auth |
 | :--- | :--- | :--- |
 | **OpenAI Codex** | `@openai/codex` CLI (`codex exec`) and OpenAI API | ChatGPT subscription (CLI) or `OPENAI_API_KEY` |
 | **Claude Code** | `claude` CLI (`claude -p`) and Anthropic Messages API | Claude subscription (CLI) or `ANTHROPIC_API_KEY` |
 | **Google Gemini** | `@google/gemini-cli` (`gemini -p`) and Gemini REST v1beta | Google account (CLI) or `GEMINI_API_KEY` |
-| **xAI Grok** | xAI REST API (`https://api.x.ai/v1`) | `XAI_API_KEY` |
+| **xAI Grok** | Grok CLI (`grok -p`) and xAI REST API (`https://api.x.ai/v1`) | Grok CLI login or `XAI_API_KEY` |
+| **Kimi Code** | Kimi Code CLI (`kimi -p`) and Moonshot API (`https://api.moonshot.ai/v1`) | Kimi Code login or Moonshot API key |
+| **Google Antigravity** | Antigravity CLI (`agy -p`) | Antigravity CLI account |
 | **Hermes Agent** | Nous Research `hermes` CLI and OpenAI-compatible gateway | Local Hermes profile or API key |
 | **OpenCode** | `opencode` CLI (`opencode run`) and OpenCode HTTP daemon | OpenCode CLI account or API key |
 | **ZCode** | Z.ai `zcode` CLI and GLM REST API | ZCode CLI login or Z.ai API key |

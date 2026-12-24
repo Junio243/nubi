@@ -16,7 +16,7 @@
 
 - [x] **Original brand and design system:** the Nubi robotic cloud mascot, a pastel lavender, sky and white palette, Light and Dark themes, and a bilingual `pt-BR` / `en` interface.
 - [x] **Ultralight Tauri 2 + Rust core:** no dedicated GPU requirement, bundled SQLite in WAL mode, low idle memory footprint.
-- [x] **12 official AI provider integrations:** OpenAI Codex, Claude Code, Google Gemini, xAI Grok, Hermes Agent, OpenCode, ZCode, GitHub Copilot, Cursor Agent, Ollama, LM Studio and OpenAI-Compatible endpoints, with real connection checks.
+- [x] **Official AI provider integrations:** OpenAI Codex, Claude Code, Google Gemini, xAI Grok / Grok CLI, Hermes Agent, OpenCode, ZCode, GitHub Copilot, Cursor Agent, Ollama, LM Studio, OpenAI-Compatible endpoints, Kimi Code and Google Antigravity, with real connection checks. A chatbot subscription does not include API or CLI access.
 - [x] **Protocols:** an Agent Client Protocol (ACP) JSON-RPC 2.0 `stdio` client, a Model Context Protocol (MCP) client for `stdio` and `http` servers, and an authenticated HTTP and WebSocket gateway.
 - [x] **Multi-agent collaboration:** custom agents, 1:1 and team rooms, `@Agent` and `@team` mentions, `nubi-action` directives and parallel task execution.
 - [x] **Persistent contextual memory:** an SQLite FTS5 memory store injected into agent prompts.

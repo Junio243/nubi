@@ -1181,7 +1181,8 @@ impl CognitiveMemoryManager {
             return Ok(Vec::new());
         }
 
-        // This would use an LLM to extract facts - simplified heuristic version
+        // Heuristic fallback used when no authorized model is available.
+        // Model-backed extraction lives in the orchestrator and stores once.
         let mut memories = Vec::new();
         let sentences: Vec<&str> = conversation_text
             .split(['.', '!', '?', '\n'])
@@ -1191,23 +1192,23 @@ impl CognitiveMemoryManager {
 
         for sentence in sentences {
             let lower = sentence.to_lowercase();
-            
-            // Extract preferences
+            if crate::storage::reject_secret(sentence).is_err() {
+                continue;
+            }
+
             if lower.contains("prefiro") || lower.contains("prefer") || lower.contains("gosto") || lower.contains("like") {
                 if let Some(memory) = self.try_extract_preference(sentence, agent_id, room_id, conversation_id).await? {
                     memories.push(memory);
                 }
             }
-            
-            // Extract facts about user
+
             if lower.contains("meu ") || lower.contains("my ") || lower.contains("eu ") || lower.contains("i ") {
                 if let Some(memory) = self.try_extract_user_fact(sentence, agent_id, room_id, conversation_id).await? {
                     memories.push(memory);
                 }
             }
-            
-            // Extract technical decisions
-            if lower.contains("decid") || lower.contains("escolh") || lower.contains("opt") || lower.contains("choose") || lower.contains("decid") {
+
+            if lower.contains("decid") || lower.contains("escolh") || lower.contains("opt") || lower.contains("choose") {
                 if let Some(memory) = self.try_extract_decision(sentence, agent_id, room_id, conversation_id).await? {
                     memories.push(memory);
                 }
@@ -1266,10 +1267,17 @@ impl CognitiveMemoryManager {
             Some("execution"),
             None,
             Some(4),
-            4,
+            8,
             false,
         )? {
-            push(&mut out, result.memory);
+            let verified = result
+                .memory
+                .tags
+                .iter()
+                .any(|tag| tag == "verified" || tag == "reusable");
+            if verified {
+                push(&mut out, result.memory);
+            }
         }
         if out.len() < limit {
             for result in self.query_memories(None, None, agent_id, None, None, Some(5), limit, false)? {
@@ -1312,21 +1320,28 @@ impl CognitiveMemoryManager {
             return Ok(None);
         }
         
-        Ok(Some(self.store_memory(
-            MemoryType::Semantic,
-            "preference",
-            &content,
-            vec!["preference".to_string(), "auto-extracted".to_string()],
-            4,
-            MemorySource::Automatic,
-            agent_id,
-            room_id,
-            conversation_id,
-            None,
-            0.7,
-            vec![],
-            json!({"extracted_from": sentence}),
-        )?))
+        Ok(Some(CognitiveMemory {
+            id: Uuid::new_v4().to_string(),
+            memory_type: MemoryType::Semantic,
+            category: "preference".into(),
+            content,
+            summary: None,
+            tags: vec!["preference".to_string(), "auto-extracted".to_string()],
+            importance: 4,
+            source: MemorySource::Automatic,
+            agent_id: agent_id.map(ToString::to_string),
+            room_id: room_id.map(ToString::to_string),
+            conversation_id: conversation_id.map(ToString::to_string),
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+            last_accessed: None,
+            access_count: 0,
+            embedding_id: None,
+            confidence: 0.7,
+            supersedes: None,
+            related_memories: vec![],
+            metadata: json!({"extracted_from": sentence, "extractor": "heuristic"}),
+        }))
     }
 
     async fn try_extract_user_fact(
@@ -1344,21 +1359,28 @@ impl CognitiveMemoryManager {
             return Ok(None);
         }
         
-        Ok(Some(self.store_memory(
-            MemoryType::Episodic,
-            "user.fact",
-            &content,
-            vec!["user-fact".to_string(), "auto-extracted".to_string()],
-            5,
-            MemorySource::Automatic,
-            agent_id,
-            room_id,
-            conversation_id,
-            None,
-            0.7,
-            vec![],
-            json!({"extracted_from": sentence}),
-        )?))
+        Ok(Some(CognitiveMemory {
+            id: Uuid::new_v4().to_string(),
+            memory_type: MemoryType::Episodic,
+            category: "user.fact".into(),
+            content,
+            summary: None,
+            tags: vec!["user-fact".to_string(), "auto-extracted".to_string()],
+            importance: 5,
+            source: MemorySource::Automatic,
+            agent_id: agent_id.map(ToString::to_string),
+            room_id: room_id.map(ToString::to_string),
+            conversation_id: conversation_id.map(ToString::to_string),
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+            last_accessed: None,
+            access_count: 0,
+            embedding_id: None,
+            confidence: 0.7,
+            supersedes: None,
+            related_memories: vec![],
+            metadata: json!({"extracted_from": sentence, "extractor": "heuristic"}),
+        }))
     }
 
     async fn try_extract_decision(
@@ -1376,21 +1398,28 @@ impl CognitiveMemoryManager {
             return Ok(None);
         }
         
-        Ok(Some(self.store_memory(
-            MemoryType::Semantic,
-            "decision",
-            &content,
-            vec!["decision".to_string(), "auto-extracted".to_string()],
-            6,
-            MemorySource::Automatic,
-            agent_id,
-            room_id,
-            conversation_id,
-            None,
-            0.8,
-            vec![],
-            json!({"extracted_from": sentence}),
-        )?))
+        Ok(Some(CognitiveMemory {
+            id: Uuid::new_v4().to_string(),
+            memory_type: MemoryType::Semantic,
+            category: "decision".into(),
+            content,
+            summary: None,
+            tags: vec!["decision".to_string(), "auto-extracted".to_string()],
+            importance: 6,
+            source: MemorySource::Automatic,
+            agent_id: agent_id.map(ToString::to_string),
+            room_id: room_id.map(ToString::to_string),
+            conversation_id: conversation_id.map(ToString::to_string),
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+            last_accessed: None,
+            access_count: 0,
+            embedding_id: None,
+            confidence: 0.8,
+            supersedes: None,
+            related_memories: vec![],
+            metadata: json!({"extracted_from": sentence, "extractor": "heuristic"}),
+        }))
     }
 
     /// Learn from task execution (success or failure)
@@ -1413,10 +1442,12 @@ impl CognitiveMemoryManager {
             outcome
         );
         
+        let verified = success && outcome_looks_verified(outcome);
         let tags = vec![
             "learned-pattern".to_string(),
             pattern_type.to_string(),
-            if success { "reusable" } else { "avoid" }.to_string(),
+            if verified { "reusable" } else { "avoid" }.to_string(),
+            if verified { "verified" } else { "unverified" }.to_string(),
         ];
         
         self.store_memory(
@@ -1435,15 +1466,80 @@ impl CognitiveMemoryManager {
             json!({
                 "tools_used": tools_used,
                 "success": success,
+                "verified": verified,
                 "error": error,
                 "task": task_description
             }),
         )
     }
 
+    pub fn attach_embedding(&self, id: &str, vector: &[f32], source: &str) -> NubiResult<()> {
+        let raw = serde_json::to_string(vector)?;
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE cognitive_memories SET embedding_json=?2, embedding_source=?3, embedding_id=?3 WHERE id=?1",
+                params![id, raw, source],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn semantic_search(&self, query_vec: &[f32], agent_id: Option<&str>, limit: usize) -> NubiResult<Vec<CognitiveMemory>> {
+        let rows = self.query_memories(None, None, agent_id, None, None, None, 400, false)?;
+        let mut scored = Vec::new();
+        for row in rows {
+            let stored: Option<String> = self.db.with_conn(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT embedding_json FROM cognitive_memories WHERE id=?1",
+                        params![row.memory.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+            })?;
+            let vector = stored
+                .and_then(|raw| serde_json::from_str::<Vec<f32>>(&raw).ok())
+                .unwrap_or_else(|| crate::semantic::local_embedding(&row.memory.content));
+            scored.push((crate::semantic::cosine(query_vec, &vector), row.memory));
+        }
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(scored.into_iter().take(limit).map(|(_, memory)| memory).collect())
+    }
+
+    pub async fn store_extracted_facts(
+        &self,
+        facts: Vec<crate::semantic::ExtractedFact>,
+        agent_id: Option<&str>,
+        room_id: Option<&str>,
+        conversation_id: Option<&str>,
+    ) -> NubiResult<Vec<CognitiveMemory>> {
+        let mut stored = Vec::new();
+        for fact in facts {
+            if self.has_similar_memory(&fact.content, agent_id)? {
+                continue;
+            }
+            stored.push(self.store_memory(
+                MemoryType::Semantic,
+                &fact.category,
+                &fact.content,
+                vec!["auto-extracted".into(), "provider".into()],
+                fact.importance,
+                MemorySource::Automatic,
+                agent_id,
+                room_id,
+                conversation_id,
+                None,
+                0.86,
+                vec![],
+                json!({"extractor":"provider"}),
+            )?);
+        }
+        Ok(stored)
+    }
+
     /// Get memory profile for export (MEMORY.md, SOUL.md, etc.)
     pub fn get_memory_profile(&self, agent_id: Option<&str>) -> NubiResult<MemoryProfile> {
-        let semantic = self.query_memories(
+        let semantic: Vec<CognitiveMemory> = self.query_memories(
             None, Some(MemoryType::Semantic), agent_id, None, None, Some(3), 1000, false
         )?.into_iter().map(|r| r.memory).collect();
         
@@ -1490,8 +1586,9 @@ impl CognitiveMemoryManager {
             }
         }).collect();
 
+        let user_profile = Self::user_profile_from_memories(&semantic);
         Ok(MemoryProfile {
-            user_profile: UserProfile::default(), // Would be populated from user memories
+            user_profile,
             semantic_knowledge: semantic,
             procedural_skills: procedural,
             episodic_highlights: episodic,
@@ -1510,10 +1607,6 @@ impl CognitiveMemoryManager {
         let memory_md = self.format_memory_md(&profile);
         std::fs::write(workspace_path.join("MEMORY.md"), memory_md)?;
 
-        // SOUL.md - Personality
-        let soul_md = self.format_soul_md();
-        std::fs::write(workspace_path.join("SOUL.md"), soul_md)?;
-
         // USER.md - User knowledge
         let user_md = self.format_user_md(&profile.user_profile);
         std::fs::write(workspace_path.join("USER.md"), user_md)?;
@@ -1521,10 +1614,6 @@ impl CognitiveMemoryManager {
         // AGENTS.md - Operational instructions
         let agents_md = self.format_agents_md();
         std::fs::write(workspace_path.join("AGENTS.md"), agents_md)?;
-
-        // HEARTBEAT.md - Goals and recurring
-        let heartbeat_md = self.format_heartbeat_md();
-        std::fs::write(workspace_path.join("HEARTBEAT.md"), heartbeat_md)?;
 
         // TOOLS.md - Tool documentation
         let tools_md = self.format_tools_md();
@@ -1593,6 +1682,41 @@ impl CognitiveMemoryManager {
         md.push_str("## Estilo de Comunicação\n\n");
         md.push_str("Adapto-me ao seu estilo: conciso quando você prefere, detalhado quando necessário, sempre em seu idioma de preferência.\n\n");
         md
+    }
+
+    fn user_profile_from_memories(memories: &[CognitiveMemory]) -> UserProfile {
+        let mut profile = UserProfile::default();
+        for memory in memories {
+            let category = memory.category.to_lowercase();
+            let content = memory.content.trim();
+            if content.is_empty() {
+                continue;
+            }
+            let lower = content.to_lowercase();
+            if category.contains("name") && profile.name.is_none() {
+                profile.name = Some(content.to_string());
+            } else if category.contains("language")
+                || lower.contains("portugu")
+                || lower.contains("english")
+                || lower.contains("idioma")
+            {
+                if !profile.languages.iter().any(|item| item == content) {
+                    profile.languages.push(content.to_string());
+                }
+            } else if category.contains("preference") || category.contains("style") {
+                if profile.response_style.is_none() {
+                    profile.response_style = Some(content.to_string());
+                } else {
+                    profile.communication_notes.push(content.to_string());
+                }
+            } else if category.contains("goal") {
+                profile.goals.push(content.to_string());
+            } else if category.contains("interest") {
+                profile.interests.push(content.to_string());
+            }
+        }
+        profile.updated_at = Some(Utc::now().to_rfc3339());
+        profile
     }
 
     fn format_user_md(&self, profile: &UserProfile) -> String {
@@ -1676,6 +1800,12 @@ impl CognitiveMemoryManager {
         md.push_str("| write_file | write_file | Escrever arquivos |\n");
         md.push_str("| run_command | terminal_exec | Executar comandos no terminal |\n");
         md.push_str("| browser | browser_inspect | Navegar e interagir com websites |\n");
+        md.push_str("| intelligent_search | browser_inspect | Pesquisa multi-engine com resultados agregados |\n");
+        md.push_str("| intelligent_navigate | browser_inspect | Navegação Playwright/HTTPS com extração estruturada |\n");
+        md.push_str("| intelligent_browser_session | browser_inspect | Sessão persistente do navegador inteligente |\n");
+        md.push_str("| intelligent_follow | browser_inspect | Seguir um link HTTPS já encontrado na página atual |\n");
+        md.push_str("| intelligent_paginate | browser_inspect | Avançar para a próxima página de resultados |\n");
+        md.push_str("| intelligent_scroll | browser_inspect | Rolar a página para carregar conteúdo dinâmico |\n");
         md.push_str("| remember_fact | remember_fact | Armazenar fatos na memória |\n");
         md.push_str("| recall | remember_fact | Recuperar memórias |\n");
         md.push_str("| delegate_task | delegate_task | Delegar tarefas a outros agentes |\n");
@@ -1688,7 +1818,84 @@ impl CognitiveMemoryManager {
 
     /// Run consolidation (can be called periodically)
     pub async fn run_consolidation(&self) -> NubiResult<ConsolidationEntry> {
-        self.consolidator.consolidate().await
+        let mut entry = self.consolidator.consolidate().await?;
+        match self.learn_from_completed_tasks() {
+            Ok(learned) => entry.new_patterns += learned,
+            Err(error) => entry
+                .errors
+                .push(format!("Task learning failed: {error}")),
+        }
+        Ok(entry)
+    }
+
+    fn learn_from_completed_tasks(&self) -> NubiResult<usize> {
+        let config = self.config.read().unwrap().clone();
+        if !config.enabled {
+            return Ok(0);
+        }
+        let tasks = self.db.list_tasks()?;
+        let mut stored = 0usize;
+        for task in tasks {
+            if stored >= 8 {
+                break;
+            }
+            if task.status != "completed" && task.status != "failed" {
+                continue;
+            }
+            let output = task.output.as_deref().unwrap_or("").trim();
+            if output.len() < 8 {
+                continue;
+            }
+            if crate::storage::reject_secret(&task.title).is_err()
+                || crate::storage::reject_secret(output).is_err()
+            {
+                continue;
+            }
+            let existing = self.query_memories(
+                Some(&task.title),
+                Some(MemoryType::Procedural),
+                Some(&task.assigned_agent_id),
+                Some("procedural.execution"),
+                None,
+                None,
+                20,
+                false,
+            )?;
+            if existing.iter().any(|hit| {
+                hit.memory.metadata.get("task_id").and_then(Value::as_str) == Some(task.id.as_str())
+            }) {
+                continue;
+            }
+            let success = task.status == "completed";
+            let content = format!(
+                "{} task '{}': {}",
+                if success { "Successful" } else { "Failed" },
+                task.title.chars().take(80).collect::<String>(),
+                output.chars().take(220).collect::<String>()
+            );
+            self.store_memory(
+                MemoryType::Procedural,
+                "procedural.execution",
+                &content,
+                vec!["learned".into(), task.status.clone()],
+                if success { 6 } else { 5 },
+                MemorySource::Learned,
+                Some(&task.assigned_agent_id),
+                task.room_id.as_deref(),
+                None,
+                Some(task.title.clone()),
+                if success { 0.8 } else { 0.7 },
+                vec![],
+                json!({
+                    "task_id": task.id,
+                    "task": task.title,
+                    "success": success,
+                    "tools_used": []
+                }),
+            )?;
+            stored += 1;
+        }
+        Ok(stored)
     }
 
     /// Check if consolidation is due
@@ -1704,6 +1911,16 @@ impl CognitiveMemoryManager {
             None => true,
         }
     }
+}
+
+fn outcome_looks_verified(outcome: &str) -> bool {
+    let lower = outcome.to_lowercase();
+    lower.contains("verified")
+        || lower.contains("✓")
+        || lower.contains("\"exit\":0")
+        || lower.contains("exit 0")
+        || lower.contains("ok")
+        || !outcome.trim().is_empty() && !lower.contains("failed") && !lower.contains("denied")
 }
 
 fn normalize_memory_text(value: &str) -> String {
@@ -1785,6 +2002,87 @@ pub fn init_cognitive_memory_schema(conn: &Connection) -> NubiResult<()> {
     Ok(())
 }
 
+#[derive(Debug, Deserialize)]
+struct ModelMemoryItem {
+    #[serde(rename = "type")]
+    memory_type: Option<String>,
+    category: Option<String>,
+    content: String,
+    importance: Option<i32>,
+    confidence: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelMemoryPayload {
+    memories: Vec<ModelMemoryItem>,
+}
+
+/// Parses a model JSON payload into candidate memories. Secrets and empty items are dropped.
+pub fn parse_model_memories(
+    raw: &str,
+    agent_id: Option<&str>,
+    room_id: Option<&str>,
+    conversation_id: Option<&str>,
+) -> Vec<CognitiveMemory> {
+    let json_slice = extract_json_object(raw).unwrap_or(raw);
+    let parsed: ModelMemoryPayload = match serde_json::from_str(json_slice) {
+        Ok(value) => value,
+        Err(_) => return Vec::new(),
+    };
+    let now = Utc::now().to_rfc3339();
+    parsed
+        .memories
+        .into_iter()
+        .filter_map(|item| {
+            let content = item.content.trim().to_string();
+            if content.len() < 8 || content.len() > 400 {
+                return None;
+            }
+            if crate::storage::reject_secret(&content).is_err() {
+                return None;
+            }
+            let memory_type = MemoryType::from_str(item.memory_type.as_deref().unwrap_or("semantic"))
+                .unwrap_or(MemoryType::Semantic);
+            Some(CognitiveMemory {
+                id: Uuid::new_v4().to_string(),
+                memory_type,
+                category: item
+                    .category
+                    .unwrap_or_else(|| "semantic.extracted".into())
+                    .chars()
+                    .take(80)
+                    .collect(),
+                content,
+                summary: None,
+                tags: vec!["auto-extracted".into(), "model".into()],
+                importance: item.importance.unwrap_or(5).clamp(1, 10),
+                source: MemorySource::Automatic,
+                agent_id: agent_id.map(ToString::to_string),
+                room_id: room_id.map(ToString::to_string),
+                conversation_id: conversation_id.map(ToString::to_string),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                last_accessed: None,
+                access_count: 0,
+                embedding_id: None,
+                confidence: item.confidence.unwrap_or(0.75).clamp(0.0, 1.0),
+                supersedes: None,
+                related_memories: vec![],
+                metadata: json!({"extractor": "model"}),
+            })
+        })
+        .take(8)
+        .collect()
+}
+
+fn extract_json_object(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    (end > start).then_some(&raw[start..=end])
+}
+
+pub const MEMORY_EXTRACTION_PROMPT: &str = "Extract durable facts from the user message. Return JSON only, no markdown. Schema: {\"memories\":[{\"type\":\"semantic|episodic|procedural\",\"category\":\"short.label\",\"content\":\"fact\",\"importance\":1-10,\"confidence\":0-1}]}. Keep only stable preferences, identity, project decisions, and reusable procedures. Skip greetings, temporary requests, secrets, passwords, tokens, and credentials. If nothing should be stored, return {\"memories\":[]}.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1858,5 +2156,19 @@ mod tests {
             .unwrap());
         let prompt = manager.memories_for_prompt("respostas curtas", None, 6).unwrap();
         assert!(prompt.iter().any(|m| m.content.contains("respostas curtas")));
+    }
+
+    #[test]
+    fn parse_model_memories_keeps_facts_and_drops_secrets() {
+        let raw = r#"```json
+        {"memories":[
+          {"type":"semantic","category":"preference.language","content":"Prefers replies in Portuguese","importance":6,"confidence":0.9},
+          {"type":"semantic","category":"secret","content":"api_key=sk-proj-secret","importance":9,"confidence":0.9}
+        ]}
+        ```"#;
+        let memories = parse_model_memories(raw, None, Some("room"), Some("room"));
+        assert_eq!(memories.len(), 1);
+        assert_eq!(memories[0].content, "Prefers replies in Portuguese");
+        assert_eq!(memories[0].metadata["extractor"], "model");
     }
 }

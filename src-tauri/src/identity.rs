@@ -8,13 +8,12 @@
 //! - HEARTBEAT.md: Goals, recurring tasks, monitoring, proactive awareness
 //! - Automatic evolution tracking and personality adaptation
 
-use crate::memory::{CognitiveMemoryManager, MemoryProfile, MemoryType, MemorySource};
+use crate::memory::{CognitiveMemoryManager, MemoryType, MemorySource};
 use crate::models::*;
 use crate::storage::Database;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
@@ -405,6 +404,46 @@ impl IdentityManager {
         Ok(())
     }
 
+    pub fn add_recurring_task(&self, task: RecurringTask) -> NubiResult<()> {
+        let mut heartbeat = self.heartbeat_profile.write().unwrap();
+        heartbeat.recurring_tasks.push(task);
+        heartbeat.version += 1;
+        drop(heartbeat);
+        self.persist_heartbeat();
+        Ok(())
+    }
+
+    pub fn record_monitor_result(&self, id: &str, result: &str) -> NubiResult<()> {
+        let mut heartbeat = self.heartbeat_profile.write().unwrap();
+        if let Some(target) = heartbeat.monitoring_targets.iter_mut().find(|item| item.id == id) {
+            target.last_check = Some(Utc::now().to_rfc3339());
+            target.last_result = Some(result.chars().take(500).collect());
+            heartbeat.version += 1;
+        }
+        drop(heartbeat);
+        self.persist_heartbeat();
+        Ok(())
+    }
+
+    pub fn record_task_run(&self, id: &str, success: bool, _detail: &str) -> NubiResult<()> {
+        let now = Utc::now();
+        let mut heartbeat = self.heartbeat_profile.write().unwrap();
+        if let Some(task) = heartbeat.recurring_tasks.iter_mut().find(|item| item.id == id) {
+            task.last_run = Some(now.to_rfc3339());
+            task.run_count += 1;
+            if success {
+                task.success_count += 1;
+            } else {
+                task.failure_count += 1;
+            }
+            task.next_run = self.calculate_next_run(&task.schedule, &now);
+            heartbeat.version += 1;
+        }
+        drop(heartbeat);
+        self.persist_heartbeat();
+        Ok(())
+    }
+
     /// Run proactive heartbeat check
     pub async fn run_heartbeat(&self) -> NubiResult<HeartbeatResult> {
         let result = {
@@ -439,11 +478,7 @@ impl IdentityManager {
             };
             
             if should_run {
-                // Execute task (would trigger workflow/agent)
                 actions_taken.push(format!("Scheduled task '{}' due", task.name));
-                task.last_run = Some(now.to_rfc3339());
-                task.run_count += 1;
-                task.next_run = self.calculate_next_run(&task.schedule, &now);
             }
         }
         
@@ -465,9 +500,7 @@ impl IdentityManager {
             };
             
             if should_check {
-                // Perform check (would call appropriate connector)
                 actions_taken.push(format!("Monitoring check for '{}'", target.name));
-                target.last_check = Some(now.to_rfc3339());
             }
         }
         

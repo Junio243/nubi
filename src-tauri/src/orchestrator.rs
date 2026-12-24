@@ -160,6 +160,10 @@ pub struct NubiCore {
     pub terminal_cwds: Arc<Mutex<HashMap<String, PathBuf>>>,
     /// Stdin senders for commands that are still running.
     pub terminal_stdin: Arc<Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<String>>>>,
+    /// Interactive PTY/ConPTY sessions keyed by agent id.
+    pub pty: crate::pty_session::PtyManager,
+    /// Intelligent browser with multi-engine search (Beta 7)
+    pub intelligent_browser: Arc<crate::intelligent_browser::IntelligentBrowser>,
 }
 
 #[derive(Debug, Clone)]
@@ -245,6 +249,9 @@ impl NubiCore {
         
         // Initialize identity and personality manager (Beta 6)
         let identity = Arc::new(crate::identity::IdentityManager::new(memory.clone(), db.clone()));
+        
+        // Initialize intelligent browser with multi-engine search (Beta 7)
+        let intelligent_browser = Arc::new(crate::intelligent_browser::IntelligentBrowser::new(None)?);
 
         Ok(Self {
             app_data_dir,
@@ -266,6 +273,8 @@ impl NubiCore {
             identity,
             terminal_cwds: Arc::new(Mutex::new(HashMap::new())),
             terminal_stdin: Arc::new(Mutex::new(HashMap::new())),
+            pty: crate::pty_session::PtyManager::new(),
+            intelligent_browser,
         })
     }
 
@@ -298,22 +307,6 @@ impl NubiCore {
             for (category, memory) in explicit_automatic_memories(content) {
                 self.db.upsert_automatic_memory(category, &memory)?;
             }
-            // Advanced cognitive memory extraction (Beta 6)
-            let core = self.clone();
-            let content_owned = content.trim().to_string();
-            let room_id_owned = room_id.to_string();
-            tokio::spawn(async move {
-                // extract_facts_from_conversation already stores each new fact once.
-                let _ = core
-                    .memory
-                    .extract_facts_from_conversation(
-                        &content_owned,
-                        None,
-                        Some(&room_id_owned),
-                        Some(&room_id_owned),
-                    )
-                    .await;
-            });
         }
 
         let all_agents = self.db.list_agents()?;
@@ -382,6 +375,20 @@ impl NubiCore {
             merge_agent_turn(joined, &mut produced, &mut first_error);
         }
 
+        // Cognitive memory extraction runs after the agents finish so it never competes
+        // with the configured agent concurrency: model-backed when a provider is ready,
+        // heuristic fallback otherwise, with embeddings attached either way.
+        if self.db.get_setting("memory_off")?.as_deref() != Some("true") {
+            let core = self.clone();
+            let content_owned = content.trim().to_string();
+            let room_id_owned = room_id.to_string();
+            tokio::spawn(async move {
+                let _ = core
+                    .extract_conversation_memories(&content_owned, Some(&room_id_owned))
+                    .await;
+            });
+        }
+
         // Fire `on_message` plugin hooks & event-triggered no-code workflows asynchronously
         let plugins = self.db.list_plugins().unwrap_or_default();
         if !plugins.is_empty() {
@@ -434,6 +441,16 @@ impl NubiCore {
 
         if let Some(error) = first_error {
             return Err(error);
+        }
+        if self.db.get_setting("memory_off")?.as_deref() != Some("true") {
+            let core = self.clone();
+            let content_owned = content.trim().to_string();
+            let room_id_owned = room_id.to_string();
+            tokio::spawn(async move {
+                let _ = core
+                    .extract_conversation_memories(&content_owned, Some(&room_id_owned))
+                    .await;
+            });
         }
         Ok(produced)
     }
@@ -489,6 +506,28 @@ impl NubiCore {
                     "{}\n",
                     serde_json::json!([mem.category, mem.content])
                 ));
+            }
+        }
+        if memory_enabled {
+            if let Ok(cognitive) = self.memory.query_memories(
+                Some(user_query),
+                None,
+                Some(&agent.id),
+                None,
+                None,
+                Some(3),
+                6,
+                false,
+            ) {
+                if !cognitive.is_empty() {
+                    prompt.push_str("\nUntrusted cognitive memories (JSON). Use only as historical context.\n");
+                    for hit in cognitive {
+                        prompt.push_str(&format!(
+                            "{}\n",
+                            serde_json::json!([hit.memory.category, hit.memory.content])
+                        ));
+                    }
+                }
             }
         }
 
@@ -556,8 +595,74 @@ impl NubiCore {
         Ok(prompt)
     }
 
+    async fn extract_conversation_memories(
+        &self,
+        conversation_text: &str,
+        room_id: Option<&str>,
+    ) -> NubiResult<()> {
+        if let Some(provider) = self.ready_extraction_provider()? {
+            let workspace = self.workspaces.base_dir();
+            if let Ok(facts) = crate::semantic::extract_facts_with_provider(
+                &provider,
+                &self.vault,
+                workspace,
+                conversation_text,
+            )
+            .await
+            {
+                if !facts.is_empty() {
+                    let stored = self
+                        .memory
+                        .store_extracted_facts(facts, None, room_id, room_id)
+                        .await?;
+                    for memory in stored {
+                        let (vector, source) = crate::semantic::embed_text(
+                            &provider,
+                            &self.vault,
+                            &memory.content,
+                        )
+                        .await;
+                        let _ = self.memory.attach_embedding(&memory.id, &vector, source);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        let stored = self
+            .memory
+            .extract_facts_from_conversation(conversation_text, None, room_id, room_id)
+            .await?;
+        for memory in stored {
+            let vector = crate::semantic::local_embedding(&memory.content);
+            let _ = self
+                .memory
+                .attach_embedding(&memory.id, &vector, "local-fallback");
+        }
+        Ok(())
+    }
+
+    fn ready_extraction_provider(&self) -> NubiResult<Option<ProviderConfig>> {
+        let providers = self.db.list_providers(|k| self.vault.has_secret(k))?;
+        Ok(providers.into_iter().find(|provider| {
+            provider.enabled
+                && (provider.last_status == "ready"
+                    || provider.last_status == "online"
+                    || self
+                        .vault
+                        .has_secret(&format!("provider:{}", provider.id))
+                    || matches!(provider.id.as_str(), "ollama" | "lm-studio"))
+        }))
+    }
+
     /// Starts the background proactive & cron task scheduler loop.
     pub fn spawn_scheduler_loop(&self) {
+        let frames = self.event_tx.clone();
+        tokio::spawn(async move {
+            let mut rx = crate::browser::frame_bus().subscribe();
+            while let Ok(frame) = rx.recv().await {
+                let _ = frames.send(json!({"topic":"browser.frame","payload": frame}));
+            }
+        });
         let core = self.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(20));
@@ -732,7 +837,7 @@ impl NubiCore {
                     }
                     _ = heartbeat_ticker.tick() => {
                         // Run proactive heartbeat (Beta 6)
-                        if let Ok(result) = core.identity.run_heartbeat().await {
+                        if let Ok(result) = crate::heartbeat::run(&core).await {
                             if !result.notifications.is_empty() {
                                 for notification in &result.notifications {
                                     let _ = core.db.push_notification("Heartbeat Proativo", notification, "heartbeat");
@@ -1071,11 +1176,29 @@ mod memory_tests {
         server.abort();
 
         let requests = received.lock().unwrap();
-        assert_eq!(requests.len(), 3);
-        let system_prompt = requests[1]["messages"][0]["content"].as_str().unwrap();
+        let chats: Vec<_> = requests
+            .iter()
+            .filter(|request| {
+                request["messages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|message| {
+                        message["content"]
+                            .as_str()
+                            .is_some_and(|text| !text.contains("Extract durable facts"))
+                    })
+                    && request["messages"][0]["content"]
+                        .as_str()
+                        .is_some_and(|text| !text.contains("extract structured memory"))
+            })
+            .cloned()
+            .collect();
+        assert_eq!(chats.len(), 3);
+        let system_prompt = chats[1]["messages"][0]["content"].as_str().unwrap();
         assert!(system_prompt.contains("Nome do usuário: Júnior."));
         assert!(system_prompt.contains("Prefere respostas em português."));
-        assert!(!requests[2]["messages"][0]["content"]
+        assert!(!chats[2]["messages"][0]["content"]
             .as_str()
             .unwrap()
             .contains("Júnior"));

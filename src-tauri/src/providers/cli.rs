@@ -56,6 +56,18 @@ pub(crate) const CLI_ZCODE: CliPromptSpec = CliPromptSpec {
     argument_flags: &["-p"],
     stdin_flags: None,
 };
+pub(crate) const CLI_GROK: CliPromptSpec = CliPromptSpec {
+    argument_flags: &["-p"],
+    stdin_flags: Some(&["-p"]),
+};
+pub(crate) const CLI_KIMI: CliPromptSpec = CliPromptSpec {
+    argument_flags: &["-p"],
+    stdin_flags: Some(&["-p"]),
+};
+pub(crate) const CLI_ANTIGRAVITY: CliPromptSpec = CliPromptSpec {
+    argument_flags: &["-p"],
+    stdin_flags: Some(&["-p"]),
+};
 
 /// Renders the conversation as one plain-text prompt for CLIs that take a single prompt.
 pub(crate) fn flatten_turns_for_cli(turns: &[ChatTurn]) -> String {
@@ -91,9 +103,12 @@ pub(crate) async fn run_cli_prompt(
     limits: TurnLimits,
     cancel: &super::CancelToken,
 ) -> NubiResult<String> {
-    let (args, stdin_payload) = if is_script_shim(binary) {
+    let (mut args, stdin_payload) = if is_script_shim(binary) {
         match spec.stdin_flags {
-            Some(flags) => (flags.to_vec(), Some(prompt)),
+            Some(flags) => (
+                flags.iter().map(|flag| (*flag).to_string()).collect::<Vec<_>>(),
+                Some(prompt),
+            ),
             None => {
                 return Err(provider_err(format!(
                     "`{binary}` is a Windows script shim, which Nubi can only drive when the CLI reads its prompt from stdin. Add an API key for this provider in AI Providers, or install its native executable."
@@ -101,11 +116,53 @@ pub(crate) async fn run_cli_prompt(
             }
         }
     } else {
-        let mut args: Vec<&str> = spec.argument_flags.to_vec();
-        args.push(prompt);
+        let mut args: Vec<String> = spec
+            .argument_flags
+            .iter()
+            .map(|flag| (*flag).to_string())
+            .collect();
+        args.push(prompt.to_string());
         (args, None)
     };
-    run_cli_oneshot(binary, &args, cwd, extra_env, stdin_payload, limits, cancel).await
+    if let Some(extra) = official_mcp_flags(binary, cwd) {
+        args.extend(extra);
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_cli_oneshot(binary, &arg_refs, cwd, extra_env, stdin_payload, limits, cancel).await
+}
+
+fn official_mcp_flags(binary: &str, cwd: &Path) -> Option<Vec<String>> {
+    let name = Path::new(binary)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(binary)
+        .to_lowercase();
+    let provider = if name.contains("claude") {
+        "claude-code"
+    } else if name.contains("codex") {
+        "openai-codex"
+    } else if name.contains("gemini") {
+        "gemini"
+    } else if name.contains("cursor") || name == "agent" {
+        "cursor"
+    } else if name.contains("opencode") {
+        "opencode"
+    } else if name.contains("hermes") {
+        "hermes-agent"
+    } else {
+        return None;
+    };
+    let data_dir = cwd
+        .parent()
+        .and_then(|workspaces| workspaces.parent())
+        .unwrap_or(cwd);
+    let agent_id = cwd
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("agent");
+    let (command, mcp_args) =
+        crate::mcp_host::mcp_config_for_cli(provider, &data_dir.to_string_lossy(), agent_id)?;
+    crate::mcp_host::install_cli_mcp(provider, cwd, data_dir, &command, &mcp_args).ok()
 }
 
 async fn run_cli_oneshot(

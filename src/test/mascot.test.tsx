@@ -54,7 +54,7 @@ describe("NubiMascot", () => {
     expect(new Set(CHARACTER_PRESETS.map(p => p.species))).toEqual(new Set(SPECIES_OPTIONS.map(s => s.id)));
     for (const {id} of EYE_OPTIONS) {
       for (const mouth of ["smile", "joy", "wonder", "pout"] as const) {
-        const saved = describeAvatar("owl", "none", faceStyle(id, mouth));
+        const saved = describeAvatar("pebble", "none", faceStyle(id, mouth));
         expect(saved.accessory).toBe("none");
         expect(faceParts(saved.eyes)).toEqual([id, mouth]);
       }

@@ -80,6 +80,122 @@ Testes: Compilação bem-sucedida, 79 testes Rust passando (1 ignorado - GitHub 
 7. **Exportação Automática** (6 arquivos .md no workspace)
 8. **APIs RPC Completas** (8 comandos de memória cognitiva)
 
+## Etapa 26 — Início da Beta 7: Navegador Inteligente Avançado
+Branch `feat/nubi-beta7-intelligent-browser` criada a partir da main (v0.1.0-beta.6).
+
+**Objetivo:** Evoluir o navegador Playwright compartilhado da Beta 5/6 para um sistema de navegação inteligente com:
+- Pesquisa real em múltiplos mecanismos (Google, Bing, DuckDuckGo, Brave)
+- Navegação entre sites com follow-links e paginação
+- Leitura de páginas dinâmicas com aguardos inteligentes
+- Análise visual via modelos multimodais compatíveis
+- Captura de tela estruturada
+- Download e organização de arquivos
+- Sessões persistentes com recuperação de falhas
+- Referências e citações verificáveis
+- Controle manual pelo usuário
+
+**Arquivos a criar/modificar:**
+- `src-tauri/src/intelligent_browser.rs` (novo - motor de busca multi-engine + análise)
+- `src-tauri/browser/worker.cjs` (evolução - ações avançadas de navegação)
+- `src-tauri/src/browser.rs` (integração com novo motor)
+- `src-tauri/src/orchestrator/goals.rs` (novas tools de busca/navegação)
+- `src-tauri/src/gateway.rs` (novos comandos RPC)
+
+## Etapa 26.1 — Navegador Inteligente: Core Implementado
+- Criado `intelligent_browser.rs` (~900 linhas) com:
+  - Busca multi-engine (Google, Bing, DuckDuckGo, Brave, Startpage)
+  - Agregação e deduplicação de resultados com ranking por consenso
+  - Cache de resultados com TTL configurável
+  - Extração estruturada de páginas (metadados, links, imagens, tabelas)
+  - Geração de citações verificáveis
+  - Sessões persistentes com histórico de busca e URLs visitadas
+- Adicionado ao `NubiCore` e gateway RPC
+- Novas tools: `intelligent_search`, `intelligent_navigate`, `intelligent_browser_session`
+- Integração com `orchestrator/goals.rs` para uso por agentes
+
+**Próximo:** Evoluir `browser/worker.cjs` para ações avançadas de navegação (follow links, paginação, scroll infinito, interação visual)
+
+## Etapa 27 — Correção de compilação da Beta 7 e unificação inicial
+A CI do PR #25 falhou por três causas reais em `intelligent_browser.rs`: `RwLockReadGuard` atravessando `.await` (futuro não-`Send`), uso de `all_results` após move, e o handler Axum derivado disso. Os guards agora são clonados antes do await.
+
+O navegador inteligente passou a usar o worker Playwright (`op: extract`) quando a sessão tem workspace, com fallback HTTPS explícito. URLs com credencial, HTTP, loopback e redes privadas são recusadas. Citações nascem `pending` até a página ser lida.
+
+Memória: a extração tenta um provedor autorizado e só cai no heurístico se o modelo não devolver fatos. Segredos continuam bloqueados. SOUL.md e HEARTBEAT.md passam a ser exportados pelo IdentityManager.
+
+Runtimes: descoberta de Grok CLI (`grok -p`), Kimi Code (`kimi -p`) e Antigravity (`agy -p`), sem presumir que assinatura de chat inclui API. Skills `SKILL.md` locais podem ser descobertas e só são instaladas com confirmação.
+
+A família de personagens agora inclui Pebble; `owl` permanece como alias legado. O Launcher oferece casa 3D e modo profissional.
+
+Próximo: follow-links/paginação no worker, verificação independente de resultados de objetivo, e validação no aplicativo instalado.
+
+## Etapa 28 — Navegação contínua, verificação independente e aprendizado procedural
+O worker Playwright passou a aceitar `follow`, `paginate` e `scroll`, com espera por conteúdo dinâmico e recusa de destinos privados. O navegador inteligente resolve DNS antes de navegar, só segue links HTTPS públicos já extraídos da página atual e marca citações como `verified` apenas depois de ler a página.
+
+Antes de `finish`, o executor relê arquivos e PDFs citados nos recibos. A consolidação de memória agora registra padrões procedurais a partir de tarefas concluídas ou falhas, sem guardar segredos. `USER.md` é preenchido com fatos semânticos já consentidos.
+
+Validação desta etapa: `cargo test --lib` com 91 aprovados e 1 ignorado; `tsc --noEmit`; Vitest 34/34; `node --test e2e/browser-acceptance.cjs` com 3 testes Playwright, incluindo follow/paginate/scroll. O aplicativo instalado em `%LOCALAPPDATA%\Nubi\nubi.exe` abriu a janela e respondeu `/api/health`. O binário atual `src-tauri/target/debug/nubi.exe` também abriu. O daemon atual listou 14 provedores, recusou RPC sem token, recusou instalação de skill sem confirmação e diagnosticou CLIs ausentes (Grok, Kimi, Antigravity, Codex) sem tratá-las como prontas. GitHub CLI respondeu `--version` e `gh auth status`. Grok, Kimi, Antigravity, Codex, Claude, Gemini, Ollama e LM Studio não estavam instalados ou em execução nesta máquina.
+
+Próximo: validar follow-links em páginas HTTPS públicas autorizadas e ampliar a casa 3D com interações entre agentes.
+
+## Etapa 29 — Unificação com o PR #27 e autonomia de verdade (Beta 8)
+
+Branch `feat/nubi-beta8-autonomy`, criada de `origin/cursor/nubi-autonomy-terminal-browser-ddf2` (PR #27) com o
+Beta 7 inteligente integrado por merge.
+
+**Integração.** O PR #27 traz terminal PTY/ConPTY, frames ao vivo do Playwright, memória semântica com embeddings,
+`heartbeat.rs`, `mcp_host.rs` e os sculpts 3D refeitos; o PR #25 traz o navegador inteligente multi-engine, as sessões,
+follow/paginate/scroll e as citações. O merge manteve a união: `scraper` fixado em 0.29, `lib.rs` sem módulo duplicado,
+uma única extração de memória (a que anexa embeddings), e `validateOrigin`/handlers do worker com o lado mais restritivo
+de cada um.
+
+**Defeito real encontrado ao integrar:** o worker comparava `url.protocol` com `"https"` em vez de `"https:"`. Toda
+navegação HTTPS era recusada com "Use HTTPS, or HTTP only for localhost" — o navegador nunca abria uma página. Corrigido.
+
+**Autonomia.** A decisão de usar ferramentas não vem mais de palavras-chave no prompt (`executable()` foi removido):
+todo turno é agêntico, o modelo vê o manifesto de ferramentas e ainda pode responder em prosa. A aprovação por chamada
+virou política (`policy.rs`): `supervised` confirma escritas, leituras web e comandos; `balanced` (novo padrão) confirma
+só o que sai da máquina, sobrescreve arquivo ou instala pacotes; `autonomous` confirma só comandos destrutivos. Aprovar
+um pedido grava um grant por ferramenta (`tool_grant:<tool>`), então a operação rotineira nunca pergunta de novo — e um
+grant nunca autoriza comando destrutivo. Um diálogo sem resposta não descarta mais a execução: fica pendente para retomar.
+Os grants aparecem em Governança e podem ser revogados pela interface.
+
+**Busca web.** Três defeitos faziam "pesquise X" voltar vazio: o DuckDuckGo era consultado em `/html/` (página em
+branco) e devolve links de redirecionamento protocolo-relativos; o Bing embrulha todo resultado em `/ck/a?…&u=a1<base64>`;
+o Google usa `/url?q=`. Agora os links são normalizados para o destino real, links internos de buscador são descartados,
+e quando um buscador recusa o navegador headless a mesma consulta é buscada com requisição simples. Um extrator genérico
+de âncoras cobre marcação fora dos seletores. Verificado com marcação real capturada em `src-tauri/tests/fixtures/bing-sample.html`
+e contra uma resposta ao vivo do bing.com.
+
+**Monitoramento de preço.** Monitores `web` liam só o título por HTTP. Agora leem a página pelo navegador ao vivo (lojas
+renderizam preço em JavaScript) e as condições aceitam comparação: `abaixo de`, `menor que`, `below`, `under`, `<`, `>`,
+com números no formato `R$ 1.299,90` e `USD 1,299.00`.
+
+**Validação desta etapa:** `cargo check` e `cargo test --lib` com 114 aprovados e 2 ignorados (rede); `tsc --noEmit`;
+Vitest 34/34; `npm run build`; `node --check` no worker. O binário `src-tauri/target/debug/nubi.exe` abriu a janela com
+o `vite` em 1420 e a interface foi inspecionada por captura de tela (Central Nubi, casa 3D com os companheiros).
+**Teste com provedor real (autorizado pelo usuário).** O daemon foi aberto com o diretório de dados real e um token
+local, e o laço foi exercitado de ponta a ponta. Primeira tentativa com `moonshotai/kimi-k3.1-pro`: o provedor aceitou
+a requisição e não devolveu nada em 120 s; o erro apresentado ao usuário foi explícito e acionável, sem inventar
+resposta. Com `qwen/qwen4-35b-a3b` o agente trabalhou de verdade: abriu páginas no navegador ao vivo, consultou a API
+pública, escreveu um script e gastou o orçamento de ferramentas. Nessa primeira execução o turno terminou em
+"Budget reached or no progress" — tudo o que havia sido verificado era descartado.
+
+Isso motivou a mudança descrita abaixo: esgotar rodadas, ferramentas ou tokens agora encerra o turno com a melhor
+resposta que o agente consegue sustentar, com ferramentas desligadas, em vez de um erro. A verificação seguinte, com o
+mesmo modelo, devolveu uma resposta real de 3.603 caracteres com seção "## Recomendação"; o log de auditoria mostra três
+`intelligent_navigate` concluídos como `verified` antes dela, ou seja, a resposta veio de páginas que o agente abriu e
+leu. O orçamento `balanced` passou a 32 ferramentas / 90k tokens / 15 min, porque uma pesquisa real precisa de uma dúzia
+de consultas.
+
+Ainda não verificado: a qualidade da citação final (o recorte impresso não inclui as URLs) e o comportamento com
+provedores lentos que nunca respondem.
+
+**Nota de ambiente:** o Windows Smart App Control bloqueia intermitentemente o binário de teste recém-compilado
+(`os error 4551`); as execuções registradas acima passaram, e a suíte completa roda no CI multi-plataforma.
+
+Próximo: rodar o laço completo com um provedor real, validar follow/paginate em páginas públicas e ampliar a casa 3D
+com interação entre agentes.
+
 ---
 
 # Nubi beta.4 — diário de engenharia

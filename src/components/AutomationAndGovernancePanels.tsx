@@ -327,16 +327,24 @@ export const GovernanceAndAuditPanel: React.FC<GovernanceAndAuditPanelProps> = (
   const [usage, setUsage] = useState<TokenUsageSummary | null>(null);
   const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
   const [audits, setAudits] = useState<AuditLogEntry[]>([]);
+  const [grants, setGrants] = useState<Record<string, string>>({});
 
   const reload = async () => {
-    const [u, p, a] = await Promise.all([
+    const [u, p, a, g] = await Promise.all([
       nubiRpc<TokenUsageSummary>("get_token_usage"),
       nubiRpc<PermissionRequest[]>("list_permission_requests"),
       nubiRpc<AuditLogEntry[]>("list_audit_logs"),
+      nubiRpc<Record<string, string>>("list_tool_grants"),
     ]);
     setUsage(u);
     setPermissions(p);
     setAudits(a);
+    setGrants(g ?? {});
+  };
+
+  const handleGrant = async (tool: string, decision: "allow" | "deny" | "ask") => {
+    await nubiRpc("set_tool_grant", { tool, decision });
+    await reload();
   };
 
   useEffect(() => {
@@ -451,6 +459,61 @@ export const GovernanceAndAuditPanel: React.FC<GovernanceAndAuditPanelProps> = (
                     {pr.status}
                   </span>
                 )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Standing tool grants: what Nubi may do without asking again */}
+      <section className="card">
+        <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: 8 }}>
+          <ShieldAlert size={18} color="var(--accent-mint)" />
+          {locale === "pt-BR" ? "Autonomia por Ferramenta" : "Standing Tool Grants"}
+        </h3>
+        <p style={{ marginTop: 0, fontSize: "0.8rem", color: "var(--text-muted)" }}>
+          {locale === "pt-BR"
+            ? "Aprovar um pedido cria uma autorização permanente para aquela ferramenta. Comandos destrutivos continuam pedindo confirmação."
+            : "Approving a request grants that tool permanently. Destructive commands always ask again."}
+        </p>
+        {Object.keys(grants).length === 0 ? (
+          <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
+            {locale === "pt-BR"
+              ? "Nenhuma autorização permanente. Agentes em modo equilibrado trabalham sem perguntar por leituras, arquivos do workspace e páginas web."
+              : "No standing grants yet. Balanced agents already work without asking for reads, workspace files and web pages."}
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {Object.entries(grants).map(([tool, decision]) => (
+              <div
+                key={tool}
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  padding: "10px 12px",
+                  borderRadius: "var(--radius-xs)",
+                  background: "var(--bg-surface-subtle)",
+                }}
+              >
+                <div>
+                  <code>{tool}</code>{" "}
+                  <span className={`badge ${decision === "deny" ? "badge-rose" : "badge-mint"}`}>
+                    {decision}
+                  </span>
+                </div>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => handleGrant(tool, "ask")}
+                  title={
+                    locale === "pt-BR"
+                      ? "Voltar a pedir confirmação"
+                      : "Ask for confirmation again"
+                  }
+                >
+                  <RefreshCw size={13} />
+                  {locale === "pt-BR" ? "Revogar" : "Revoke"}
+                </button>
               </div>
             ))}
           </div>
