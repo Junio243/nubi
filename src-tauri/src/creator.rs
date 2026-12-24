@@ -525,7 +525,14 @@ fn sanitize_blueprint(
         // Model output cannot reroute a team to another provider.
         ag.recommended_provider_id = fallback_provider.to_string();
         ag.recommended_model = fallback_model.to_string();
-        ag.autonomy_level = "supervised".into();
+        // Blueprint agents default to balanced: they work without a dialog for
+        // routine reads, workspace writes and web reads, and only the operations
+        // that leave the machine or overwrite data are confirmed.
+        ag.autonomy_level = sanitize_choice(
+            &ag.autonomy_level,
+            &["supervised", "balanced", "autonomous"],
+            "balanced",
+        );
         ag.allowed_tools.retain(|t| VALID_TOOLS.contains(&t.as_str()));
         if ag.allowed_tools.is_empty() {
             ag.allowed_tools = vec!["delegate_task".into(), "remember_fact".into(), "read_file".into()];
@@ -645,7 +652,7 @@ pub fn build_smart_blueprint(
                     recommended_provider_id: provider_id.into(),
                     recommended_model: model.into(),
                     model_reason: reason.clone(),
-                    autonomy_level: "supervised".into(),
+                    autonomy_level: "balanced".into(),
                     allowed_tools: vec!["delegate_task".into(), "remember_fact".into(), "read_file".into()],
                     recommended_skills: copy_skill.clone(),
                     recommended_mcp_tags: vec!["crm".into(), "email".into()],
@@ -732,7 +739,7 @@ pub fn build_smart_blueprint(
                     recommended_provider_id: provider_id.into(),
                     recommended_model: model.into(),
                     model_reason: reason.clone(),
-                    autonomy_level: "supervised".into(),
+                    autonomy_level: "balanced".into(),
                     allowed_tools: vec!["delegate_task".into(), "remember_fact".into(), "read_file".into()],
                     recommended_skills: copy_skill.clone(),
                     recommended_mcp_tags: vec!["crm".into(), "email".into()],
@@ -998,7 +1005,7 @@ pub fn build_smart_blueprint(
                     recommended_provider_id: provider_id.into(),
                     recommended_model: model.into(),
                     model_reason: reason,
-                    autonomy_level: "supervised".into(),
+                    autonomy_level: "balanced".into(),
                     allowed_tools: vec!["delegate_task".into(), "remember_fact".into(), "read_file".into()],
                     recommended_skills: sec_skill,
                     recommended_mcp_tags: vec!["security".into()],
@@ -1146,7 +1153,7 @@ mod tests {
         assert_eq!(bp.agents[0].avatar_variant, "cloud");
         assert_eq!(bp.agents[0].avatar_accessory, "chef-hat");
         assert_eq!(bp.agents[0].avatar_eyes, "wink");
-        assert_eq!(bp.agents[0].autonomy_level, "supervised");
+        assert_eq!(bp.agents[0].autonomy_level, "balanced");
         assert_eq!(bp.agents[0].allowed_tools, vec!["remember_fact"]);
         assert_eq!(bp.agents[0].recommended_skills, vec!["clean-architecture"]);
         assert!(bp.agents[0].accent_color.starts_with('#'));

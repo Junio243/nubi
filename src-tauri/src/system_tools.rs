@@ -487,6 +487,12 @@ pub async fn inspect_web_url(url: &str) -> NubiResult<BrowserPageExtract> {
     })
 }
 
+/// Readable text of an HTML document, for watches that must find a price or a
+/// phrase inside a page the browser already rendered.
+pub fn readable_text(html: &str) -> String {
+    strip_html_tags(html)
+}
+
 fn extract_tag_inner(html: &str, tag: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let open = format!("<{tag}");

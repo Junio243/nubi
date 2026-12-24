@@ -98,10 +98,119 @@ fn observation_matches(target: &MonitoringTarget, observation: &str) -> bool {
         return false;
     }
     let lower = observation.to_lowercase();
-    target
-        .conditions
-        .iter()
-        .any(|condition| lower.contains(&condition.to_lowercase()))
+    let values = prices(&lower);
+    target.conditions.iter().any(|condition| {
+        let needle = condition.to_lowercase();
+        if lower.contains(&needle) {
+            return true;
+        }
+        // A price watch reads "monitor until it drops below 300", which is a
+        // comparison, not a substring.
+        match threshold(&needle) {
+            Some((below, limit)) => values.iter().any(|value| {
+                if below {
+                    *value <= limit
+                } else {
+                    *value >= limit
+                }
+            }),
+            None => false,
+        }
+    })
+}
+
+/// Parses a condition such as "abaixo de 300", "under 1.299,90" or "> 1500"
+/// into `(wants_lower_value, limit)`.
+fn threshold(condition: &str) -> Option<(bool, f64)> {
+    const BELOW: &[&str] = &[
+        "abaixo de", "abaixo", "menor que", "menos de", "ate ", "até ",
+        "below", "under", "less than", "cheaper than", "<=", "<",
+    ];
+    const ABOVE: &[&str] = &[
+        "acima de", "acima", "maior que", "mais de", "above", "over",
+        "greater than", "more than", ">=", ">",
+    ];
+    // `>=`/`>` before `<=`/`<` so the two-character forms win.
+    let below = ABOVE.iter().all(|word| !condition.contains(word));
+    let matches_below = BELOW.iter().any(|word| condition.contains(word));
+    if !matches_below && below {
+        return None;
+    }
+    let digits: String = condition
+        .chars()
+        .map(|c| if c.is_ascii_digit() || c == '.' || c == ',' { c } else { ' ' })
+        .collect();
+    let raw = digits
+        .split_whitespace()
+        .find(|part| part.chars().any(|c| c.is_ascii_digit()))?;
+    let limit = normalize_number(raw)?;
+    Some((below, limit))
+}
+
+/// Best-effort numbers in a page: `R$ 1.299,90`, `$299.00`, `1 299,90`.
+fn prices(text: &str) -> Vec<f64> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut values = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len()
+            && (chars[i].is_ascii_digit() || matches!(chars[i], '.' | ',' | '\u{a0}' | ' '))
+        {
+            i += 1;
+        }
+        let raw: String = chars[start..i].iter().collect();
+        if let Some(value) = normalize_number(raw.trim()) {
+            values.push(value);
+        }
+    }
+    values
+}
+
+/// Turns a localized number into a float without guessing a currency.
+fn normalize_number(raw: &str) -> Option<f64> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let dots = cleaned.matches('.').count();
+    let commas = cleaned.matches(',').count();
+    let normalized = match (dots, commas) {
+        // 1.299,90 -> 1299.90
+        (d, c) if d > 0 && c > 0 => {
+            if cleaned.rfind(',') > cleaned.rfind('.') {
+                cleaned.replace('.', "").replace(',', ".")
+            } else {
+                cleaned.replace(',', "")
+            }
+        }
+        // 1,299 -> thousands when the tail has three digits
+        (0, 1) => {
+            let tail = cleaned.split(',').nth(1).unwrap_or("");
+            if tail.len() == 3 {
+                cleaned.replace(',', "")
+            } else {
+                cleaned.replace(',', ".")
+            }
+        }
+        (1, 0) => {
+            let tail = cleaned.split('.').nth(1).unwrap_or("");
+            if tail.len() == 3 {
+                cleaned.replace('.', "")
+            } else {
+                cleaned
+            }
+        }
+        _ => cleaned.replace(['.', ','], ""),
+    };
+    normalized.parse::<f64>().ok()
 }
 
 async fn execute_monitor(core: &NubiCore, target: &MonitoringTarget) -> NubiResult<String> {
@@ -150,8 +259,36 @@ async fn execute_monitor(core: &NubiCore, target: &MonitoringTarget) -> NubiResu
                     "Web monitors accept HTTPS, or HTTP on localhost".into(),
                 ));
             }
+            // Read the page through the live browser first: shops and marketplaces
+            // render prices with JavaScript, which a plain GET never sees.
+            let workspace = target
+                .configuration
+                .get("agentId")
+                .and_then(Value::as_str)
+                .and_then(|id| core.db.get_agent(id).ok())
+                .map(|agent| std::path::PathBuf::from(agent.workspace_path))
+                .unwrap_or_else(|| core.workspaces.base_dir().to_path_buf());
+            if let Ok(page) = crate::browser::run(
+                &workspace,
+                serde_json::json!({"op":"extract","url":url}),
+            )
+            .await
+            {
+                let title = page
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let html = page.get("html").and_then(Value::as_str).unwrap_or_default();
+                let text = crate::system_tools::readable_text(html);
+                return Ok(format!(
+                    "{} · {}",
+                    title,
+                    text.chars().take(4000).collect::<String>()
+                ));
+            }
             let page = crate::system_tools::inspect_web_url(url).await?;
-            Ok(format!("{} · {}", page.status_code, page.title))
+            Ok(format!("{} · {}", page.title, page.text_preview))
         }
         "gmail" | "gmail_labels" => {
             let value = crate::connectors::read(core, "gmail_labels").await?;
@@ -252,6 +389,50 @@ pub fn monitor_from_args(args: &Value) -> NubiResult<MonitoringTarget> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn watch(conditions: &[&str]) -> MonitoringTarget {
+        MonitoringTarget {
+            id: "m".into(),
+            name: "price".into(),
+            target_type: "web".into(),
+            configuration: json!({"url":"https://example.com"}),
+            conditions: conditions.iter().map(|c| c.to_string()).collect(),
+            frequency: "1h".into(),
+            last_check: None,
+            last_result: None,
+            alerts_enabled: true,
+        }
+    }
+
+    #[test]
+    fn price_conditions_compare_numbers_instead_of_matching_text() {
+        let target = watch(&["abaixo de 300"]);
+        assert!(observation_matches(
+            &target,
+            "Fone Bluetooth · R$ 249,90 à vista"
+        ));
+        assert!(!observation_matches(
+            &target,
+            "Fone Bluetooth · R$ 349,90 à vista"
+        ));
+    }
+
+    #[test]
+    fn percentage_and_currency_formats_are_read() {
+        assert_eq!(prices("USD 1,299.00"), vec![1299.0]);
+        assert_eq!(prices("R$ 1.299,90"), vec![1299.9]);
+        assert_eq!(prices("1 299,90"), vec![1299.9]);
+        assert_eq!(threshold("acima de 1.500"), Some((false, 1500.0)));
+        assert_eq!(threshold("under $299.90"), Some((true, 299.9)));
+        assert_eq!(threshold("free shipping"), None);
+    }
+
+    #[test]
+    fn text_conditions_still_match_the_page() {
+        let target = watch(&["em estoque"]);
+        assert!(observation_matches(&target, "Produto · Em estoque hoje"));
+        assert!(!observation_matches(&target, "Produto · Indisponível"));
+    }
 
     #[test]
     fn file_monitor_args_require_a_name() {
