@@ -202,19 +202,21 @@ pub fn decide(
     grant: Option<&str>,
     overwrite: bool,
 ) -> Decision {
-    match grant.map(str::trim) {
-        Some("deny") | Some("blocked") => return Decision::Deny,
-        Some("allow") | Some("always") => {
-            // A grant never authorizes a destructive command.
-            if tool == "run_command" && destructive_command(target) {
-                return Decision::Review("Destructive command");
-            }
-            return Decision::Allow;
-        }
-        _ => {}
-    }
-
     let mode = Autonomy::parse(&agent.autonomy_level);
+    if matches!(grant.map(str::trim), Some("deny") | Some("blocked")) {
+        return Decision::Deny;
+    }
+    // Supervised means "confirm every change", so a standing grant cannot silence
+    // it; the grant applies from balanced upwards.
+    if mode != Autonomy::Supervised
+        && matches!(grant.map(str::trim), Some("allow") | Some("always"))
+    {
+        // A grant never authorizes a destructive command.
+        if tool == "run_command" && destructive_command(target) {
+            return Decision::Review("Destructive command");
+        }
+        return Decision::Allow;
+    }
 
     if tool == "run_command" {
         return if destructive_command(target) {
@@ -359,16 +361,25 @@ mod tests {
 
     #[test]
     fn persisted_grants_remove_the_dialog() {
-        let a = agent("supervised");
+        let supervised = agent("supervised");
         assert!(matches!(
-            decide(&a, "run_command", "npm test", None, false),
+            decide(&supervised, "run_command", "npm test", None, false),
             Decision::Review(_)
         ));
+        // Supervised keeps asking even when a grant exists.
+        assert!(matches!(
+            decide(&supervised, "run_command", "npm test", Some("allow"), false),
+            Decision::Review(_)
+        ));
+        let balanced = agent("balanced");
         assert_eq!(
-            decide(&a, "run_command", "npm test", Some("allow"), false),
+            decide(&balanced, "run_command", "npm test", Some("allow"), false),
             Decision::Allow
         );
-        assert_eq!(decide(&a, "telegram", "send", Some("deny"), false), Decision::Deny);
+        assert_eq!(
+            decide(&balanced, "telegram", "send", Some("deny"), false),
+            Decision::Deny
+        );
     }
 
     #[test]

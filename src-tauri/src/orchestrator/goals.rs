@@ -1371,11 +1371,18 @@ mod tests {
                 assert_eq!(result["cancelled"], false);
             }
         }
-        // The grant now covers this tool: a third call never waits for the dialog.
+        // In balanced mode with a stored grant the same call never waits again.
+        let mut balanced = a.clone();
+        balanced.autonomy_level = "balanced".into();
+        let balanced = core
+            .db
+            .update_agent(&balanced.id, serde_json::from_value(json!(balanced)).unwrap())
+            .unwrap();
+        core.db.remember_tool_grant("run_command").unwrap();
         let d: Action =
             serde_json::from_value(json!({"action":"run_command","command":"echo GRANTED"})).unwrap();
         let out = core
-            .step(&a, &d, None, &[], 0, &CancelToken::default())
+            .step(&balanced, &d, None, &[], 0, &CancelToken::default())
             .await
             .unwrap();
         assert!(out.contains("GRANTED"));
