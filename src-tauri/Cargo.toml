@@ -56,7 +56,7 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "sync-s
 sysinfo = "0.32"
 arboard = "3.4"
 screenshots = "0.8"
-png = "0.17"
+png = "0.18"
 thiserror = "2"
 which = "7"
 portable-pty = "0.9.0"

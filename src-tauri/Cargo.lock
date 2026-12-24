@@ -2893,7 +2893,7 @@ dependencies = [
  "libc",
  "once_cell",
  "pbkdf2",
- "png 0.17.16",
+ "png 0.18.1",
  "portable-pty",
  "rand 0.8.8",
  "reqwest 0.12.28",
