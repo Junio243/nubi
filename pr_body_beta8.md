@@ -52,12 +52,24 @@ e toda chamada relevante abria um diálogo de 120 s que, ao expirar, descartava 
 - `tsc --noEmit`, Vitest 34/34, `npm run build`, `node --check` no worker.
 - `src-tauri/target/debug/nubi.exe` compilado e aberto; interface inspecionada por captura de tela.
 
+## Teste com provedor real
+
+Com autorização do usuário, o daemon rodou sobre o diretório de dados real e o laço foi exercitado de ponta a ponta.
+
+- `moonshotai/kimi-k3.1-pro`: o provedor aceitou a requisição e não respondeu em 120 s. Nubi parou e explicou o motivo
+  em vez de inventar resposta.
+- `qwen/qwen4-35b-a3b`: o agente abriu páginas no navegador ao vivo, consultou a API pública, escreveu um script e
+  esgotou o orçamento de ferramentas. O turno terminava em "Budget reached or no progress" e descartava tudo o que havia
+  sido verificado.
+- Com a correção deste PR, a mesma execução devolveu uma resposta de 3.603 caracteres com seção "## Recomendação"; o log
+  de auditoria mostra três `intelligent_navigate` concluídos como `verified` antes dela.
+
 ## O que NÃO foi verificado
 
-- Laço completo com LLM real: há um provedor `openai-compatible` configurado nesta máquina, mas não havia autorização
-  explícita para gastar requisições nele, e nenhum modelo local está em execução.
-- Smart App Control do Windows bloqueia intermitentemente o binário de teste recém-compilado (`os error 4551`); a suíte
-  completa roda no CI.
+- A qualidade das URLs citadas no texto final (o recorte inspecionado não incluía os links).
+- Comportamento com provedores que nunca respondem (só o caso de 120 s foi observado).
+- Smart App Control do Windows bloqueia intermitentemente binários recém-compilados nesta máquina (o daemon recém-
+  compilado chegou a ficar inexecutável); a suíte completa roda no CI.
 - A casa 3D e os companheiros continuam como estavam no PR #27; nenhuma interação nova entre agentes foi adicionada.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

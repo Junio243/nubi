@@ -173,9 +173,22 @@ com números no formato `R$ 1.299,90` e `USD 1,299.00`.
 **Validação desta etapa:** `cargo check` e `cargo test --lib` com 114 aprovados e 2 ignorados (rede); `tsc --noEmit`;
 Vitest 34/34; `npm run build`; `node --check` no worker. O binário `src-tauri/target/debug/nubi.exe` abriu a janela com
 o `vite` em 1420 e a interface foi inspecionada por captura de tela (Central Nubi, casa 3D com os companheiros).
-Não foi possível testar com um provedor real: não há credenciais autorizadas nesta máquina, e nenhum modelo local
-(Ollama/LM Studio) está em execução. O caminho de busca foi validado até a fonte; o laço completo com LLM fica para CI
-e para a primeira execução com credencial.
+**Teste com provedor real (autorizado pelo usuário).** O daemon foi aberto com o diretório de dados real e um token
+local, e o laço foi exercitado de ponta a ponta. Primeira tentativa com `moonshotai/kimi-k3.1-pro`: o provedor aceitou
+a requisição e não devolveu nada em 120 s; o erro apresentado ao usuário foi explícito e acionável, sem inventar
+resposta. Com `qwen/qwen4-35b-a3b` o agente trabalhou de verdade: abriu páginas no navegador ao vivo, consultou a API
+pública, escreveu um script e gastou o orçamento de ferramentas. Nessa primeira execução o turno terminou em
+"Budget reached or no progress" — tudo o que havia sido verificado era descartado.
+
+Isso motivou a mudança descrita abaixo: esgotar rodadas, ferramentas ou tokens agora encerra o turno com a melhor
+resposta que o agente consegue sustentar, com ferramentas desligadas, em vez de um erro. A verificação seguinte, com o
+mesmo modelo, devolveu uma resposta real de 3.603 caracteres com seção "## Recomendação"; o log de auditoria mostra três
+`intelligent_navigate` concluídos como `verified` antes dela, ou seja, a resposta veio de páginas que o agente abriu e
+leu. O orçamento `balanced` passou a 32 ferramentas / 90k tokens / 15 min, porque uma pesquisa real precisa de uma dúzia
+de consultas.
+
+Ainda não verificado: a qualidade da citação final (o recorte impresso não inclui as URLs) e o comportamento com
+provedores lentos que nunca respondem.
 
 **Nota de ambiente:** o Windows Smart App Control bloqueia intermitentemente o binário de teste recém-compilado
 (`os error 4551`); as execuções registradas acima passaram, e a suíte completa roda no CI multi-plataforma.
