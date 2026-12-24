@@ -170,7 +170,7 @@ e contra uma resposta ao vivo do bing.com.
 renderizam preço em JavaScript) e as condições aceitam comparação: `abaixo de`, `menor que`, `below`, `under`, `<`, `>`,
 com números no formato `R$ 1.299,90` e `USD 1,299.00`.
 
-**Validação desta etapa:** `cargo check` e `cargo test --lib` com 113 aprovados e 2 ignorados (rede); `tsc --noEmit`;
+**Validação desta etapa:** `cargo check` e `cargo test --lib` com 114 aprovados e 2 ignorados (rede); `tsc --noEmit`;
 Vitest 34/34; `npm run build`; `node --check` no worker. O binário `src-tauri/target/debug/nubi.exe` abriu a janela com
 o `vite` em 1420 e a interface foi inspecionada por captura de tela (Central Nubi, casa 3D com os companheiros).
 Não foi possível testar com um provedor real: não há credenciais autorizadas nesta máquina, e nenhum modelo local

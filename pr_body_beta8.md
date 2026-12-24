@@ -46,7 +46,7 @@ e toda chamada relevante abria um diálogo de 120 s que, ao expirar, descartava 
 
 ## Validação
 
-- `cargo test --lib`: **113 aprovados, 0 falhas, 2 ignorados** (rede).
+- `cargo test --lib`: **114 aprovados, 0 falhas, 2 ignorados** (rede).
 - Teste com marcação real capturada do Bing (`src-tauri/tests/fixtures/bing-sample.html`) e teste ao vivo (ignorado) contra
   `bing.com`.
 - `tsc --noEmit`, Vitest 34/34, `npm run build`, `node --check` no worker.
