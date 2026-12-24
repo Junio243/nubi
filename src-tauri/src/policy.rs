@@ -206,6 +206,12 @@ pub fn decide(
     if matches!(grant.map(str::trim), Some("deny") | Some("blocked")) {
         return Decision::Deny;
     }
+    // Creating, pausing or deleting an automation changes what Nubi does on its own
+    // later. That is a standing decision, so it is confirmed instance by instance in
+    // every mode — a one-off grant must not turn into "you may rewrite my schedule".
+    if matches!(tool, "create_schedule" | "manage_schedule") {
+        return Decision::Review("Changes what Nubi does on its own");
+    }
     // Supervised means "confirm every change", so a standing grant cannot silence
     // it; the grant applies from balanced upwards.
     if mode != Autonomy::Supervised
@@ -344,6 +350,21 @@ mod tests {
             decide(&a, "write_file", "app.rs", None, true),
             Decision::Review(_)
         ));
+    }
+
+    #[test]
+    fn schedule_changes_are_always_confirmed() {
+        for mode in ["supervised", "balanced", "autonomous"] {
+            let a = agent(mode);
+            assert!(matches!(
+                decide(&a, "manage_schedule", "pause: relatório", Some("allow"), false),
+                Decision::Review(_)
+            ));
+            assert!(matches!(
+                decide(&a, "create_schedule", "daily 08:00", None, false),
+                Decision::Review(_)
+            ));
+        }
     }
 
     #[test]
