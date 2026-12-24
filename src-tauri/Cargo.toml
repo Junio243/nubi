@@ -44,6 +44,8 @@ chrono = { version = "0.4", features = ["serde"] }
 once_cell = "1"
 aes-gcm = "0.10"
 sha2 = "0.10"
+urlencoding = "2"
+url = "2"
 # Vault key derivation for the file fallback (OS keychain holds the master key when present).
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # Constant-time token comparison for the remote gateway bearer check.

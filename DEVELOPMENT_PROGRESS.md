@@ -80,6 +80,63 @@ Testes: Compilação bem-sucedida, 79 testes Rust passando (1 ignorado - GitHub 
 7. **Exportação Automática** (6 arquivos .md no workspace)
 8. **APIs RPC Completas** (8 comandos de memória cognitiva)
 
+## Etapa 26 — Início da Beta 7: Navegador Inteligente Avançado
+Branch `feat/nubi-beta7-intelligent-browser` criada a partir da main (v0.1.0-beta.6).
+
+**Objetivo:** Evoluir o navegador Playwright compartilhado da Beta 5/6 para um sistema de navegação inteligente com:
+- Pesquisa real em múltiplos mecanismos (Google, Bing, DuckDuckGo, Brave)
+- Navegação entre sites com follow-links e paginação
+- Leitura de páginas dinâmicas com aguardos inteligentes
+- Análise visual via modelos multimodais compatíveis
+- Captura de tela estruturada
+- Download e organização de arquivos
+- Sessões persistentes com recuperação de falhas
+- Referências e citações verificáveis
+- Controle manual pelo usuário
+
+**Arquivos a criar/modificar:**
+- `src-tauri/src/intelligent_browser.rs` (novo - motor de busca multi-engine + análise)
+- `src-tauri/browser/worker.cjs` (evolução - ações avançadas de navegação)
+- `src-tauri/src/browser.rs` (integração com novo motor)
+- `src-tauri/src/orchestrator/goals.rs` (novas tools de busca/navegação)
+- `src-tauri/src/gateway.rs` (novos comandos RPC)
+
+## Etapa 26.1 — Navegador Inteligente: Core Implementado
+- Criado `intelligent_browser.rs` (~900 linhas) com:
+  - Busca multi-engine (Google, Bing, DuckDuckGo, Brave, Startpage)
+  - Agregação e deduplicação de resultados com ranking por consenso
+  - Cache de resultados com TTL configurável
+  - Extração estruturada de páginas (metadados, links, imagens, tabelas)
+  - Geração de citações verificáveis
+  - Sessões persistentes com histórico de busca e URLs visitadas
+- Adicionado ao `NubiCore` e gateway RPC
+- Novas tools: `intelligent_search`, `intelligent_navigate`, `intelligent_browser_session`
+- Integração com `orchestrator/goals.rs` para uso por agentes
+
+**Próximo:** Evoluir `browser/worker.cjs` para ações avançadas de navegação (follow links, paginação, scroll infinito, interação visual)
+
+## Etapa 27 — Correção de compilação da Beta 7 e unificação inicial
+A CI do PR #25 falhou por três causas reais em `intelligent_browser.rs`: `RwLockReadGuard` atravessando `.await` (futuro não-`Send`), uso de `all_results` após move, e o handler Axum derivado disso. Os guards agora são clonados antes do await.
+
+O navegador inteligente passou a usar o worker Playwright (`op: extract`) quando a sessão tem workspace, com fallback HTTPS explícito. URLs com credencial, HTTP, loopback e redes privadas são recusadas. Citações nascem `pending` até a página ser lida.
+
+Memória: a extração tenta um provedor autorizado e só cai no heurístico se o modelo não devolver fatos. Segredos continuam bloqueados. SOUL.md e HEARTBEAT.md passam a ser exportados pelo IdentityManager.
+
+Runtimes: descoberta de Grok CLI (`grok -p`), Kimi Code (`kimi -p`) e Antigravity (`agy -p`), sem presumir que assinatura de chat inclui API. Skills `SKILL.md` locais podem ser descobertas e só são instaladas com confirmação.
+
+A família de personagens agora inclui Pebble; `owl` permanece como alias legado. O Launcher oferece casa 3D e modo profissional.
+
+Próximo: follow-links/paginação no worker, verificação independente de resultados de objetivo, e validação no aplicativo instalado.
+
+## Etapa 28 — Navegação contínua, verificação independente e aprendizado procedural
+O worker Playwright passou a aceitar `follow`, `paginate` e `scroll`, com espera por conteúdo dinâmico e recusa de destinos privados. O navegador inteligente resolve DNS antes de navegar, só segue links HTTPS públicos já extraídos da página atual e marca citações como `verified` apenas depois de ler a página.
+
+Antes de `finish`, o executor relê arquivos e PDFs citados nos recibos. A consolidação de memória agora registra padrões procedurais a partir de tarefas concluídas ou falhas, sem guardar segredos. `USER.md` é preenchido com fatos semânticos já consentidos.
+
+Validação desta etapa: `cargo test --lib` com 91 aprovados e 1 ignorado; `tsc --noEmit`; Vitest 34/34; `node --test e2e/browser-acceptance.cjs` com 3 testes Playwright, incluindo follow/paginate/scroll. O aplicativo instalado em `%LOCALAPPDATA%\Nubi\nubi.exe` abriu a janela e respondeu `/api/health`. O binário atual `src-tauri/target/debug/nubi.exe` também abriu. O daemon atual listou 14 provedores, recusou RPC sem token, recusou instalação de skill sem confirmação e diagnosticou CLIs ausentes (Grok, Kimi, Antigravity, Codex) sem tratá-las como prontas. GitHub CLI respondeu `--version` e `gh auth status`. Grok, Kimi, Antigravity, Codex, Claude, Gemini, Ollama e LM Studio não estavam instalados ou em execução nesta máquina.
+
+Próximo: validar follow-links em páginas HTTPS públicas autorizadas e ampliar a casa 3D com interações entre agentes.
+
 ---
 
 # Nubi beta.4 — diário de engenharia

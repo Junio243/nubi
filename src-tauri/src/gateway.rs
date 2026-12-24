@@ -206,7 +206,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         "temporary_message"=>{
             let agent=core.db.get_agent(&req_str(&args,"agentId")?)?;
             let p=core.db.get_provider(&agent.provider_id,|k|core.vault.has_secret(k))?;
-            if !matches!(p.id.as_str(),"ollama"|"openai-compatible"|"lm-studio"|"grok"){
+            if !matches!(p.id.as_str(),"ollama"|"openai-compatible"|"lm-studio"|"grok"|"kimi-code"){
                 return Err(NubiError::Validation("Temporary chat needs an HTTP provider".into()))
             }
             let input=req_str(&args,"content")?;
@@ -689,6 +689,57 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             core.db.toggle_skill_install(&id, installed)?;
             Ok(json!({ "installed": installed }))
         }
+        "discover_local_skills" => {
+            let workspaces = core
+                .db
+                .list_agents()?
+                .into_iter()
+                .map(|a| std::path::PathBuf::from(a.workspace_path))
+                .collect::<Vec<_>>();
+            let roots = crate::skills::default_skill_roots(&core.app_data_dir, &workspaces);
+            Ok(serde_json::to_value(crate::skills::discover_skill_files(&roots))?)
+        }
+        "install_local_skill" => {
+            let confirmed = args.get("confirm").and_then(Value::as_bool).unwrap_or(false);
+            if !confirmed {
+                return Err(NubiError::PermissionDenied(
+                    "Explicit confirmation is required before installing a discovered skill.".into(),
+                ));
+            }
+            let path = req_str(&args, "path")?;
+            let skill_path = std::path::PathBuf::from(&path);
+            let canonical = skill_path.canonicalize().map_err(|_| {
+                NubiError::NotFound("Skill file was not found.".into())
+            })?;
+            let workspaces = core
+                .db
+                .list_agents()?
+                .into_iter()
+                .map(|a| std::path::PathBuf::from(a.workspace_path))
+                .collect::<Vec<_>>();
+            let roots = crate::skills::default_skill_roots(&core.app_data_dir, &workspaces);
+            let allowed = roots.iter().any(|root| {
+                root.canonicalize()
+                    .ok()
+                    .map(|r| canonical.starts_with(r))
+                    .unwrap_or(false)
+            });
+            if !allowed {
+                return Err(NubiError::PermissionDenied(
+                    "Skill path is outside the allowed discovery roots.".into(),
+                ));
+            }
+            let text = std::fs::read_to_string(&canonical)?;
+            let discovered = crate::skills::parse_skill_md(&text, &canonical, "local-skill-md")
+                .ok_or_else(|| NubiError::Validation("SKILL.md could not be parsed.".into()))?;
+            let created = core.db.create_custom_skill(
+                &discovered.name,
+                &discovered.description,
+                &discovered.instructions,
+                vec!["skill-md".into(), discovered.source],
+            )?;
+            Ok(serde_json::to_value(created)?)
+        }
         "create_skill" => {
             let name = req_str(&args, "name")?;
             let description = req_str(&args, "description")?;
@@ -1134,6 +1185,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let workspace_path = core.workspaces.base_dir().join("memory-export");
             std::fs::create_dir_all(&workspace_path)?;
             core.memory.export_memory_files(&workspace_path, agent_id.as_deref())?;
+            core.identity.export_identity_files(&workspace_path)?;
             Ok(json!({ "exported": true, "path": workspace_path.to_string_lossy() }))
         }
         "cognitive_memory_consolidate" => {
@@ -1215,6 +1267,75 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .memory
                 .semantic_search(&vector, agent_id.as_deref(), 12)?;
             Ok(serde_json::to_value(results)?)
+        }
+        // Intelligent Browser (Beta 7)
+        "intelligent_browser_create_session" => {
+            let workspace_root = req_str(&args, "workspaceRoot")?;
+            let config = args.get("config").cloned().and_then(|v| serde_json::from_value(v).ok());
+            let session = core.intelligent_browser.create_session(&workspace_root, config)?;
+            Ok(serde_json::to_value(session)?)
+        }
+        "intelligent_browser_get_session" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let session = core.intelligent_browser.get_session(&session_id);
+            Ok(serde_json::to_value(session)?)
+        }
+        "intelligent_browser_delete_session" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let deleted = core.intelligent_browser.delete_session(&session_id);
+            Ok(json!({ "deleted": deleted }))
+        }
+        "intelligent_browser_search" => {
+            let query = req_str(&args, "query")?;
+            let engines = args.get("engines").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().and_then(crate::intelligent_browser::SearchEngine::from_str)).collect::<Vec<_>>());
+            let max_results = args.get("maxResults").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let max_pages = args.get("maxPages").and_then(|v| v.as_u64()).map(|v| v as u32);
+            
+            let results = core.intelligent_browser.search(&query, engines, max_results, max_pages).await?;
+            Ok(serde_json::to_value(results)?)
+        }
+        "intelligent_browser_navigate" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let url = req_str(&args, "url")?;
+            let analysis = core.intelligent_browser.navigate_and_analyze(&session_id, &url).await?;
+            Ok(serde_json::to_value(analysis)?)
+        }
+        "intelligent_browser_follow" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let href = opt_str(&args, "href");
+            let text = opt_str(&args, "text");
+            let analysis = core
+                .intelligent_browser
+                .follow_link(&session_id, href.as_deref(), text.as_deref())
+                .await?;
+            Ok(serde_json::to_value(analysis)?)
+        }
+        "intelligent_browser_paginate" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let selector = opt_str(&args, "selector");
+            let analysis = core
+                .intelligent_browser
+                .paginate(&session_id, selector.as_deref())
+                .await?;
+            Ok(serde_json::to_value(analysis)?)
+        }
+        "intelligent_browser_scroll" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let steps = args.get("steps").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let analysis = core.intelligent_browser.scroll_page(&session_id, steps).await?;
+            Ok(serde_json::to_value(analysis)?)
+        }
+        "intelligent_browser_add_citation" => {
+            let session_id = req_str(&args, "sessionId")?;
+            let citation: crate::intelligent_browser::Citation = serde_json::from_value(args.get("citation").cloned().unwrap_or(Value::Null))?;
+            core.intelligent_browser.add_citation(&session_id, citation)?;
+            Ok(json!({ "added": true }))
+        }
+        "intelligent_browser_generate_citations" => {
+            let results: crate::intelligent_browser::AggregatedSearchResults = serde_json::from_value(args.get("results").cloned().unwrap_or(Value::Null))?;
+            let max_citations = args.get("maxCitations").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+            let citations = core.intelligent_browser.generate_citations(&results, max_citations);
+            Ok(serde_json::to_value(citations)?)
         }
         other => Err(NubiError::Validation(format!(
             "Unknown RPC command: {other}"

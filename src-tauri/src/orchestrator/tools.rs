@@ -24,6 +24,12 @@ pub(super) const CATALOG: &[ToolSpec] = &[
     ToolSpec { name: "recall", permission: "remember_fact", parameters: "content" },
     ToolSpec { name: "run_command", permission: "terminal_exec", parameters: "command" },
     ToolSpec { name: "browser", permission: "browser_inspect", parameters: "arguments {url: HTTPS or localhost HTTP, steps: [{op, selector?, value?, file?, url?, index?}]}. Ops: read, inspect, click, fill, select, search, tab, switch, manual, upload, download, screenshot, verify. CSS selectors. End in verify(expected text as value), read, inspect, screenshot or download. Verify after clicks. Same origin. Manual for authentication." },
+    ToolSpec { name: "intelligent_search", permission: "browser_inspect", parameters: "query, engines?, max_results?, max_pages?. Multi-engine search with aggregated results from Google, Bing, DuckDuckGo, Brave. Returns ranked, deduplicated results with citations." },
+    ToolSpec { name: "intelligent_navigate", permission: "browser_inspect", parameters: "url (HTTPS or localhost HTTP), session_id?. Opens the URL in the shared Playwright session and extracts structured content." },
+    ToolSpec { name: "intelligent_browser_session", permission: "browser_inspect", parameters: "workspace_root?, config?. Create or get persistent browser session for intelligent navigation." },
+    ToolSpec { name: "intelligent_follow", permission: "browser_inspect", parameters: "session_id, href?, text?. Follow a public HTTPS link already found on the current page." },
+    ToolSpec { name: "intelligent_paginate", permission: "browser_inspect", parameters: "session_id, selector?. Click the next-page control and extract the new page." },
+    ToolSpec { name: "intelligent_scroll", permission: "browser_inspect", parameters: "session_id, steps?. Scroll the current page to load additional dynamic content." },
     ToolSpec { name: "create_pdf", permission: "write_file", parameters: "path (plain filename.pdf), content" },
     ToolSpec { name: "browser_inspect", permission: "browser_inspect", parameters: "path (HTTPS URL, or HTTP on localhost)" },
     ToolSpec { name: "github_list", permission: "github_action", parameters: "path (owner/repo)" },
@@ -41,8 +47,6 @@ pub(super) const CATALOG: &[ToolSpec] = &[
     ToolSpec { name: "manage_schedule", permission: "automation", parameters: "title (exact name), arguments {op: pause/resume/delete}" },
     ToolSpec { name: "list_schedules", permission: "automation", parameters: "" },
     ToolSpec { name: "propose_skill", permission: "remember_fact", parameters: "title (skill name), content (instructions), plan (short description). The skill is stored only after the user approves the proposal." },
-    ToolSpec { name: "intelligent_search", permission: "browser_inspect", parameters: "content (query). Searches the live Playwright session across engines and returns ranked citations." },
-    ToolSpec { name: "intelligent_navigate", permission: "browser_inspect", parameters: "path (HTTPS URL or localhost HTTP). Opens the URL in the shared Playwright session and extracts structured content." },
 ];
 
 pub(super) fn permission_for(name: &str) -> Option<&'static str> {
@@ -247,6 +251,51 @@ fn native_parameters(name: &str) -> Value {
         "gmail" | "calendar" | "drive" | "github" | "telegram" | "discord" => {
             object_schema(arguments, &["arguments"])
         }
+        "intelligent_search" => object_schema(
+            json!({
+                "query":{"type":"string"},
+                "engines":{"type":"array","items":{"type":"string","enum":["google","bing","duckduckgo","brave","startpage"]}},
+                "max_results":{"type":"number"},
+                "max_pages":{"type":"number"}
+            }),
+            &["query"],
+        ),
+        "intelligent_navigate" => object_schema(
+            json!({
+                "session_id":{"type":"string"},
+                "url":{"type":"string"}
+            }),
+            &["session_id","url"],
+        ),
+        "intelligent_browser_session" => object_schema(
+            json!({
+                "workspace_root":{"type":"string"},
+                "config":{"type":"object"}
+            }),
+            &[],
+        ),
+        "intelligent_follow" => object_schema(
+            json!({
+                "session_id":{"type":"string"},
+                "href":{"type":"string"},
+                "text":{"type":"string"}
+            }),
+            &["session_id"],
+        ),
+        "intelligent_paginate" => object_schema(
+            json!({
+                "session_id":{"type":"string"},
+                "selector":{"type":"string"}
+            }),
+            &["session_id"],
+        ),
+        "intelligent_scroll" => object_schema(
+            json!({
+                "session_id":{"type":"string"},
+                "steps":{"type":"number"}
+            }),
+            &["session_id"],
+        ),
         _ => object_schema(json!({}), &[]),
     }
 }

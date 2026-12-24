@@ -467,7 +467,7 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
 
-        // 1. Seed all 12 official provider adapters if absent
+        // 1. Seed all official provider adapters if absent
         let default_providers = vec![
             (
                 "openai-codex",
@@ -502,12 +502,12 @@ impl Database {
             (
                 "grok",
                 "xAI Grok",
-                "cloud_api",
-                "api_key",
+                "cli_agent",
+                "cli_account",
                 "https://api.x.ai/v1",
-                "",
-                "grok-3-mini",
-                "https://docs.x.ai",
+                "grok",
+                "grok-4.7",
+                "https://docs.x.ai/build/overview",
             ),
             (
                 "hermes-agent",
@@ -589,6 +589,26 @@ impl Database {
                 "gpt-4o-mini",
                 "https://platform.openai.com/docs/api-reference/chat",
             ),
+            (
+                "kimi-code",
+                "Kimi Code",
+                "cli_agent",
+                "cli_account",
+                "https://api.moonshot.ai/v1",
+                "kimi",
+                "kimi-k2.5",
+                "https://moonshotai.github.io/kimi-code/en/",
+            ),
+            (
+                "antigravity",
+                "Google Antigravity",
+                "cli_agent",
+                "cli_account",
+                "https://antigravity.google",
+                "agy",
+                "antigravity-default",
+                "https://antigravity.google/docs/cli/reference/",
+            ),
         ];
 
         for (id, name, cat, auth, url, bin, model, docs) in default_providers {
@@ -599,6 +619,10 @@ impl Database {
                 params![id, name, cat, auth, url, bin, model, docs],
             )?;
         }
+        conn.execute(
+            "UPDATE providers SET binary_command='grok', official_docs_url='https://docs.x.ai/build/overview' WHERE id='grok' AND (binary_command='' OR binary_command IS NULL)",
+            [],
+        )?;
 
         // 3. Seed official discoverable Skills catalog
         let skill_count: i64 =
@@ -714,7 +738,7 @@ impl Database {
                     "Clube de Estudos & Pesquisa",
                     "Tutor didático e assistente de resumos rápidos com flashcards e quizzes.",
                     "estudos",
-                    "owl",
+                    "pebble",
                     "#66B2FF",
                     serde_json::json!({
                         "prompt": "Quero uma equipe de IAs para me ajudar a estudar, criar resumos simples, montar revisões diárias e responder dúvidas com exemplos."
@@ -2192,7 +2216,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn price(id:&str)->f64{match id {"ollama"|"lm-studio"=>0.0,"claude-code"=>0.0045,"openai-codex"|"openai-compatible"|"github-copilot"|"cursor"=>0.0025,"gemini"=>0.0012,"grok"=>0.003,_=>0.002}}
+    pub fn price(id:&str)->f64{match id {"ollama"|"lm-studio"=>0.0,"claude-code"=>0.0045,"openai-codex"|"openai-compatible"|"github-copilot"|"cursor"=>0.0025,"gemini"=>0.0012,"grok"=>0.003,"kimi-code"=>0.002,"antigravity"=>0.002,_=>0.002}}
     pub fn save_checkpoint(&self,id:&str,room:&str,data:&str)->NubiResult<()>{
         self.conn.lock().unwrap().execute("INSERT OR REPLACE INTO goal_runs VALUES (?1,?2,?3,?4)",params![id,room,data,Utc::now().to_rfc3339()])?;
         Ok(())
@@ -2554,7 +2578,9 @@ mod tests {
         let db = Database::open(&tmp.path().join("nubi.sqlite"), &ws).unwrap();
 
         let providers = db.list_providers(|_| false).unwrap();
-        assert_eq!(providers.len(), 12);
+        assert_eq!(providers.len(), 14);
+        assert!(providers.iter().any(|provider| provider.id == "kimi-code"));
+        assert!(providers.iter().any(|provider| provider.id == "antigravity"));
 
         let agents = db.list_agents().unwrap();
         assert!(agents.is_empty());

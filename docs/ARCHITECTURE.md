@@ -10,12 +10,12 @@ This document describes the code as it is. When the two disagree, the code wins 
 
 ## 1. Design Philosophy
 
-Nubi is a **local-first, lightweight desktop app** for working alongside a small team of AI agents on Windows, Linux and macOS.
+Nubi is a **local-first desktop workspace** for working alongside a small team of AI agents on Windows, Linux and macOS. Quality of autonomy, memory, browsing and 3D companions takes priority over a hard low-RAM budget; limits stay configurable.
 
-1. **Low memory and CPU footprint, no dedicated GPU:**
-   - The UI renders in the system WebView through **Tauri 2** (WebView2 on Windows, WebKitGTK on Linux, WKWebView on macOS) instead of a bundled Chromium.
+1. **Native shell, real companions, configurable cost:**
+   - The UI renders in the system WebView through **Tauri 2** (WebView2 on Windows, WebKitGTK on Linux, WKWebView on macOS).
    - The core — orchestration, SQLite persistence, provider streaming, subprocess handling, the scheduler loop and the remote gateway — runs in asynchronous **Rust (`tokio`)**.
-   - The mascot and the avatars are inline SVG moved by CSS `transform`/`opacity` animations, with a `prefers-reduced-motion` fallback.
+   - Companions render in Three.js when WebGL is available, with SVG fallback and `prefers-reduced-motion`.
 
 2. **No simulated features, no decorative buttons:**
    - Every control in the UI calls a real Rust command or reacts to a real backend event.
@@ -94,7 +94,7 @@ SQLite in WAL mode with foreign keys, through `rusqlite` with the `bundled` feat
 | Table | Purpose |
 | :--- | :--- |
 | `agents` | Name, role, personality, avatar (variant, accessory, eyes), accent color, provider and model, workspace path, autonomy level, allowed tools, current status and mood |
-| `providers` | The 12 adapters: category, auth mode, base URL, CLI command, default model, enabled flag, last probe status, idle timeout in seconds |
+| `providers` | Official adapters including Codex, Claude Code, Gemini, Grok, Kimi Code, Antigravity, OpenCode, Hermes, Copilot, Cursor, ZCode, Ollama, LM Studio and OpenAI-compatible endpoints |
 | `rooms`, `messages` | 1:1 and team rooms, and their messages with token counts and a JSON metadata column |
 | `memories`, `memories_fts` | Team memory with an FTS5 full-text index |
 | `tasks` | Delegated and parallel tasks with status, output and parallel group |

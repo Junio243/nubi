@@ -133,7 +133,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
 
     await expect(page.getByTestId("agent-card-Zephyr")).toBeVisible();
 
-    // 3. Navigate to AI Providers and verify all 12 official adapters are listed
+    // 3. Navigate to AI Providers and verify official adapters are listed
     await page.getByTestId("nav-integrations").click();
     for (const providerId of [
       "openai-codex",
@@ -148,6 +148,8 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
       "ollama",
       "lm-studio",
       "openai-compatible",
+      "kimi-code",
+      "antigravity",
     ]) {
       await expect(page.getByTestId(`provider-card-${providerId}`)).toBeVisible();
     }

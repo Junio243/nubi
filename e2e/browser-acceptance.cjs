@@ -32,6 +32,10 @@ test("dynamic local page, form, two tabs, file picker, download and screenshot",
  assert.equal(fs.readFileSync(path.join(root,"report.txt"),"utf8"),"receipt");
  assert.equal(fs.readFileSync(path.join(root,"screen.png")).subarray(1,4).toString(),"PNG");
  await runPersistent({op:"navigate",url},root,true);
+ const extracted=await runPersistent({op:"extract",url},root,true);
+ assert.ok(extracted.html.includes("NubiTwonote.txt")||extracted.html.includes("Go"));
+ const scrolled=await runPersistent({op:"scroll",steps:1},root,true);
+ assert.ok(scrolled.html.includes("<html")||scrolled.html.includes("Go"));
  await runPersistent({url,steps:[
   {op:"fill",selector:"#q",value:"Persistent"},
   {op:"select",selector:"#kind",value:"Two"},
@@ -97,6 +101,33 @@ test("persistent browser worker keeps one session over its JSON-lines process pr
  assert.ok(interacted.observations.includes("Shared"));
  const snapshot=await request({op:"snapshot"});
  assert.ok(snapshot.observations[0].includes("Shared"));
+ const extracted=await request({op:"extract",url});
+ assert.ok(extracted.html.includes("Shared")||extracted.html.includes("Go"));
  child.stdin.end();
  await new Promise(resolve=>child.once("close",resolve));
+});
+
+test("follow, paginate and scroll stay on authorized pages",async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"nubi-browser-nav-"));
+ const server=http.createServer((req,res)=>{
+  res.setHeader("Content-Type","text/html");
+  if(req.url.startsWith("/page2")) res.end(`<main>Second page receipt</main><a rel="next" href="/page3">Next</a>`);
+  else if(req.url.startsWith("/page3")) res.end(`<main>Third page receipt</main>`);
+  else if(req.url.startsWith("/guide")) res.end(`<main>Guide receipt</main>`);
+  else res.end(`<main>First page</main><a href="/guide">Guide</a><a rel="next" href="/page2">Next</a><div style="height:2400px">scroll room</div>`);
+ });
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+ t.after(()=>server.close());
+ t.after(()=>closeSessions());
+ const origin="http://127.0.0.1:"+server.address().port;
+ await runPersistent({op:"extract",url:origin+"/"},root,true);
+ const followed=await runPersistent({op:"follow",url:origin+"/guide"},root,true);
+ assert.ok(followed.html.includes("Guide receipt"));
+ await runPersistent({op:"extract",url:origin+"/"},root,true);
+ const paged=await runPersistent({op:"paginate"},root,true);
+ assert.ok(paged.html.includes("Second page receipt"));
+ const scrolled=await runPersistent({op:"scroll",steps:2},root,true);
+ assert.ok(scrolled.html.includes("Second page receipt")||scrolled.html.includes("scroll"));
+ await assert.rejects(runPersistent({op:"paginate",selector:"a;alert(1)"},root,true),/Invalid selector/);
+ await assert.rejects(runPersistent({op:"follow",url:"https://127.0.0.1/"},root,false),/Only HTTPS|private|HTTPS/);
 });

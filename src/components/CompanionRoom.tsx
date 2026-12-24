@@ -21,6 +21,7 @@ interface RoomProps {
   tr: TranslationTable;
   onChat: (a: AgentProfile) => void;
   onEdit: (a: AgentProfile) => void;
+  completedTasks?: number;
 }
 
 function readOrder(key: string): string[] {
@@ -42,6 +43,7 @@ export function CompanionRoom({
   tr,
   onChat,
   onEdit,
+  completedTasks = 0,
 }: RoomProps) {
   const pt = locale === "pt-BR";
   const key =
@@ -123,7 +125,12 @@ export function CompanionRoom({
     <section className="companion-room" aria-label={tr.overview.teamTitle}>
       <canvas ref={sceneHost} className="room-scene" aria-hidden="true" />
       <div
-        className="room-floor"
+        className={
+          "room-floor living-world" +
+          (completedTasks >= 3 ? " unlock-plant" : "") +
+          (completedTasks >= 8 ? " unlock-lamp" : "")
+        }
+        data-hour={new Date().getHours()}
         ref={strip}
         tabIndex={0}
         role="group"

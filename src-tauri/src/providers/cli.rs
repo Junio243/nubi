@@ -56,6 +56,18 @@ pub(crate) const CLI_ZCODE: CliPromptSpec = CliPromptSpec {
     argument_flags: &["-p"],
     stdin_flags: None,
 };
+pub(crate) const CLI_GROK: CliPromptSpec = CliPromptSpec {
+    argument_flags: &["-p"],
+    stdin_flags: Some(&["-p"]),
+};
+pub(crate) const CLI_KIMI: CliPromptSpec = CliPromptSpec {
+    argument_flags: &["-p"],
+    stdin_flags: Some(&["-p"]),
+};
+pub(crate) const CLI_ANTIGRAVITY: CliPromptSpec = CliPromptSpec {
+    argument_flags: &["-p"],
+    stdin_flags: Some(&["-p"]),
+};
 
 /// Renders the conversation as one plain-text prompt for CLIs that take a single prompt.
 pub(crate) fn flatten_turns_for_cli(turns: &[ChatTurn]) -> String {

@@ -12,7 +12,7 @@ use serde_json::json;
 use std::collections::HashMap;
 
 const VALID_SPECIES: &[&str] = &[
-    "cloud", "star", "ghost", "cat", "bunny", "sprout", "fox", "bear", "owl", "jelly",
+    "cloud", "star", "ghost", "cat", "bunny", "sprout", "fox", "bear", "owl", "pebble", "jelly",
 ];
 const VALID_ACCESSORIES: &[&str] = &[
     "none",
@@ -883,7 +883,7 @@ pub fn build_smart_blueprint(
                     instructions: "Explique passo a passo usando analogias cotidianas e confirme se o usuário entendeu antes de avançar.".into(),
                     responsibilities: vec!["Explicações simples".into(), "Exemplos práticos".into(), "Tirar dúvidas".into()],
                     initial_memories: vec!["Comece sempre pelo básico e evite despejar muita teoria de uma só vez.".into()],
-                    avatar_variant: "owl".into(),
+                    avatar_variant: "pebble".into(),
                     avatar_accessory: "wizard-hat".into(),
                     avatar_eyes: "sparkle".into(),
                     accent_color: "#66B2FF".into(),
@@ -953,7 +953,7 @@ pub fn build_smart_blueprint(
                     instructions: if is_pt { "Quebre objetivos em etapas pequenas e seguras antes de editar código." } else { "Break goals into small, safe steps before editing code." }.into(),
                     responsibilities: vec!["Architecture".into(), "Task breakdown".into()],
                     initial_memories: vec!["Keep changes modular, incremental, and easy to verify.".into()],
-                    avatar_variant: "owl".into(),
+                    avatar_variant: "pebble".into(),
                     avatar_accessory: "glasses".into(),
                     avatar_eyes: "round".into(),
                     accent_color: "#66B2FF".into(),

@@ -1,8 +1,9 @@
 // Copyright 2026 Nubi Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The 12 official AI provider adapters: health probes plus real inference turns over
+//! Official AI provider adapters: health probes plus real inference turns over
 //! official HTTP APIs (streamed), ACP stdio bridges and official non-interactive CLIs.
+//! A chatbot subscription is never treated as API or CLI access.
 
 mod cli;
 mod stream;
@@ -294,7 +295,47 @@ async fn probe_json(request: RequestBuilder) -> Probe {
     ))
 }
 
-/// Verifies the official interface of any of the 12 supported AI providers:
+/// Confirms a located CLI actually starts. Presence on PATH is not treated as a working install.
+pub(crate) async fn confirm_cli(bin: &str) -> Result<String, String> {
+    confirm_cli_args(bin, &["--version"]).await
+}
+
+async fn confirm_cli_args(bin: &str, args: &[&str]) -> Result<String, String> {
+    confirm_cli_args_with(bin, args, false).await
+}
+
+async fn confirm_cli_success(bin: &str, args: &[&str]) -> Result<String, String> {
+    confirm_cli_args_with(bin, args, true).await
+}
+
+async fn confirm_cli_args_with(bin: &str, args: &[&str], require_success: bool) -> Result<String, String> {
+    let mut command = tokio::process::Command::new(bin);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(8), command.output()).await {
+        Ok(Ok(output)) => {
+            let text = if output.stdout.is_empty() {
+                String::from_utf8_lossy(&output.stderr)
+            } else {
+                String::from_utf8_lossy(&output.stdout)
+            };
+            let line = text.lines().next().unwrap_or("").trim();
+            if output.status.success() || (!require_success && !line.is_empty()) {
+                Ok(line.chars().take(120).collect())
+            } else {
+                Err(format!("CLI exited with {}", output.status))
+            }
+        }
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("CLI check timed out".into()),
+    }
+}
+
+/// Verifies the official interface of supported AI providers:
 /// checks local CLI installation, HTTP reachability, authentication readiness, and available models.
 pub async fn probe_provider_health(
     provider: &ProviderConfig,
@@ -462,13 +503,22 @@ pub async fn probe_provider_health(
                 };
             }
             if let Some(bin) = binary_found.clone() {
-                return report(
-                    true,
-                    true,
-                    "Gemini CLI Native ACP (`gemini --acp`)",
-                    vec![provider.default_model.clone()],
-                    format!("Gemini CLI found at {bin} (uses your Google account login)."),
-                );
+                return match confirm_cli(&bin).await {
+                    Ok(version) => report(
+                        true,
+                        true,
+                        "Gemini CLI Native ACP (`gemini --acp`)",
+                        vec![provider.default_model.clone()],
+                        format!("Gemini CLI responded ({version}) at {bin}. Google account login is separate from a Gemini chat subscription."),
+                    ),
+                    Err(why) => report(
+                        true,
+                        false,
+                        "Gemini CLI Native ACP (`gemini --acp`)",
+                        vec![],
+                        format!("Gemini CLI found at {bin} but did not respond: {why}"),
+                    ),
+                };
             }
             report(
                 false,
@@ -480,13 +530,22 @@ pub async fn probe_provider_health(
         }
         "claude-code" => {
             if let Some(bin) = binary_found.clone() {
-                return report(
-                    true,
-                    true,
-                    "Claude Code Official CLI (`claude -p`) / ACP",
-                    vec![provider.default_model.clone()],
-                    format!("Claude Code CLI found at {bin} (uses your Claude subscription or ANTHROPIC_API_KEY)."),
-                );
+                return match confirm_cli(&bin).await {
+                    Ok(version) => report(
+                        true,
+                        true,
+                        "Claude Code Official CLI (`claude -p`) / ACP",
+                        vec![provider.default_model.clone()],
+                        format!("Claude Code CLI responded ({version}) at {bin}. Claude subscription login or ANTHROPIC_API_KEY is still required."),
+                    ),
+                    Err(why) => report(
+                        true,
+                        false,
+                        "Claude Code Official CLI (`claude -p`) / ACP",
+                        vec![],
+                        format!("Claude Code CLI found at {bin} but did not respond: {why}"),
+                    ),
+                };
             }
             if let Some(key) = secret.as_deref() {
                 let request = client
@@ -513,13 +572,22 @@ pub async fn probe_provider_health(
         }
         "openai-codex" => {
             if let Some(bin) = binary_found.clone() {
-                return report(
-                    true,
-                    true,
-                    "OpenAI Codex Official CLI (`@openai/codex`)",
-                    vec![provider.default_model.clone()],
-                    format!("OpenAI Codex CLI found at {bin} (uses your ChatGPT subscription or OPENAI_API_KEY)."),
-                );
+                return match confirm_cli(&bin).await {
+                    Ok(version) => report(
+                        true,
+                        true,
+                        "OpenAI Codex Official CLI (`@openai/codex`)",
+                        vec![provider.default_model.clone()],
+                        format!("OpenAI Codex CLI responded ({version}) at {bin}. ChatGPT login or OPENAI_API_KEY is still required."),
+                    ),
+                    Err(why) => report(
+                        true,
+                        false,
+                        "OpenAI Codex Official CLI (`@openai/codex`)",
+                        vec![],
+                        format!("OpenAI Codex CLI found at {bin} but did not respond: {why}"),
+                    ),
+                };
             }
             if let Some(key) = secret.as_deref() {
                 let request = client.get(format!("{base}/models")).bearer_auth(key);
@@ -544,13 +612,33 @@ pub async fn probe_provider_health(
         "github-copilot" => {
             let copilot_cli = locate_binary("github-copilot-cli").or_else(|| binary_found.clone());
             if let Some(bin) = copilot_cli {
-                return report(
-                    true,
-                    true,
-                    "GitHub Copilot CLI (`gh copilot`) / GitHub Models API",
-                    vec![provider.default_model.clone()],
-                    format!("GitHub CLI found at {bin} (uses your GitHub Copilot account)."),
-                );
+                return match confirm_cli(&bin).await {
+                    Ok(version) => {
+                        let logged_in = confirm_cli_success(&bin, &["auth", "status"]).await.is_ok();
+                        report(
+                            true,
+                            logged_in,
+                            "GitHub Copilot CLI (`gh copilot`) / GitHub Models API",
+                            if logged_in {
+                                vec![provider.default_model.clone()]
+                            } else {
+                                vec![]
+                            },
+                            if logged_in {
+                                format!("GitHub CLI responded ({version}) at {bin} and `gh auth status` succeeded.")
+                            } else {
+                                format!("GitHub CLI responded ({version}) at {bin}, but `gh auth status` did not confirm a signed-in account.")
+                            },
+                        )
+                    }
+                    Err(why) => report(
+                        true,
+                        false,
+                        "GitHub Copilot CLI (`gh copilot`) / GitHub Models API",
+                        vec![],
+                        format!("GitHub CLI found at {bin} but did not respond: {why}"),
+                    ),
+                };
             }
             if let Some(key) = secret.as_deref() {
                 let request = client.get(format!("{base}/models")).bearer_auth(key);
@@ -572,6 +660,137 @@ pub async fn probe_provider_health(
                 "Install the GitHub CLI (`gh auth login`) or add a GitHub token.".into(),
             )
         }
+        "grok" => {
+            if let Some(bin) = locate_binary("grok") {
+                return match confirm_cli(&bin).await {
+                    Ok(version) => report(
+                        true,
+                        true,
+                        "Grok Build Official CLI (`grok -p`)",
+                        vec![provider.default_model.clone()],
+                        format!("Grok CLI responded ({version}) at {bin}. CLI login or XAI_API_KEY is separate from a grok.com chat subscription."),
+                    ),
+                    Err(why) => report(
+                        true,
+                        false,
+                        "Grok Build Official CLI (`grok -p`)",
+                        vec![],
+                        format!("Grok CLI found at {bin} but did not respond: {why}"),
+                    ),
+                };
+            }
+            let protocol = "xAI / Grok OpenAI-Compatible REST (/v1/chat/completions)";
+            let Some(key) = secret.as_deref() else {
+                return report(
+                    false,
+                    false,
+                    protocol,
+                    vec![],
+                    "Install the official `grok` CLI and sign in, or add an xAI API key. A Grok chat subscription does not include API access.".into(),
+                );
+            };
+            let request = client.get(format!("{base}/models")).bearer_auth(key);
+            return match probe_json(request).await {
+                Probe::Json(body) => {
+                    let models = extract_openai_model_ids(&body);
+                    let count = models.len();
+                    report(
+                        true,
+                        true,
+                        protocol,
+                        models,
+                        format!("Connected to {host}; the API key was accepted ({count} models)."),
+                    )
+                }
+                Probe::Failed(status) if is_auth_failure(status) => report(
+                    true,
+                    false,
+                    protocol,
+                    vec![],
+                    format!("{name} rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
+                ),
+                Probe::Failed(status) => report(
+                    true,
+                    true,
+                    protocol,
+                    vec![provider.default_model.clone()],
+                    format!("The endpoint at {host} answered HTTP {status} to /models. Use Test Conversation to confirm chat works."),
+                ),
+                Probe::Unreachable(why) => report(
+                    false,
+                    true,
+                    protocol,
+                    vec![],
+                    format!("Could not reach {host}: {why}"),
+                ),
+            };
+        }
+        "kimi-code" => {
+            if let Some(bin) = locate_binary("kimi") {
+                return match confirm_cli(&bin).await {
+                    Ok(version) => report(
+                        true,
+                        true,
+                        "Kimi Code Official CLI (`kimi -p`)",
+                        vec![provider.default_model.clone()],
+                        format!("Kimi Code CLI responded ({version}) at {bin}. Sign in with `/login` or a Moonshot API key. A Kimi chat plan is not API access."),
+                    ),
+                    Err(why) => report(
+                        true,
+                        false,
+                        "Kimi Code Official CLI (`kimi -p`)",
+                        vec![],
+                        format!("Kimi Code CLI found at {bin} but did not respond: {why}"),
+                    ),
+                };
+            }
+            let Some(key) = secret.as_deref() else {
+                return report(
+                    false,
+                    false,
+                    "Kimi Code CLI / Moonshot OpenAI-compatible API",
+                    vec![],
+                    "Install Kimi Code CLI (`kimi`) or add a Moonshot API key from platform.moonshot.ai.".into(),
+                );
+            };
+            let request = client.get(format!("{base}/models")).bearer_auth(key);
+            return verify_key(
+                &report,
+                request,
+                "Moonshot OpenAI-compatible REST (/v1/chat/completions)",
+                name,
+                &host,
+                &provider.default_model,
+            )
+            .await;
+        }
+        "antigravity" => {
+            if let Some(bin) = locate_binary("agy") {
+                return match confirm_cli(&bin).await {
+                    Ok(version) => report(
+                        true,
+                        true,
+                        "Google Antigravity Official CLI (`agy -p`)",
+                        vec![provider.default_model.clone()],
+                        format!("Antigravity CLI responded ({version}) at {bin}. Sign in with the official Google account flow. Gemini API keys are a separate product."),
+                    ),
+                    Err(why) => report(
+                        true,
+                        false,
+                        "Google Antigravity Official CLI (`agy -p`)",
+                        vec![],
+                        format!("Antigravity CLI found at {bin} but did not respond: {why}"),
+                    ),
+                };
+            }
+            return report(
+                false,
+                false,
+                "Google Antigravity CLI",
+                vec![],
+                "Install the official Antigravity CLI (`agy`) from antigravity.google and sign in. A Gemini chat subscription is not CLI access.".into(),
+            );
+        }
         "cursor" | "hermes-agent" | "opencode" | "zcode" => {
             let binary = if provider.id == "cursor" {
                 binary_found.clone().or_else(|| locate_binary("agent"))
@@ -580,13 +799,22 @@ pub async fn probe_provider_health(
             };
             let protocol = format!("{name} Official CLI / HTTP API");
             if let Some(bin) = binary {
-                return report(
-                    true,
-                    true,
-                    &protocol,
-                    vec![provider.default_model.clone()],
-                    format!("{name} CLI found at {bin}."),
-                );
+                return match confirm_cli(&bin).await {
+                    Ok(version) => report(
+                        true,
+                        true,
+                        &protocol,
+                        vec![provider.default_model.clone()],
+                        format!("{name} CLI responded ({version}) at {bin}."),
+                    ),
+                    Err(why) => report(
+                        true,
+                        false,
+                        &protocol,
+                        vec![],
+                        format!("{name} CLI found at {bin} but did not respond: {why}"),
+                    ),
+                };
             }
             if let Some(key) = secret.as_deref() {
                 let request = client.get(format!("{base}/models")).bearer_auth(key);
@@ -762,7 +990,22 @@ pub async fn execute_provider_turn_with_native_tools(
             )
             .await
         }
-        "grok" | "openai-compatible" => {
+        "grok" => {
+            if let Some(bin) = locate_binary("grok") {
+                let prompt = cli::fit_cli_prompt(&cli::flatten_turns_for_cli(turns));
+                let env = secret.as_deref().map(|key| ("XAI_API_KEY", key));
+                let out = cli::run_cli_prompt(
+                    cli::CLI_GROK,
+                    &bin,
+                    &prompt,
+                    workspace_dir,
+                    env,
+                    limits,
+                    cancel,
+                )
+                .await?;
+                return Ok(cli::build_cli_output(out, &prompt, "grok-cli"));
+            }
             let key = secret.as_deref().ok_or_else(key_required)?;
             wire::call_openai_compatible_api_with_tools(
                 &base,
@@ -776,6 +1019,68 @@ pub async fn execute_provider_turn_with_native_tools(
                 on_delta,
             )
             .await
+        }
+        "openai-compatible" => {
+            let key = secret.as_deref().ok_or_else(key_required)?;
+            wire::call_openai_compatible_api_with_tools(
+                &base,
+                Some(key),
+                model,
+                turns,
+                None,
+                limits,
+                cancel,
+                native_tools,
+                on_delta,
+            )
+            .await
+        }
+        "kimi-code" => {
+            if let Some(bin) = locate_binary("kimi") {
+                let prompt = cli::fit_cli_prompt(&cli::flatten_turns_for_cli(turns));
+                let env = secret.as_deref().map(|key| ("MOONSHOT_API_KEY", key));
+                let out = cli::run_cli_prompt(
+                    cli::CLI_KIMI,
+                    &bin,
+                    &prompt,
+                    workspace_dir,
+                    env,
+                    limits,
+                    cancel,
+                )
+                .await?;
+                return Ok(cli::build_cli_output(out, &prompt, "kimi-cli"));
+            }
+            let key = secret.as_deref().ok_or_else(key_required)?;
+            wire::call_openai_compatible_api_with_tools(
+                &base,
+                Some(key),
+                model,
+                turns,
+                None,
+                limits,
+                cancel,
+                native_tools,
+                on_delta,
+            )
+            .await
+        }
+        "antigravity" => {
+            let bin = locate_binary("agy").ok_or_else(|| {
+                provider_err("Antigravity needs the official `agy` CLI installed and signed in.")
+            })?;
+            let prompt = cli::fit_cli_prompt(&cli::flatten_turns_for_cli(turns));
+            let out = cli::run_cli_prompt(
+                cli::CLI_ANTIGRAVITY,
+                &bin,
+                &prompt,
+                workspace_dir,
+                None,
+                limits,
+                cancel,
+            )
+            .await?;
+            Ok(cli::build_cli_output(out, &prompt, "antigravity-cli"))
         }
         "gemini" => {
             if let Some(key) = secret.as_deref() {

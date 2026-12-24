@@ -55,13 +55,36 @@ async function createSession(root,fixture=false) {
 function isLoopback(hostname) {
   return hostname==="localhost" || hostname==="127.0.0.1" || hostname==="[::1]" || hostname==="::1";
 }
+function isPrivateHost(host) {
+  const name=String(host||"").toLowerCase();
+  if(name==="localhost"||name.endsWith(".localhost")||name==="::1"||name==="[::1]")return true;
+  const m=/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(name);
+  if(!m)return false;
+  const a=+m[1],b=+m[2];
+  return a===0||a===10||a===127||a>=224||(a===169&&b===254)||(a===192&&b===168)||(a===172&&b>=16&&b<=31);
+}
 function validateOrigin(value,fixture) {
   const u=new URL(value);
+  if(u.username||u.password)throw Error("Use HTTPS, or HTTP only for localhost.");
   const localHttp=u.protocol==="http:" && isLoopback(u.hostname);
-  if(u.username||u.password||!(u.protocol==="https:" || localHttp || (fixture && u.hostname==="127.0.0.1" && u.protocol==="http:"))) {
-    throw Error("Use HTTPS, or HTTP only for localhost.");
-  }
+  if(localHttp || (fixture && u.hostname==="127.0.0.1" && u.protocol==="http:"))return u.origin;
+  if(u.protocol!=="https:"||isPrivateHost(u.hostname))throw Error("Use HTTPS, or HTTP only for localhost.");
   return u.origin;
+}
+function safeSelector(value,fallback) {
+  const selector=typeof value==="string"&&value.trim()?value.trim():fallback;
+  if(!selector||selector.length>180||!/^[\w\s.#:[\]="'>\-(),+~*^$|]+$/.test(selector))throw Error("Invalid selector");
+  return selector;
+}
+async function settle(page) {
+  await page.waitForLoadState("domcontentloaded").catch(()=>{});
+  await page.waitForLoadState("networkidle",{timeout:4000}).catch(()=>{});
+}
+async function extractCurrent(session) {
+  if(!session.page)throw Error("Browser session has not navigated");
+  const html=(await session.page.content()).slice(0,1500000);
+  const shot=await snapshot(session);
+  return {...shot,html,finalUrl:session.page.url().split(/[?#]/)[0]};
 }
 async function snapshot(session) {
   const page=session.page;
@@ -206,12 +229,14 @@ async function runPersistent(input,root,fixture=false) {
     session.allowed.add(validateOrigin(input.url,fixture));
     if(!session.page)session.page=await session.ctx.newPage();
     await session.page.goto(input.url,{waitUntil:"domcontentloaded"});
+    await settle(session.page);
     return snapshot(session);
   }
   if(input.op==="extract"||input.op==="follow"){
     session.allowed.add(validateOrigin(input.url,fixture));
     if(!session.page)session.page=await session.ctx.newPage();
     await session.page.goto(input.url,{waitUntil:"domcontentloaded",timeout:20000});
+    await settle(session.page);
     return extractCurrent(session);
   }
   if(input.op==="live_start"){
@@ -266,6 +291,31 @@ async function runPersistent(input,root,fixture=false) {
       await page.mouse.wheel(0, Number.isFinite(dy)?Math.max(-2000,Math.min(2000,dy)):600);
     }
     return snapshot(session);
+  }
+  if(input.op==="paginate"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    const selector=safeSelector(input.selector,"a[rel='next'], a.pagination-next, .pagination__next, a[aria-label='Next'], a[aria-label='Next page']");
+    const next=session.page.locator(selector).first();
+    if(await next.count()===0)throw Error("No next page");
+    const href=await next.getAttribute("href");
+    if(href){
+      const absolute=new URL(href,session.page.url()).href;
+      session.allowed.add(validateOrigin(absolute,fixture));
+    }
+    await next.click();
+    await settle(session.page);
+    session.allowed.add(validateOrigin(session.page.url(),fixture));
+    return extractCurrent(session);
+  }
+  if(input.op==="scroll"){
+    if(!session.page)throw Error("Browser session has not navigated");
+    const steps=Math.min(Math.max(Number(input.steps)||3,1),8);
+    for(let i=0;i<steps;i++){
+      await session.page.evaluate(()=>window.scrollBy(0,window.innerHeight));
+      await session.page.waitForTimeout(180);
+    }
+    await settle(session.page);
+    return extractCurrent(session);
   }
   return runInSession(input,root,session,fixture);
 }

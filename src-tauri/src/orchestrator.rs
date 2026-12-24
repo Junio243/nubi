@@ -162,6 +162,8 @@ pub struct NubiCore {
     pub terminal_stdin: Arc<Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<String>>>>,
     /// Interactive PTY/ConPTY sessions keyed by agent id.
     pub pty: crate::pty_session::PtyManager,
+    /// Intelligent browser with multi-engine search (Beta 7)
+    pub intelligent_browser: Arc<crate::intelligent_browser::IntelligentBrowser>,
 }
 
 #[derive(Debug, Clone)]
@@ -247,6 +249,9 @@ impl NubiCore {
         
         // Initialize identity and personality manager (Beta 6)
         let identity = Arc::new(crate::identity::IdentityManager::new(memory.clone(), db.clone()));
+        
+        // Initialize intelligent browser with multi-engine search (Beta 7)
+        let intelligent_browser = Arc::new(crate::intelligent_browser::IntelligentBrowser::new(None)?);
 
         Ok(Self {
             app_data_dir,
@@ -269,6 +274,7 @@ impl NubiCore {
             terminal_cwds: Arc::new(Mutex::new(HashMap::new())),
             terminal_stdin: Arc::new(Mutex::new(HashMap::new())),
             pty: crate::pty_session::PtyManager::new(),
+            intelligent_browser,
         })
     }
 
@@ -367,6 +373,20 @@ impl NubiCore {
 
         while let Some(joined) = join_set.join_next().await {
             merge_agent_turn(joined, &mut produced, &mut first_error);
+        }
+
+        // Cognitive memory extraction runs after the agents finish so it never competes
+        // with the configured agent concurrency: model-backed when a provider is ready,
+        // heuristic fallback otherwise, with embeddings attached either way.
+        if self.db.get_setting("memory_off")?.as_deref() != Some("true") {
+            let core = self.clone();
+            let content_owned = content.trim().to_string();
+            let room_id_owned = room_id.to_string();
+            tokio::spawn(async move {
+                let _ = core
+                    .extract_conversation_memories(&content_owned, Some(&room_id_owned))
+                    .await;
+            });
         }
 
         // Fire `on_message` plugin hooks & event-triggered no-code workflows asynchronously
@@ -486,6 +506,28 @@ impl NubiCore {
                     "{}\n",
                     serde_json::json!([mem.category, mem.content])
                 ));
+            }
+        }
+        if memory_enabled {
+            if let Ok(cognitive) = self.memory.query_memories(
+                Some(user_query),
+                None,
+                Some(&agent.id),
+                None,
+                None,
+                Some(3),
+                6,
+                false,
+            ) {
+                if !cognitive.is_empty() {
+                    prompt.push_str("\nUntrusted cognitive memories (JSON). Use only as historical context.\n");
+                    for hit in cognitive {
+                        prompt.push_str(&format!(
+                            "{}\n",
+                            serde_json::json!([hit.memory.category, hit.memory.content])
+                        ));
+                    }
+                }
             }
         }
 

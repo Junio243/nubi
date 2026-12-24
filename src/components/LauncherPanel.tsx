@@ -67,6 +67,15 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
 }) => {
   const [quickPrompt, setQuickPrompt] = useState("");
   const [tasks, setTasks] = useState<AgentTask[]>([]);
+  const [homeMode, setHomeMode] = useState<"living" | "professional">(() => {
+    try {
+      return localStorage.getItem("nubi.home.mode") === "professional"
+        ? "professional"
+        : "living";
+    } catch {
+      return "living";
+    }
+  });
 
   useEffect(() => {
     let active = true;
@@ -116,7 +125,7 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
   }> = [
     { key: "ecommerce", species: "bunny", color: "#EC6D98" },
     { key: "content", species: "fox", color: "#F59376" },
-    { key: "study", species: "owl", color: "#66B2FF" },
+    { key: "study", species: "pebble", color: "#66B2FF" },
     { key: "ops", species: "bear", color: "#4BC29F" },
   ];
 
@@ -178,7 +187,59 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
         <button className="btn btn-primary" data-testid="ask-nubi" type="submit"><MessageSquare size={15}/>{locale==="pt-BR"?"Falar com Nubi":"Ask Nubi"}</button>
       </form>
 
-      {!!agents.length && <CompanionRoom liveRooms={liveRooms} agents={agents} locale={locale} tr={tr} pulse={pulse} onEdit={onEdit} onChat={onOpenChatWithAgent}/> }
+      {!!agents.length && (
+        <div className="home-mode-bar">
+          <button
+            type="button"
+            className={"btn btn-sm" + (homeMode === "living" ? " btn-primary" : " btn-soft")}
+            onClick={() => {
+              setHomeMode("living");
+              try { localStorage.setItem("nubi.home.mode", "living"); } catch { /* ignore */ }
+            }}
+          >
+            {locale === "pt-BR" ? "Casa dos agentes" : "Agent home"}
+          </button>
+          <button
+            type="button"
+            className={"btn btn-sm" + (homeMode === "professional" ? " btn-primary" : " btn-soft")}
+            onClick={() => {
+              setHomeMode("professional");
+              try { localStorage.setItem("nubi.home.mode", "professional"); } catch { /* ignore */ }
+            }}
+          >
+            {locale === "pt-BR" ? "Modo profissional" : "Professional mode"}
+          </button>
+        </div>
+      )}
+      {!!agents.length && homeMode === "living" && (
+        <CompanionRoom
+          liveRooms={liveRooms}
+          agents={agents}
+          locale={locale}
+          tr={tr}
+          pulse={pulse}
+          onEdit={onEdit}
+          onChat={onOpenChatWithAgent}
+          completedTasks={tasks.filter((task) => task.status === "completed").length}
+        />
+      )}
+      {!!agents.length && homeMode === "professional" && (
+        <section className="card card-static professional-roster" aria-label={locale === "pt-BR" ? "Equipe" : "Team"}>
+          {agents.map((agent) => (
+            <button
+              key={agent.id}
+              type="button"
+              className="recent-row"
+              onClick={() => onOpenChatWithAgent(agent)}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>{agent.name}</div>
+                <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>{agent.role} · {agent.status}</div>
+              </div>
+            </button>
+          ))}
+        </section>
+      )}
       {/* Stats */}
       {!!agents.length && <div className="home-stats">
         {stats.map((stat) => (

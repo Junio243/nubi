@@ -290,7 +290,7 @@ export function sculptCompanion(look: Look3D): CompanionRig {
     }
     faceZ = 0.5;
     top = 0.7;
-  } else if (look.species === "owl") {
+  } else if (look.species === "pebble") {
     body.add(mesh(geo.sphereHi, mat(coat), 0, -0.2, 0, 0.55, 0.48, 0.46));
     head.add(mesh(geo.sphereHi, mat(coat), 0, 0.16, 0, 0.64, 0.58, 0.54));
     for (const side of [-1, 1]) {
@@ -494,6 +494,13 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     const breath = Math.sin(time * 1.7);
     rig.root.position.y = -0.08 + breath * 0.03;
     rig.body.scale.y = 1 + breath * 0.02;
+    if (activity === "working") {
+      rig.root.position.x = Math.sin(time * 7) * 0.045;
+      rig.root.rotation.z = Math.sin(time * 7) * 0.03;
+    } else {
+      rig.root.position.x = 0;
+      rig.root.rotation.z = 0;
+    }
     rig.head.rotation.y = turn + Math.sin(time * 1.05) * 0.08;
     rig.head.rotation.z = Math.sin(time * 1.4) * 0.03;
     if (activity === "thinking") {

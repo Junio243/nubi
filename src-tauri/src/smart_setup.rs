@@ -16,6 +16,7 @@ const ALLOWED_NPM_CLIS: &[&str] = &[
     "@google/gemini-cli",
     "@anthropic-ai/claude-code",
     "@openai/codex",
+    "@moonshot-ai/kimi-code",
 ];
 
 /// Scans installed CLI binaries, probes local runtimes (Ollama & LM Studio), and computes
@@ -33,6 +34,9 @@ pub async fn scan_environment(core: &NubiCore, locale: &str) -> NubiResult<Envir
         ("opencode", "OpenCode CLI", "opencode", "ai_cli"),
         ("hermes-agent", "Hermes Agent CLI", "hermes", "ai_cli"),
         ("zcode", "ZCode CLI", "zcode", "ai_cli"),
+        ("grok", "Grok Build CLI", "grok", "ai_cli"),
+        ("kimi-code", "Kimi Code CLI", "kimi", "ai_cli"),
+        ("antigravity", "Antigravity CLI", "agy", "ai_cli"),
         ("node", "Node.js", "node", "mcp_runtime"),
         ("npm", "npm", "npm", "mcp_runtime"),
         ("npx", "npx (MCP Runner)", "npx", "mcp_runtime"),
