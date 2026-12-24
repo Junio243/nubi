@@ -159,6 +159,36 @@ impl BrowserWorker {
     }
 }
 
+async fn kill_worker_tree(child: &mut Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+    let _ = child.kill().await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+}
+
+/// Stops persistent browser workers so a finished or failed test cannot leave
+/// Node and the headless browser holding the test process open.
+pub async fn shutdown_workers() {
+    let Some(workers) = WORKERS.get() else {
+        return;
+    };
+    let drained: Vec<_> = {
+        let mut workers = workers.lock().await;
+        workers.drain().map(|(_, worker)| worker).collect()
+    };
+    for worker in drained {
+        let mut worker = worker.lock().await;
+        kill_worker_tree(&mut worker.child).await;
+    }
+}
+
 pub async fn run(root: &Path, input: Value) -> NubiResult<Value> {
     let data = serde_json::to_vec(&input)?;
     if data.len() > MAX_REQUEST {
@@ -189,7 +219,7 @@ pub async fn run(root: &Path, input: Value) -> NubiResult<Value> {
     {
         Ok(result) => result,
         Err(_) => {
-            let _ = worker.child.kill().await;
+            kill_worker_tree(&mut worker.child).await;
             Err(NubiError::Validation(
                 "Browser action timed out; the session was stopped without retrying".into(),
             ))
@@ -210,15 +240,30 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let mut stream = stream;
-                let mut buf = [0u8; 512];
-                let _ = stream.read(&mut buf);
-                let body = "<html><body><h1>live</h1><script>setInterval(()=>document.body.style.background=Date.now()%2?'#fff':'#ddd',120)</script></body></html>";
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buf = [0u8; 2048];
+                    let mut request = Vec::new();
+                    loop {
+                        match stream.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                request.extend_from_slice(&buf[..n]);
+                                if request.windows(4).any(|part| part == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let body = "<html><body><h1>live</h1><script>setInterval(()=>document.body.style.background=Date.now()%2?'#fff':'#ddd',120)</script></body></html>";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                });
             }
         });
         let root = tempfile::tempdir().unwrap();
@@ -229,7 +274,10 @@ mod tests {
         )
         .await
         .expect("browser navigate timed out");
-        navigated.unwrap();
+        if let Err(error) = navigated {
+            shutdown_workers().await;
+            panic!("browser navigate failed: {error}");
+        }
         let mut frames = frame_bus().subscribe();
         run(root.path(), json!({"op":"live_start"})).await.unwrap();
         let frame = tokio::time::timeout(std::time::Duration::from_secs(8), frames.recv())
@@ -238,5 +286,6 @@ mod tests {
             .unwrap();
         assert_eq!(frame.get("event").and_then(Value::as_str), Some("screencast"));
         assert!(frame.get("data").and_then(Value::as_str).unwrap_or("").len() > 20);
+        shutdown_workers().await;
     }
 }
