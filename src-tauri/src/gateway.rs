@@ -46,6 +46,17 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
     match cmd {
         "get_system_snapshot" => Ok(serde_json::to_value(read_system_snapshot())?),
         "list_agents" => Ok(serde_json::to_value(core.db.list_agents()?)?),
+        "create_first_agent" => {
+            let nickname = opt_str(&args, "nickname").unwrap_or_default();
+            let input: CreateAgentInput = serde_json::from_value(args)?;
+            let provider = core.db.get_provider(&input.provider_id, |k| core.vault.has_secret(k))?;
+            if !provider.enabled || provider.last_status != "ready" {
+                return Err(NubiError::Validation("Check the provider connection first".into()));
+            }
+            let created = core.db.create_first_agent(input, &core.workspaces, &nickname)?;
+            core.emit_event("agents.changed", serde_json::to_value(&created)?);
+            Ok(serde_json::to_value(created)?)
+        }
         "create_agent" => {
             let input: CreateAgentInput = serde_json::from_value(args)?;
             let created = core.db.create_agent(input, &core.workspaces)?;
@@ -191,8 +202,10 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 }
             }
             let providers=core.db.list_providers(|k|core.vault.has_secret(k))?;
+            // A fresh install must meet Nubi first, not receive a ready-made agent that cannot talk:
+            // the personal room only exists once a provider is actually usable.
             let p=providers.iter().filter(|p|p.enabled).find(|p|p.last_status=="ready"||p.has_secret)
-                .or_else(||providers.iter().find(|p|p.enabled && p.id=="ollama")).ok_or_else(||NubiError::Validation("Connect a provider".into()))?;
+                .ok_or_else(||NubiError::Validation("Connect a provider".into()))?;
             let a=core.db.create_agent(serde_json::from_value(json!({
                 "name":"Nubi","role":"Personal assistant","personality":"Warm, precise, proactive. Ask for clarification when details are missing.",
                 "avatarVariant":"nubi-core","accentColor":"#8B76F6","providerId":p.id,"model":p.default_model,
@@ -944,12 +957,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let res = core.db.resolve_permission(&id, approved)?;
-            // An approval is also the answer to "may I do this again?".
-            if approved {
-                if let Some(tool) = res.scope.strip_prefix("goal.") {
-                    core.db.remember_tool_grant(tool)?;
-                }
-            }
+            // Standing decisions belong exclusively to set_tool_grant.
             Ok(serde_json::to_value(res)?)
         }
         "list_tool_grants" => Ok(json!(core.db.list_settings_with_prefix(

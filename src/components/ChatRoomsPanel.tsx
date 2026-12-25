@@ -23,6 +23,8 @@ import { NubiMascot } from "./NubiMascot";
 import { Brain, MessageCircle, Plug, Plus, Repeat2, Send, Square, Trash2, Users } from "lucide-react";
 
 interface ChatRoomsPanelProps {
+  initialDraft?: { room: string; text: string };
+  onDraftLoaded?: () => void;
   locale: Locale;
   rooms: ChatRoom[];
   activeRoomId: string;
@@ -71,6 +73,8 @@ function withoutDraft(drafts: Record<string, Draft>, agentId: string): Record<st
 }
 
 export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
+  initialDraft,
+  onDraftLoaded,
   locale,
   rooms,
   activeRoomId,
@@ -90,9 +94,21 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const [pending, setPending] = useState<string[]>([]);
   const refreshApprovals = () => nubiRpc<PermissionRequest[]>("list_permission_requests")
     .then(items => setPending(items.filter(item => item.status === "pending" && item.scope.startsWith("goal.")).map(item => item.id)));
-  const decide = (id: string, approved: boolean) => {
+  const ROUTINE_ALLOW_TOOLS = new Set([
+    "run_command",
+    "intelligent_search",
+    "intelligent_navigate",
+    "remember_fact",
+    "delegate_task",
+  ]);
+  const decide = (id: string, approved: boolean, alwaysTool?: string) => {
     setPending(ids => ids.filter(x => x !== id));
-    nubiRpc("resolve_permission_request", {id, approved}).then(refreshApprovals).catch(err => onNotify(String(err)));
+    const job = alwaysTool
+      ? nubiRpc("set_tool_grant", { tool: alwaysTool, decision: "allow" }).then(() =>
+          nubiRpc("resolve_permission_request", { id, approved: true })
+        )
+      : nubiRpc("resolve_permission_request", { id, approved });
+    job.then(refreshApprovals).catch(err => onNotify(String(err)));
   };
   const labels = locale === "pt-BR"
     ? { running:"Executando", approval:"Revisão", verified:"Verificado", failed:"Falhou" }
@@ -110,6 +126,11 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const [memorySearch, setMemorySearch] = useState("");
   const [newMemoryText, setNewMemoryText] = useState("");
   const [input, setInput] = useState("");
+  useEffect(() => {
+    // Never carry an unsent personal prompt into another agent's conversation.
+    setInput(initialDraft && initialDraft.room === roomId ? initialDraft.text : "");
+    if (initialDraft?.room === roomId) onDraftLoaded?.();
+  }, [roomId]);
   // Locked only until the user's own message comes back as an event.
   const [awaitingEcho, setAwaitingEcho] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -496,10 +517,21 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                     setTimeout(()=>URL.revokeObjectURL(url),30000);
                   }catch(e){onNotify(String(e));}
                 }}>{locale==="pt-BR"?"Baixar PDF":"Download PDF"}</button>}
-                {meta.approval && pending.includes(meta.approval) && <div>
+                {meta.approval && pending.includes(meta.approval) && <div className="goal-approval-actions">
                   <p>{locale === "pt-BR" ? "Uma execução. O provedor de IA poderá receber o resultado." : "One execution. Your AI provider may receive the result."}</p>
-                  <button type="button" className="btn btn-sm btn-soft" onClick={() => decide(meta.approval!, false)}>{tr.actions.deny}</button>
-                  <button type="button" className="btn btn-sm btn-primary" onClick={() => decide(meta.approval!, true)}>{tr.actions.approve}</button>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                    <button type="button" className="btn btn-sm btn-soft" onClick={() => decide(meta.approval!, false)}>{tr.actions.deny}</button>
+                    <button type="button" className="btn btn-sm btn-primary" onClick={() => decide(meta.approval!, true)}>{tr.actions.approve}</button>
+                    {meta.tool && ROUTINE_ALLOW_TOOLS.has(meta.tool) && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-soft"
+                        onClick={() => decide(meta.approval!, true, meta.tool)}
+                      >
+                        {locale === "pt-BR" ? "Aprovar e permitir rotina" : "Approve & allow routine"}
+                      </button>
+                    )}
+                  </div>
                 </div>}
               </div>;
             }
@@ -631,8 +663,12 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         </div>
 
         <form className="composer-bar" onSubmit={handleSend}>
-          <label className="mention-chip"><input type="checkbox" checked={temporary} onChange={e=>{ephemeralId.current++;setTemporary(e.target.checked);setEphemeral("")}}/>
-            {locale==="pt-BR"?"Temporário · sem ferramentas":"Temporary · no tools"}</label>
+          <div className="composer-toggles">
+            <label className={`toggle-pill ${temporary ? "is-on" : ""}`}>
+              <input type="checkbox" checked={temporary} onChange={e=>{ephemeralId.current++;setTemporary(e.target.checked);setEphemeral("")}}/>
+              <span>{locale==="pt-BR"?"Temporário · sem ferramentas":"Temporary · no tools"}</span>
+            </label>
+          </div>
           {temporary && <div role="status" style={{maxHeight:160,overflow:"auto",whiteSpace:"pre-wrap"}}>{ephemeral || (locale==="pt-BR"?"Uma resposta sem histórico local. O provedor recebe a pergunta.":"One response without local history. Your provider receives the question.")}</div>}
           {roomId && <GoalControls key={roomId} room={roomId} pt={locale==="pt-BR"} onError={onNotify}/>}
           <div className="composer-mentions">
@@ -758,8 +794,10 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             </button>
           </form>
 
-          <label><input type="checkbox" checked={memoryOff} onChange={e=>nubiRpc<boolean>("memory_privacy",{disabled:e.target.checked}).then(setMemoryOff).catch(e=>onNotify(String(e)))}/>
-            {locale==="pt-BR"?"Pausar memória automática e dos agentes":"Pause automatic and agent memory"}</label>
+          <label className={`toggle-pill ${memoryOff ? "is-on" : ""}`} style={{ marginBottom: 8 }}>
+            <input type="checkbox" checked={memoryOff} onChange={e=>nubiRpc<boolean>("memory_privacy",{disabled:e.target.checked}).then(setMemoryOff).catch(e=>onNotify(String(e)))}/>
+            <span>{locale==="pt-BR"?"Pausar memória automática e dos agentes":"Pause automatic and agent memory"}</span>
+          </label>
           <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
             {memories.slice(0, 24).map((mem) => (
               <div key={`${mem.store || "legacy"}:${mem.id}`} className="memory-card">

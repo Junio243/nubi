@@ -49,33 +49,24 @@ pub fn write_mcp_config(dir: &std::path::Path, command: &str, args: &[String]) -
 pub fn install_cli_mcp(
     provider: &str,
     cwd: &Path,
-    data_dir: &Path,
+    _data_dir: &Path,
     command: &str,
     args: &[String],
 ) -> NubiResult<Vec<String>> {
+    if provider == "openai-codex" {
+        // Per-process overrides keep concurrent agents separate and preserve any
+        // existing project configuration. Do not grant persistent project trust.
+        return Ok(vec![
+            "-c".into(), format!("mcp_servers.nubi.command={}", serde_json::to_string(command)?),
+            "-c".into(), format!("mcp_servers.nubi.args={}", serde_json::to_string(args)?),
+        ]);
+    }
     let shared = write_mcp_config(cwd, command, args)?;
     match provider {
         "claude-code" => Ok(vec![
             "--mcp-config".into(),
             shared.to_string_lossy().to_string(),
         ]),
-        "openai-codex" => {
-            let toml = format!(
-                "[mcp_servers.nubi]\ncommand = {}\nargs = [{}]\n",
-                serde_json::to_string(command)?,
-                args.iter()
-                    .map(|arg| serde_json::to_string(arg).unwrap_or_else(|_| "\"\"".into()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            let dir = data_dir.join("codex-mcp");
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(dir.join("config.toml"), &toml)?;
-            let local = cwd.join(".codex");
-            std::fs::create_dir_all(&local)?;
-            std::fs::write(local.join("config.toml"), toml)?;
-            Ok(Vec::new())
-        }
         "gemini" => {
             let dir = cwd.join(".gemini");
             std::fs::create_dir_all(&dir)?;
@@ -341,8 +332,9 @@ mod tests {
         assert!(tmp.path().join(".gemini/settings.json").is_file());
         install_cli_mcp("cursor", tmp.path(), tmp.path(), "/bin/nubi", &args).unwrap();
         assert!(tmp.path().join(".cursor/mcp.json").is_file());
-        install_cli_mcp("openai-codex", tmp.path(), tmp.path(), "/bin/nubi", &args).unwrap();
-        assert!(tmp.path().join("codex-mcp/config.toml").is_file());
-        assert!(tmp.path().join(".codex/config.toml").is_file());
+        let codex = install_cli_mcp("openai-codex", tmp.path(), tmp.path(), "/bin/nubi", &args).unwrap();
+        assert!(codex[1].starts_with("mcp_servers.nubi.command="));
+        assert!(codex[3].starts_with("mcp_servers.nubi.args="));
+        assert!(!tmp.path().join(".codex/config.toml").exists());
     }
 }

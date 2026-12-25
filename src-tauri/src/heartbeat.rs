@@ -306,7 +306,8 @@ async fn execute_monitor(core: &NubiCore, target: &MonitoringTarget) -> NubiResu
 
 async fn execute_recurring(core: &NubiCore, task: &RecurringTask) -> NubiResult<String> {
     let agent = core.db.get_agent(&task.agent_id)?;
-    if task.description.to_lowercase().contains("command:") {
+    let description = task.description.trim_start();
+    if description.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("command:")) {
         if !agent.allowed_tools.iter().any(|tool| tool == "terminal_exec") {
             return Err(NubiError::PermissionDenied("terminal_exec".into()));
         }
@@ -318,19 +319,17 @@ async fn execute_recurring(core: &NubiCore, task: &RecurringTask) -> NubiResult<
                 &task.description,
                 "Heartbeat recurring command",
             )?;
-            return Ok(format!("waiting for approval {}", req.id));
+            return Err(NubiError::PermissionDenied(format!("waiting for approval {}", req.id)));
         }
-        let command = task
-            .description
-            .split("command:")
-            .nth(1)
-            .unwrap_or("")
-            .trim();
+        let command = description[8..].trim();
         let result = crate::system_tools::run_workspace_terminal(
             std::path::Path::new(&agent.workspace_path),
             command,
         )
         .await?;
+        if result.exit_code != 0 {
+            return Err(NubiError::Provider(format!("Recurring command exited with {}", result.exit_code)));
+        }
         return Ok(format!("exit {} · {}", result.exit_code, result.stdout.trim()));
     }
 
@@ -345,7 +344,7 @@ async fn execute_recurring(core: &NubiCore, task: &RecurringTask) -> NubiResult<
             .await?;
         return Ok(format!("{} message(s)", messages.len()));
     }
-    Ok("no room available for this agent".into())
+    Err(NubiError::Validation("No room available for this agent".into()))
 }
 
 pub fn monitor_from_args(args: &Value) -> NubiResult<MonitoringTarget> {
@@ -479,7 +478,7 @@ mod tests {
             .add_recurring_task(crate::identity::RecurringTask {
                 id: "task-1".into(),
                 name: "echo".into(),
-                description: "command: echo HEARTBEAT_OK".into(),
+                description: "Command: echo HEARTBEAT_OK".into(),
                 schedule: "every 1 minute".into(),
                 agent_id: agent.id.clone(),
                 enabled: true,
@@ -493,19 +492,22 @@ mod tests {
         let result = run(&core).await.unwrap();
         assert!(
             result.actions_taken.iter().any(|line| line.contains("bytes")),
-            "{:?}",
-            result.actions_taken
+            "{:?} {:?}",
+            result.actions_taken, result.notifications
         );
         assert!(
             result
                 .actions_taken
                 .iter()
                 .any(|line| line.contains("HEARTBEAT_OK")),
-            "{:?}",
-            result.actions_taken
+            "{:?} {:?}",
+            result.actions_taken, result.notifications
         );
         let profile = core.identity.get_heartbeat_profile();
         assert!(profile.monitoring_targets[0].last_result.is_some());
         assert_eq!(profile.recurring_tasks[0].run_count, 1);
+        let mut failing = profile.recurring_tasks[0].clone();
+        failing.description = "command: exit 7".into();
+        assert!(execute_recurring(&core, &failing).await.is_err());
     }
 }

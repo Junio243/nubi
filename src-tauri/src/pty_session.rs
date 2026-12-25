@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
+#[cfg(any(unix, test))]
 use std::time::Duration;
 
 pub type OutputSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
@@ -22,7 +23,6 @@ struct LiveSession {
     killer: Box<dyn FnMut() + Send>,
     resize: Box<dyn Fn(u16, u16) -> NubiResult<()> + Send>,
     _setup: SandboxSetup,
-    cwd: PathBuf,
 }
 
 #[derive(Clone, Default)]
@@ -271,7 +271,6 @@ fn spawn_unix(
             }
         }),
         _setup: setup,
-        cwd: cwd.to_path_buf(),
     })
 }
 
@@ -373,7 +372,6 @@ fn spawn_windows(
                 .map_err(|e| NubiError::Provider(format!("Could not resize ConPTY: {e}")))
         }),
         _setup: setup,
-        cwd: cwd.to_path_buf(),
     })
 }
 
@@ -400,6 +398,7 @@ impl Write for SharedWriter {
 /// ConPTY asks the host where the cursor is (`ESC [ 6 n`) and will not run the
 /// shell until that query is answered. Reply here and keep the query out of the
 /// UI stream so xterm does not answer it a second time.
+#[cfg(any(windows, test))]
 fn take_terminal_queries(pending: &mut Vec<u8>) -> (Vec<u8>, Vec<u8>) {
     let mut visible = Vec::new();
     let mut answers = Vec::new();

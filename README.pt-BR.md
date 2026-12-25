@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-8B76F6.svg" alt="Licença: Apache 2.0" /></a>
-  <img src="https://img.shields.io/badge/Status-Beta_Experimental_(v0.1.0--beta.4)-F59E0B.svg" alt="Status: Beta Experimental" />
+  <img src="https://img.shields.io/badge/Status-v1.0.0-8B76F6.svg" alt="Status: v1.0.0" />
   <img src="https://img.shields.io/badge/Tauri-2.x-66B2FF.svg" alt="Tauri 2" />
   <img src="https://img.shields.io/badge/Rust-Stable-4BC29F.svg" alt="Rust" />
   <img src="https://img.shields.io/badge/Plataforma-Windows%20%7C%20macOS%20%7C%20Linux-EDE8FF.svg" alt="Plataformas" />
@@ -29,23 +29,25 @@
   <a href="CONTRIBUTING.md">Contribuir</a>
 </p>
 
-> **Aviso de beta experimental:** O Nubi está atualmente na versão `v0.1.0-beta.5` (pré-lançamento experimental). **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
+> **Aviso de lançamento:** O Nubi `v1.0.0` é mantido pela Alxia e validado com testes desktop, E2E, navegador, memória e provedor real. **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
 
 ---
 
-## Execução de objetivos na main
+## Primeiro acesso e autonomia
 
-Conecte um provedor e converse com o Nubi na tela inicial. Você pode criar uma equipe depois. Experimente “Crie o arquivo relatorio.md com o texto Pronto”. Confira caminho e conteúdo antes de aprovar. O chat exibe a gravação e a releitura. Em **Autonomia**, ajuste os limites de execução. As ações de navegador e PDF precisam de Node.js 22 e Chrome ou Chromium do Playwright. Veja [permissões e limites](docs/goal-execution.md).
+Uma instalação nova começa completamente vazia — sem agentes fictícios, salas falsas ou automações predefinidas. O **Nubi** se apresenta, pergunta como pode chamar você (opcional) e o que deseja alcançar primeiro, guia a conexão com um provedor de IA e permite revisar seu primeiro companheiro antes de enviar qualquer mensagem.
 
-## Mascotes e Agentes 3D Vivos
+No modo **equilibrado** (padrão), leituras locais, novos arquivos no workspace, comandos no sandbox e leitura de páginas públicas rodam sem interrupções; **ações sensíveis, envios externos, sobrescritas, agendamentos e comandos destrutivos sempre pedem confirmação**. Aprovações no chat valem uma vez; em **Governança & Memória** você gerencia permissões persistentes e revogáveis para ferramentas rotineiras. Veja [permissões e limites](docs/goal-execution.md).
 
-O WebGL 2 renderiza dez personagens articulados e configuráveis com iluminação e materiais dentro de um cenário ilustrado. Computadores sem suporte a WebGL mantêm automaticamente os retratos vetoriais. O renderizador compartilhado pausa animações ocultas e respeita `prefers-reduced-motion`. Passe o ponteiro sobre um personagem para vê-lo se virar.
+## Casa 3D Viva e Companheiros Colecionáveis
 
-![Sala dos companheiros conectada ao daemon Rust](docs/screens/room.png)
+O WebGL 2 renderiza uma casa 3D fechada e aconchegante com piso de madeira, janela em arco com céu dinâmico (nuvens no modo Claro, estrelas e lua no modo Escuro), sombras suaves, mesas com monitores que acendem durante o trabalho, estante, planta, abajur e almofadas — junto de dez espécies colecionáveis articuladas com patinhas e personalidades próprias.
 
-Selecione um companheiro para conversar ou personalizar sua aparência. Arraste-o para outro assento, use os botões de movimento ou pressione Alt + Esquerda ou Direita com foco no item. A ordem é salva localmente neste dispositivo para o gateway atual. O editor oferece dez espécies e escolhas independentes de olhos, expressão, cor e acessório. A atividade muda a pose brevemente, e dois agentes trabalhando na mesma sala compartilham uma reação de colaboração.
+![Casa 3D aconchegante — tema claro](docs/screens/room.png)
 
-[Tema escuro](docs/screens/night.png) · [Tela inicial](docs/screens/home.png) · [Pacote privado de instaladores](https://github.com/Junio243/nubi/pkgs/container/nubi-desktop-installers)
+Passe o mouse, clique ou dê duplo clique em um personagem diretamente dentro da casa 3D para selecionar ou abrir o chat. Arraste os retratos abaixo (ou use Alt + Esquerda/Direita) para reorganizar. O **Modo profissional** oferece uma visão minimalista sem o ambiente virtual, e computadores sem WebGL mantêm retratos vetoriais.
+
+[Primeiro acesso](docs/screens/first-run.png) · [Tema escuro](docs/screens/night.png) · [Ação verificada no chat](docs/screens/verified.png)
 
 ---
 
@@ -106,9 +108,9 @@ Uma assinatura de chatbot **não** inclui acesso à API ou à CLI. O Nubi verifi
 - **Tarefas em paralelo:** distribua subtarefas independentes para vários agentes e acompanhe ao vivo.
 - **Criador de equipes em linguagem natural e automações no-code:** propostas revisáveis, agendamentos opt-in, etapas condicionais, retentativas e fallback.
 - **"Testar conversa":** verificação real de uma linha na tela **Provedores de IA**.
-- **Memória contextual persistente (SQLite FTS5):** busca textual completa de fatos, preferências e decisões.
-- **Protocolos ACP, MCP e WebSocket:** conecte servidores **MCP** (`stdio` ou `http`), agentes via **ACP** e acesse o Nubi remotamente pelo gateway autenticado.
-- **Ferramentas integradas:** gerenciador de arquivos isolado por workspace, terminal com sandbox do SO, navegador integrado (restrito a `http`/`https`), controle autorizado do computador (desativável), integração com GitHub (issues e PRs), catálogo de skills, hooks de plugins, diagnóstico inteligente, uso de tokens, fila de permissões e log de auditoria append-only.
+- **Memória cognitiva e identidade (SQLite FTS5 + embeddings semânticos):** memória episódica, semântica e procedural com aprendizado automático entre reinícios, consolidação periódica e exportação de `MEMORY.md`, `USER.md`, `AGENTS.md`, `TOOLS.md`, `SOUL.md` e `HEARTBEAT.md` sem credenciais. Inclui **Heartbeat** proativo e pausa global de privacidade.
+- **Protocolos ACP, MCP e WebSocket:** conecte servidores **MCP** (`stdio` ou `http`), agentes via **ACP** e acesse o Nubi remotamente pelo gateway autenticado com barramento de eventos compartilhado.
+- **Ferramentas integradas:** gerenciador de arquivos isolado por workspace, terminal interativo **PTY/ConPTY** com sandbox do SO, navegador **Playwright compartilhado ao vivo** (a mesma sessão vista e controlada pelo usuário e pelos agentes, com busca multi-engine, abas, upload/download, capturas e PDF), controle autorizado do computador (desativável), integração com GitHub (issues, PRs e monitor de Actions), catálogo de skills com propostas confirmadas, hooks de plugins, diagnóstico inteligente, uso de tokens, permissões rotineiras revogáveis e log de auditoria append-only.
 
 ---
 

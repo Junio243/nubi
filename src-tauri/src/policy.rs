@@ -212,6 +212,20 @@ pub fn decide(
     if matches!(tool, "create_schedule" | "manage_schedule") {
         return Decision::Review("Changes what Nubi does on its own");
     }
+    if overwrite {
+        return Decision::Review("Overwrites an existing file");
+    }
+    if outbound(tool) || external_write(tool) || matches!(tool, "mcp_call" | "calendar" | "drive") {
+        return Decision::Review("Review this operation and its destination");
+    }
+    if tool == "browser" {
+        let spec = serde_json::from_str::<serde_json::Value>(target).unwrap_or_default();
+        if spec["steps"].as_array().is_some_and(|steps| steps.iter().any(|step| {
+            !matches!(step["op"].as_str(), Some("read" | "inspect" | "search" | "tab" | "switch" | "screenshot" | "verify" | "scroll"))
+        })) {
+            return Decision::Review("Interacts with a page or transfers a file");
+        }
+    }
     // Supervised means "confirm every change", so a standing grant cannot silence
     // it; the grant applies from balanced upwards.
     if mode != Autonomy::Supervised
@@ -264,24 +278,6 @@ pub fn decide(
         return match mode {
             Autonomy::Supervised => Decision::Review("Changes the workspace"),
             _ => Decision::Allow,
-        };
-    }
-
-    if tool == "mcp_call" {
-        return Decision::Review("Calls a connected MCP server");
-    }
-
-    if outbound(tool) {
-        return match mode {
-            Autonomy::Autonomous => Decision::Allow,
-            _ => Decision::Review("Sends data outside this machine"),
-        };
-    }
-
-    if external_write(tool) {
-        return match mode {
-            Autonomy::Autonomous => Decision::Allow,
-            _ => Decision::Review("Writes to an external service"),
         };
     }
 
@@ -350,6 +346,18 @@ mod tests {
             decide(&a, "write_file", "app.rs", None, true),
             Decision::Review(_)
         ));
+    }
+
+    #[test]
+    fn sensitive_actions_override_old_grants() {
+        for mode in ["supervised", "balanced", "autonomous"] {
+            let a = agent(mode);
+            for tool in ["telegram", "gmail", "discord", "drive", "calendar", "github", "mcp_call", "create_team"] {
+                assert!(matches!(decide(&a, tool, "send", Some("allow"), false), Decision::Review(_)));
+            }
+            assert!(matches!(decide(&a, "browser", r#"{"steps":[{"op":"upload"}]}"#, Some("allow"), false), Decision::Review(_)));
+            assert!(matches!(decide(&a, "write_file", "draft.md", Some("allow"), true), Decision::Review(_)));
+        }
     }
 
     #[test]

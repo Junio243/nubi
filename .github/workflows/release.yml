@@ -48,6 +48,18 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Determine release stability
+        id: rel
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "body=Pre-release installers for Windows (.msi / .exe), macOS (.dmg / .app.tar.gz), and Linux (.deb / .rpm / .AppImage). Note: installers are NOT digitally signed (macOS builds are not notarized). Verify downloads with SHA256SUMS.txt." >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "body=Stable release installers for Windows (.msi / .exe), macOS (.dmg / .app.tar.gz), and Linux (.deb / .rpm / .AppImage). Note: installers are NOT yet digitally signed (macOS builds are not notarized). Always verify downloads with SHA256SUMS.txt attached to this release. See CHANGELOG.md and docs/releases/${GITHUB_REF_NAME}.md for details." >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build cross-platform installers & publish GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -55,9 +67,9 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Nubi v__VERSION__ — Your little team of AI agents"
-          releaseBody: "Experimental pre-release installers for Windows (.msi / .exe), macOS (.dmg / .app.tar.gz), and Linux (.deb / .rpm / .AppImage). Note: installers are NOT digitally signed (macOS builds are not notarized). Verify downloads with SHA256SUMS.txt. See CHANGELOG.md and docs/releases/v__VERSION__.md for details."
+          releaseBody: ${{ steps.rel.outputs.body }}
           releaseDraft: true
-          prerelease: true
+          prerelease: ${{ steps.rel.outputs.prerelease == 'true' }}
           args: ${{ matrix.args }}
 
       - name: Verify fresh desktop installation and bundled Playwright

@@ -134,6 +134,8 @@ export const App: React.FC = () => {
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [rooms, setRooms] = useState<ChatRoom[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string>("room-hq");
+  const [setup, setSetup] = useState<{ nickname: string; answer: string }>();
+  const [firstMessage, setFirstMessage] = useState<{ room: string; text: string }>();
   const activeRoomIdRef = useRef(activeRoomId);
   activeRoomIdRef.current = activeRoomId;
   const [tokenSummary, setTokenSummary] = useState<TokenUsageSummary | null>(null);
@@ -490,6 +492,8 @@ export const App: React.FC = () => {
 
         {nav === "rooms" ? (
           <ChatRoomsPanel
+            initialDraft={firstMessage}
+            onDraftLoaded={() => setFirstMessage(undefined)}
             locale={locale}
             rooms={rooms}
             activeRoomId={activeRoomId}
@@ -504,6 +508,18 @@ export const App: React.FC = () => {
           <div className="content-scroll" ref={scrollRef}>
             {nav === "overview" && (
               <LauncherPanel
+                setup={setup}
+                onSetup={setSetup}
+                onFirstChat={async (answer) => {
+                  setSetup(undefined);
+                  try {
+                    const room = await nubiRpc<ChatRoom>("personal_room");
+                    await refreshCoreState();
+                    setFirstMessage({ room: room.id, text: answer });
+                    setActiveRoomId(room.id);
+                    setNav("rooms");
+                  } catch (err) { pushToast(String(err), "error"); }
+                }}
                 liveRooms={liveRooms}
                 onEdit={a=>{setEditFromHome(a); setNav("agents")}}
                 locale={locale}

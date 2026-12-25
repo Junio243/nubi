@@ -4,7 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.1.0-beta.x | Yes (experimental beta) |
+| 1.0.x | Yes (stable release) |
+| 0.1.0-beta.x | Security fixes via upgrade to 1.0.x |
 
 ## Security Architecture
 

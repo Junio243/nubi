@@ -364,8 +364,8 @@ a {
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  padding: 16px 14px 14px;
-  gap: 14px;
+  padding: 12px 12px 10px;
+  gap: 10px;
   overflow-y: auto;
   user-select: none;
 }
@@ -374,8 +374,8 @@ a {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: 10px;
+  padding: 10px 12px;
   border-radius: var(--radius-lg);
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
@@ -441,16 +441,16 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  min-height: 38px;
-  padding: 8px 12px 8px 14px;
+  min-height: 34px;
+  padding: 6px 10px 6px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 0.87rem;
+  font-size: 0.84rem;
   font-weight: 550;
   cursor: pointer;
   text-align: left;
@@ -2632,3 +2632,70 @@ button.mascot-stage { border: none; background: transparent; cursor: pointer; bo
 .goal-meter {flex:1;overflow-wrap:anywhere}
 .launcher-quick-bar {flex-wrap:wrap}
 .launcher-quick-input {min-width:180px}
+.composer-toggles { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.toggle-pill input {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  position: relative;
+  margin: 0;
+  cursor: pointer;
+  flex: none;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.toggle-pill input::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.toggle-pill.is-on {
+  background: var(--accent-lavender-soft);
+  border-color: var(--accent-lavender);
+  color: var(--accent-lavender-text);
+}
+.toggle-pill.is-on input {
+  background: var(--accent-lavender-strong);
+}
+.toggle-pill.is-on input::after {
+  transform: translateX(12px);
+}
+.toast-stack {
+  top: 66px;
+  bottom: auto;
+  right: 20px;
+  left: auto;
+  transform: none;
+  align-items: flex-end;
+}
+.goal-approval-actions {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+}

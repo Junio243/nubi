@@ -52,10 +52,17 @@ mod desktop_shell {
             .plugin(tauri_plugin_shell::init())
             .setup(|app| {
                 let _=crate::browser::RESOURCES.set(app.path().resource_dir()?);
-                let data_dir = app
-                    .path()
-                    .app_data_dir()
-                    .unwrap_or_else(|_| std::env::temp_dir().join("nubi-desktop"));
+                // `NUBI_DATA_DIR` gives the desktop app a portable/QA profile, the same override
+                // the headless daemon already supports; without it the OS app-data folder is used.
+                let data_dir = std::env::var("NUBI_DATA_DIR")
+                    .ok()
+                    .map(std::path::PathBuf::from)
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .unwrap_or_else(|| {
+                        app.path()
+                            .app_data_dir()
+                            .unwrap_or_else(|_| std::env::temp_dir().join("nubi-desktop"))
+                    });
 
                 let core = NubiCore::initialize(data_dir)
                     .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
@@ -104,8 +111,13 @@ mod desktop_shell {
             .invoke_handler(tauri::generate_handler![
                 nubi_rpc
             ])
-            .run(tauri::generate_context!())
-            .expect("error while running Nubi desktop application");
+            .build(tauri::generate_context!())
+            .expect("error while building Nubi desktop application")
+            .run(|_, event| {
+                if let tauri::RunEvent::Exit = event {
+                    tauri::async_runtime::block_on(crate::browser::shutdown_workers());
+                }
+            });
     }
 }
 

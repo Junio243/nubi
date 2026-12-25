@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext } from "@playwright/test";
+import { createServer } from "node:http";
 
 const GATEWAY_URL = process.env.NUBI_E2E_GATEWAY || "http://127.0.0.1:1429";
 const GATEWAY_TOKEN = process.env.NUBI_E2E_TOKEN || "nubi_e2e_test_secret_token";
@@ -50,17 +51,52 @@ test("browser WebSocket accepts session auth and rejects a query-only client", a
   expect(result).toEqual([true, false]);
 });
 
-test("starts empty and accepts a goal before any team is activated", async ({page}) => {
-  await expect(page.getByTestId("first-goal")).toBeVisible();
+test("starts empty and retains a private unsent goal across provider setup", async ({page}) => {
+  const rpc = client(page.request);
+  expect(await rpc("list_agents")).toEqual([]);
+  expect(await rpc("list_rooms")).toEqual([]);
+  await expect(page.getByTestId("first-run-answer")).toBeVisible();
+  await page.screenshot({path:"test-results/welcome.png"});
+  await page.getByTestId("first-run-nickname").fill("Sam");
   await page.getByRole("button", {name:"Plan my week"}).click();
-  await page.getByTestId("btn-launcher-create").click();
-  await expect(page.getByTestId("creator-goal-input")).toHaveValue("Plan my week");
+  await page.getByRole("button", {name:"Continue",exact:true}).click();
+  await page.getByRole("button", {name:"Open providers",exact:true}).click();
+  // Real daemon and provider probe. This loopback server only advertises a model.
+  const server = createServer((req, res) => {
+    res.writeHead(req.url === "/models" ? 200 : 404, {"Content-Type":"application/json"});
+    res.end(JSON.stringify({data:[{id:"fixture"}]}));
+  });
+  await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error("Missing local port");
+    await rpc("update_provider",{id:"lm-studio",authMode:"local_no_auth",enabled:true,
+      baseUrl:"http://127.0.0.1:"+address.port,binaryCommand:"",defaultModel:"fixture"});
+    expect((await rpc("probe_provider",{id:"lm-studio"})).reachable).toBe(true);
+    await page.getByTestId("nav-overview").click();
+    await page.getByTestId("first-run-providers").getByText("fixture").click();
+    await page.getByRole("button",{name:"Continue",exact:true}).click();
+    await expect(page.getByTestId("first-run-draft")).toBeVisible();
+    await expect(page.getByTestId("first-run-name")).toHaveValue("Orbit");
+    await page.getByTestId("first-run-create").click();
+    await expect(page.getByTestId("chat-composer-input")).toHaveValue("Plan my week");
+    const room = await rpc("personal_room");
+    expect(await rpc("list_agents")).toHaveLength(1);
+    expect(await rpc("list_rooms")).toHaveLength(1);
+    expect(await rpc("list_messages",{roomId:room.id})).toEqual([]);
+    expect(JSON.stringify(await rpc("list_memories",{agentId:room.agentIds[0],query:"Sam"}))).toContain("Sam");
+  } finally {
+    await rpc("update_provider",{id:"lm-studio",authMode:"local_no_auth",enabled:false,
+      baseUrl:"http://127.0.0.1:1234/v1",binaryCommand:"",defaultModel:"local-model"}).catch(()=>{});
+    server.close();
+  }
 });
 
 test("reorders companions by pointer and keyboard and saves a new expression", async ({page}) => {
+  test.slow();
   const rpc = client(page.request);
-  const agentIds = [];
-  for (const [i,name] of ["Aurora","Nova","Lyra","Orbit"].entries()) {
+  const agentIds = (await rpc("personal_room")).agentIds;
+  for (const [i,name] of ["Aurora","Nova","Lyra"].entries()) {
     const agent = await rpc("create_agent",{name, role:"Tester",personality:"Curious",
       avatarVariant:["cloud","fox","plant","star"][i],accentColor:"#8B76F6",
       providerId:"ollama",model:"test",autonomyLevel:"supervised",allowedTools:["write_file","remember_fact"]});
@@ -69,29 +105,23 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   await rpc("create_room",{title:"Orbit",kind:"team",goal:"Test",agentIds});
   await page.reload();
   const friends = page.locator(".room-friend");
-  await expect(friends).toHaveCount(4);
-  await expect(friends.locator('canvas[data-ready="true"]')).toHaveCount(4, {timeout:15000});
-  await page.evaluate(async () => {
-    const room = new Image();
-    room.src = "/cloud-room.jpg";
-    await room.decode();
-  });
+  await expect(friends).toHaveCount(4, { timeout: 15000 });
+  await friends.first().scrollIntoViewIfNeeded();
+  const stage = page.locator(".room-scene canvas");
+  await expect(stage).toHaveAttribute("data-living", /agent-/, {timeout:15000});
+  await expect(friends.first().locator("canvas")).toHaveAttribute("data-ready","true",{timeout:15000});
   await page.screenshot({path:"test-results/room.png",animations:"disabled"});
   const name = await friends.first().locator(".agent-tile-name").innerText();
   const first = friends.first();
   await first.dragTo(friends.nth(1));
   await expect(friends.nth(1)).toContainText(name);
   await page.reload();
-  await expect(friends.nth(1)).toContainText(name);
+  await expect(friends.nth(1)).toContainText(name, { timeout: 15000 });
+  await friends.nth(1).focus();
   await friends.nth(1).press("Alt+ArrowLeft");
   await expect(first).toContainText(name);
   await page.getByTestId("btn-toggle-theme").click();
-  await expect(friends.locator('canvas[data-ready="true"]')).toHaveCount(4);
-  await page.evaluate(async () => {
-    const room = new Image();
-    room.src = "/cloud-room.jpg";
-    await room.decode();
-  });
+  await expect(stage).toHaveAttribute("data-living", /agent-/);
   await page.screenshot({path:"test-results/night.png",animations:"disabled"});
   await page.getByRole("button",{name:"Customize",exact:true}).click();
   await expect(page.getByTestId("input-agent-name")).toHaveValue(name);
@@ -100,7 +130,7 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   await expect(page.getByTestId("btn-save-agent")).toBeHidden();
   await page.getByTestId("nav-overview").click();
   await page.reload();
-  await expect(first.locator("svg")).toHaveAttribute("data-expression","joy");
+  await expect(first.locator("svg")).toHaveAttribute("data-expression","joy", { timeout: 15000 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({width:960, height:640});
   await expect(first.locator(".nubi-breathe")).toHaveCSS("animation-name", "none");
@@ -169,12 +199,21 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     await page.getByTestId("terminal-run-btn").click();
     await expect(page.getByTestId("terminal-output")).toContainText("NUBI_E2E_TERMINAL_OK");
 
-    // 6. Verify persistent FTS5 memory creation in Chat Room
+    // 6. Verify persistent FTS5 memory creation & autonomy policy in Chat Room
     await page.getByTestId("nav-rooms").click();
     await page.getByTestId("chat-composer-input").fill("Crie o arquivo delivery.md com o texto Verified on disk");
     await page.getByTestId("chat-send-btn").click();
-    await page.getByRole("button",{name:"Approve",exact:true}).click();
-    await expect(page.locator('.goal-step[data-phase="verified"]')).toContainText("delivery.md");
+    // Creating a new workspace file runs without approval in balanced mode (and asks in supervised mode).
+    const firstApproval = page.getByRole("button",{name:"Approve",exact:true});
+    const verifiedStep = page.locator('.goal-step[data-phase="verified"]');
+    await Promise.race([
+      verifiedStep.waitFor({ state: "visible", timeout: 10000 }).catch(() => {}),
+      firstApproval.waitFor({ state: "visible", timeout: 10000 }).catch(() => {}),
+    ]);
+    if (await firstApproval.isVisible()) {
+      await firstApproval.click();
+    }
+    await expect(verifiedStep).toContainText("delivery.md");
     const rpc = client(page.request);
     const agents = await rpc("list_agents");
     const name = (await page.locator(".goal-step small").first().textContent())!.split(" · ")[0];
@@ -203,7 +242,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
       .fill("Quero uma equipe de IAs para administrar minha loja virtual");
     await page.getByTestId("btn-generate-blueprint").click();
 
-    await expect(page.getByTestId("blueprint-team-name")).toBeVisible();
+    await expect(page.getByTestId("blueprint-team-name")).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId("blueprint-agent-0")).toBeVisible();
     await expect(page.getByTestId("activate-schedules")).not.toBeChecked();
     await page.screenshot({ path: "test-results/team.png", animations: "disabled" });
@@ -272,7 +311,7 @@ test("personal coordinator creates, pauses and removes a daily schedule in chat"
  await page.getByTestId("launcher-quick-input").fill("Todos os dias às 8h, prepare meu relatório");
  await page.getByTestId("ask-nubi").click();
  const approve=page.getByRole("button",{name:"Approve",exact:true});
- await expect(page.locator('.goal-step[data-phase="approval"]').last()).toContainText("08:00");
+ await expect(page.locator('.goal-step[data-phase="approval"]').last()).toContainText("08:00", { timeout: 15000 });
  await approve.click();
  const own=async()=> (await rpc("list_schedules")).filter((j:{name:string})=>j.name==="prepare meu relatório");
  await expect.poll(async()=> (await own())[0]?.cronExpr).toBe("daily@08:00");

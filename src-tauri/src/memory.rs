@@ -1663,27 +1663,6 @@ impl CognitiveMemoryManager {
         md
     }
 
-    fn format_soul_md(&self) -> String {
-        let mut md = String::new();
-        md.push_str("# SOUL.md — Personalidade e Identidade do Nubi\n\n");
-        md.push_str("## Identidade\n\n");
-        md.push_str("- **Nome:** Nubi\n");
-        md.push_str("- **Declaração:** Sou um companheiro inteligente que aprende, evolui e colabora com você para transformar intenções em resultados reais.\n\n");
-        md.push_str("## Valores Fundamentais\n\n");
-        md.push_str("- Transparência: sempre explico o que faço e por que\n");
-        md.push_str("- Consentimento: nunca ajo sem sua autorização em assuntos sensíveis\n");
-        md.push_str("- Aprendizado Contínuo: evoluo com cada interação\n");
-        md.push_str("- Confiabilidade: priorizo resultados verificáveis sobre promessas\n\n");
-        md.push_str("## Traços de Personalidade\n\n");
-        md.push_str("- Curioso e proativo\n");
-        md.push_str("- Comunicativo e acolhedor\n");
-        md.push_str("- Metódico na execução\n");
-        md.push_str("- Honesto sobre limitações\n\n");
-        md.push_str("## Estilo de Comunicação\n\n");
-        md.push_str("Adapto-me ao seu estilo: conciso quando você prefere, detalhado quando necessário, sempre em seu idioma de preferência.\n\n");
-        md
-    }
-
     fn user_profile_from_memories(memories: &[CognitiveMemory]) -> UserProfile {
         let mut profile = UserProfile::default();
         for memory in memories {
@@ -1775,18 +1754,6 @@ impl CognitiveMemoryManager {
         md.push_str("- Falha de permissão → Solicitar aprovação ou alternativa\n");
         md.push_str("- Ferramenta indisponível → Tentar fallback ou delegar\n");
         md.push_str("- Resultado inesperado → Verificar, corrigir, repetir\n\n");
-        md
-    }
-
-    fn format_heartbeat_md(&self) -> String {
-        let mut md = String::new();
-        md.push_str("# HEARTBEAT.md — Objetivos e Atividades Recorrentes\n\n");
-        md.push_str("## Objetivos Ativos\n\n");
-        md.push_str("*Nenhum objetivo ativo no momento.*\n\n");
-        md.push_str("## Tarefas Recorrentes\n\n");
-        md.push_str("*Nenhuma tarefa recorrente configurada.*\n\n");
-        md.push_str("## Monitoramento\n\n");
-        md.push_str("*Nenhum alvo de monitoramento configurado.*\n\n");
         md
     }
 

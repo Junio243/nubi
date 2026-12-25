@@ -48,6 +48,7 @@ impl SandboxSetup {
         &self.workspace
     }
 
+    #[allow(dead_code)]
     pub(crate) fn private_tmp(&self) -> Option<&Path> {
         self.private_tmp.as_deref()
     }
@@ -230,6 +231,7 @@ pub(crate) fn attach_pid(setup: &SandboxSetup, pid: u32) -> NubiResult<()> {
 }
 
 /// Apply Landlock inside the forked PTY child, before exec.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn apply_child_confinement(setup: &SandboxSetup) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     {

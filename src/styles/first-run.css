@@ -1,0 +1,198 @@
+/* First access: Nubi introduces itself before any team exists. */
+.first-run {
+  display: flex;
+  align-items: center;
+  gap: clamp(24px, 4vw, 64px);
+  padding: clamp(24px, 4vw, 56px);
+  margin: clamp(8px, 4vh, 44px) auto;
+  max-width: 1050px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 30px;
+  background:
+    radial-gradient(ellipse at 12% 50%, #b79af937, transparent 54%),
+    var(--bg-surface);
+  box-shadow: 0 10px 26px #6f4c9214;
+  min-height: min(530px, 65vh);
+}
+.first-run-nubi {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: clamp(210px, 22vw, 300px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 52% 28%, #fffcf9, #f4dff7 50%, #baa5ee 95%);
+  box-shadow: inset 0 3px 12px #ffffff, 0 20px 40px #6f4c9224;
+}
+.first-run-goal {
+  margin: 4px 0;
+  padding: 10px 14px;
+  border-inline-start: 3px solid var(--accent-lavender-strong);
+  background: var(--bg-surface);
+  overflow-wrap: anywhere;
+  max-height: 7em;
+  overflow: auto;
+}
+.first-run-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.first-run-step {
+  margin: 0;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.first-run-body h2 {
+  margin: 0;
+  font-size: clamp(1.55rem, 2.4vw, 2.1rem);
+  letter-spacing: -0.02em;
+}
+.first-run-intro {
+  margin: 0;
+  max-width: 62ch;
+  font-size: 0.88rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.first-run-form {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+.first-run-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.first-run-input {
+  width: min(520px, 100%);
+  padding: 10px 16px;
+  border-radius: 20px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.9rem;
+}
+.first-run-input:focus-visible {
+  outline: 2px solid var(--accent-lavender-strong, #8862e8);
+  outline-offset: 1px;
+}
+.first-run-ideas,
+.first-run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.first-run-providers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.first-run-provider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 18px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+.first-run-provider:has(input:checked) {
+  border-color: #8862e8;
+  box-shadow: 0 0 0 2px #8862e822;
+}
+.first-run-provider span {
+  display: flex;
+  flex-direction: column;
+}
+.first-run-provider small {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+.first-run-empty {
+  margin: 0;
+  padding: 12px 16px;
+  border-radius: 18px;
+  background: var(--accent-amber-soft, #fff3d6);
+  color: var(--accent-amber-text, #7a5a12);
+  font-size: 0.85rem;
+  max-width: 60ch;
+}
+.first-run-card {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 14px 16px;
+  border-radius: 24px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  width: fit-content;
+  max-width: 100%;
+}
+.first-run-draft-look {
+  flex: none;
+  width: 92px;
+  height: 92px;
+  border-radius: 26px;
+  background: radial-gradient(circle at 50% 30%, #ffffff, #f2ebff 75%);
+  display: grid;
+  place-items: center;
+}
+.first-run-draft-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.first-run-role {
+  margin: 0;
+  font-weight: 700;
+  font-size: 0.86rem;
+}
+.first-run-personality {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  max-width: 46ch;
+}
+.first-run-model {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+.first-run-error {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--accent-rose-text, #b3265a);
+  font-weight: 600;
+}
+@media (max-width: 1050px) {
+  .first-run {
+    padding: 24px;
+    margin: 0 auto;
+    gap: 18px;
+  }
+  .first-run-nubi {
+    width: 208px;
+  }
+}
+@media (max-width: 760px) {
+  .first-run { flex-direction: column; }
+}

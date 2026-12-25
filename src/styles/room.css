@@ -1,4 +1,4 @@
-/* The room is a single still backdrop. Only its inhabitants animate. */
+/* The house is a 3D scene that moves with the team; the rail below it is the cast. */
 .home-layout {
   gap: 16px !important;
 }
@@ -46,15 +46,44 @@
   isolation: isolate;
   position: relative;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border-radius: 30px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+}
+.room-stage {
+  position: relative;
+  height: clamp(230px, 32vh, 340px);
+  border-radius: 29px 29px 0 0;
+  overflow: hidden;
 }
 .room-scene {
   position: absolute;
-  inset: 0 0 52px 0;
+  inset: 0;
   width: 100%;
-  height: calc(100% - 52px);
-  border-radius: 38px;
-  pointer-events: none;
+  height: 100%;
+  border-radius: 29px 29px 0 0;
   z-index: 0;
+}
+.room-live {
+  position: absolute;
+  z-index: 2;
+  left: 16px;
+  top: 14px;
+  margin: 0;
+  max-width: calc(100% - 32px);
+  padding: 5px 13px;
+  border-radius: 16px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  box-shadow: 0 3px 10px #5a36661f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .home-mode-bar {
   display: flex;
@@ -72,90 +101,36 @@
   align-items: end;
   justify-content: safe center;
   gap: 1%;
-  min-height: 255px;
-  aspect-ratio: 3/1;
+  min-height: 104px;
   width: 100%;
-  max-height: 440px;
   overflow: auto hidden;
-  padding: 0 3% 3%;
-  border-radius: 38px;
+  padding: 6px 3% 8px;
+  border-radius: 0 0 30px 30px;
   background: transparent;
-  box-shadow:
-    inset 0 18px 40px #fff8,
-    inset 0 -24px 40px #c9a27a33,
-    0 10px 24px #6f4c9220;
   z-index: 1;
-  box-shadow:
-    inset 0 0 20px #fff6,
-    0 6px 14px #6f4c9215;
   scrollbar-width: thin;
 }
-.living-world::before,
-.living-world::after {
-  content: "";
-  position: absolute;
-  pointer-events: none;
-  z-index: 0;
+.living-world.unlock-plant {
+  background: linear-gradient(0deg, #8fbf7318, transparent 70%);
 }
-.living-world::before {
-  top: 10%;
-  right: 8%;
-  width: 18%;
-  height: 28%;
-  border-radius: 18px;
-  background: linear-gradient(180deg, #fff6c8aa, #9fd4ff55);
-  box-shadow: inset 0 0 18px #fff8;
-}
-.living-world[data-hour="19"]::before,
-.living-world[data-hour="20"]::before,
-.living-world[data-hour="21"]::before,
-.living-world[data-hour="22"]::before,
-.living-world[data-hour="23"]::before,
-.living-world[data-hour="0"]::before,
-.living-world[data-hour="1"]::before,
-.living-world[data-hour="2"]::before,
-.living-world[data-hour="3"]::before,
-.living-world[data-hour="4"]::before,
-.living-world[data-hour="5"]::before {
-  background: linear-gradient(180deg, #2a2158cc, #6d5aa888);
-}
-.living-world::after {
-  left: 4%;
-  bottom: 8%;
-  width: 54px;
-  height: 38px;
-  border-radius: 10px 10px 6px 6px;
-  background: linear-gradient(#d7b48a, #b8885a);
-  box-shadow: 70px 6px 0 -8px #c9a078, 8px -18px 0 6px #8fbf73;
-}
-.living-world.unlock-plant::after {
-  box-shadow:
-    70px 6px 0 -8px #c9a078,
-    8px -18px 0 6px #8fbf73,
-    120px -10px 0 10px #7dcea0;
-}
-.living-world.unlock-lamp::before {
-  box-shadow:
-    inset 0 0 18px #fff8,
-    -40px 80px 0 -18px #ffe08a;
+.living-world.unlock-lamp {
+  background: linear-gradient(0deg, #ffd27a22, transparent 70%);
 }
 .room-seat,
 .room-friend {
   position: relative;
   z-index: 1;
 }
-[data-theme="dark"] .room-floor {
-  background: transparent;
-  box-shadow: inset 0 0 27px #251b42;
-}
 .room-seat {
-  flex: 0 0 18.5%;
-  min-width: 117px;
-  max-width: 220px;
+  flex: 0 0 auto;
+  /* The cast is a rail under the house: it must never push the page taller
+     than the window, so each companion is capped at the strip height. */
+  width: 92px;
+  max-width: 104px;
   position: relative;
 }
 .room-seat:nth-child(even) {
-  bottom: 6%;
+  bottom: 4px;
 }
 .room-friend {
   display: flex;
@@ -202,11 +177,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   border-radius: 20px;
-  padding: 4px 15px;
+  padding: 3px 12px;
   background: var(--bg-surface);
   color: var(--text-primary);
   font-weight: 700;
-  font-size: 0.84rem;
+  font-size: 0.76rem;
   box-shadow: 0 3px 10px #5a366626;
 }
 .room-friend[aria-pressed="true"] .agent-tile-name {
@@ -216,14 +191,15 @@
 .room-state {
   position: absolute;
   top: 0;
-  font-size: 0.76rem;
+  font-size: 0.7rem;
 }
 .room-controls {
-  min-height: 48px;
+  min-height: 46px;
+  padding: 4px 14px 10px;
   justify-content: center;
   gap: 8px;
   color: var(--text-secondary);
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   flex-wrap: wrap;
 }
 .room-identity {

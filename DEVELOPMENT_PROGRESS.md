@@ -1,4 +1,38 @@
-# Nubi beta.4 — diário de engenharia
+# Nubi — diário de engenharia
+
+## 1.0.0 · 25/12/2026 · em validação de CI para release estável
+
+Branch `feat/nubi-beta9-living-room`, [PR 29](https://github.com/Junio243/nubi/pull/29), base `430f7d8`. Última release pública: `v0.1.0-beta.6`.
+
+### Concluído e validado localmente
+- **Core & Segurança (`e15562b`):** unificados schemas nativos `intelligent_search`/`intelligent_navigate` com `AgentActionDirective`, zerados todos os warnings Rust (`cargo check --all-targets`: 0 erros, 0 warnings), encerramento limpo dos workers Playwright ao sair do app Tauri, barramento de eventos WebSocket/Tauri multiplexado em `src/api/bridge.ts`, endurecimento de `policy.rs` (ações sensíveis, externas, sobrescritas, agendamentos e destrutivas sempre pedem confirmação) e separação de aprovação única vs permissões rotineiras persistentes (`set_tool_grant`).
+- **Casa 3D Viva, Companheiros & UI (`7c6153b`):** reconstruída `room3d.ts` (ambiente fechado sem recorte trapezoidal, piso de madeira, janela em arco com céu dia/noite, sombras PCF suaves, ACES Filmic, monitores com tela de código ativa, estante, planta, abajur, almofadas e raycasting interativo para seleção/duplo-clique); patinhas para todas as espécies caminhantes em `companion3d.ts`; correção do vazamento de contexto WebGL2 em `NubiMascot.tsx` (causava `SidebarBrand` e avatares do chat em branco); sidebar compacta exibindo os 13 itens sem corte; toggles em pílula no chat; toasts no canto superior direito sem cobrir o compositor; painel de **Memória Cognitiva, Identidade & Heartbeat** em Governança & Memória; chunks `three` (492 kB) e `xterm` (334 kB) separados no Vite.
+- **Testes automatizados locais (perfil isolado `NUBI_DATA_DIR`):**
+  - `npm run lint` (`tsc --noEmit`): 0 erros.
+  - `npm test` (Vitest): 13/13 arquivos, 49/49 testes passando.
+  - `npm run build` (Vite): concluído limpo.
+  - `cargo check --manifest-path src-tauri/Cargo.toml --all-targets`: 0 erros, 0 warnings.
+  - `node --test e2e/browser-acceptance.cjs` (Chromium real): **3/3 passando**.
+  - `npm run test:e2e` (`nubi-daemon` real + React UI): **8/8 passando** em 1.1m.
+- **Validação dos 12 cenários com provedor real (`claude-code` / `claude-sonnet-4-20250514`):**
+  - S1 Perfil vazio + primeiro companheiro: OK (`0 agentes`, `0 salas`).
+  - S2 Provedor real autorizado: OK (`test_provider_turn` retornou `"pong"` em 5.8s).
+  - S3 Memória após reinício do daemon: OK (em nova sala após reiniciar o processo, Claude respondeu `"Seu nome é Junio e você está lançando o Nubi, produto da Alxia"` e `cognitive_memory_export` gerou `[AGENTS.md, HEARTBEAT.md, MEMORY.md, SOUL.md, TOOLS.md, USER.md]`).
+  - S4 Pesquisa web real: OK (`intelligent_search`: 10 resultados em 3 buscadores; `intelligent_navigate`: `"Tauri 2.0 | Tauri"`).
+  - S5 Projeto criado, executado e testado: OK (`node calc/math.test.mjs`, `exit=0`, `CALC_TESTS_OK`).
+  - S6 Criação e ativação de equipe: OK (`Loja Viva`, 4 agentes, `Sala da Loja Viva`).
+  - S7 Agendamento & Heartbeat: OK (`run_schedule_now` gravou `lastRunAt`, `output="SCHEDULE_OK"`).
+  - S8 Orçamento & checkpoints: OK (`90000` tokens, `32` ferramentas).
+  - S9 Recusa de segurança & recuperação de falha: OK (URL privada `169.254.169.254` bloqueada; após erro em arquivo ausente, Claude criou `fallback.txt` com `"recovered"`).
+  - S10 Casa 3D viva e capturas reais: OK (`room.png`, `night.png`, `first-run.png`, `verified.png`, `team.png`, `chat.png`, `workflow.png`, `compact.png` inspecionadas visualmente e copiadas para `docs/screens/`).
+  - S11 Tarefa combinada & consolidação: consolidação OK (`patterns=1`, `procedural=2`); **limitação honesta:** no harness CLI `claude -p`, o Claude salvou o nome mas recusou rodar rede/shell internos em vez de emitir `nubi-action` encadeado — encadeamento multi-ferramenta funciona melhor via APIs HTTP com tool calling nativo.
+  - S12 Auditoria de documentação: atualizados `README.md`, `README.pt-BR.md`, `CHANGELOG.md`, `SECURITY.md`, `docs/releases/v1.0.0.md` e `.github/workflows/release.yml` (`prerelease` dinâmico por tag).
+
+### Gate de CI verde
+- [Nubi CI #51859181504](https://github.com/Junio243/nubi/actions/runs/51859181504) (`9c8d01a`): **4/4 jobs verdes** — `Security & Dependency Audit` (22s), `macos-latest` (2m28s), `windows-latest` (5m33s), `ubuntu-24.04` (6m50s, incluindo testes Rust, leitura pública real do GitHub, E2E Playwright 8/8, aceitação Chromium do worker 3/3 e instalação `.deb` em perfil limpo).
+- Versão promovida de `1.0.0-rc.1` para **`1.0.0`** (incluindo `wix.version = "1.0.0"`). Merge da PR #29 e tag `v1.0.0` em andamento.
+
+## Histórico das versões experimentais
 
 ## Etapa 23 — Início da Beta 6: Sistema de Memória Cognitiva Avançada
 Branch `feat/nubi-intelligent-companion` criada a partir da main atualizada (v0.1.0-beta.5).
@@ -195,6 +229,73 @@ provedores lentos que nunca respondem.
 
 Próximo: rodar o laço completo com um provedor real, validar follow/paginate em páginas públicas e ampliar a casa 3D
 com interação entre agentes.
+
+## Etapa 30 — A casa 3D viva e o primeiro acesso sem equipe pronta (Beta 8)
+
+Branch `feat/nubi-beta8-autonomy`. `policy.rs`, `orchestrator/goals.rs` e os prompts de sistema não foram tocados: é a
+parte validada com provedor real na etapa anterior.
+
+**A casa reage ao estado real dos agentes.** `src/components/room3d.ts` foi reescrito como palco com três postos de
+trabalho, almofadas e seis lugares, e `src/hooks/useRoomLife.ts` (novo) traduz os eventos que o daemon já emitia em um
+estado por agente: `agent.turn` (o "started" é ignorado, porque nada aconteceu ainda), `room.message` (inclusive a fase
+de ferramenta em `metadata.phase`, que é o que denuncia falha) e `task.updated`. A precedência é fixa — trabalhando,
+pensando, oferecendo, recebendo, comemorando, alerta, falando, ouvindo, dormindo, à toa — e daí saem as ações: andar até
+o posto e sentar para trabalhar (a tela do monitor acende só para quem está lá), comemorar com faíscas douradas quando a
+tarefa termina, dormir na almofada depois de dois minutos sem nenhum evento, virar a cabeça para quem falou (nome citado
+com `@` ou como palavra inteira no texto da mensagem) e oferecer algo a um colega quando a mensagem de um agente cita o
+outro, que por sua vez estica os braços para receber.
+
+Nada disso é inventado por relógio: os únicos tempos no código são a validade de cada reação (7 a 11 s) e a janela de
+silêncio de 120 s que leva a dormir — as duas documentadas em `WINDOW`. O resto do movimento (respirar, piscar, balançar
+ao andar, digitar) é animação do próprio esqueleto. A legenda da casa ("Pip foi trabalhar no seu posto.", "Pip terminou
+a tarefa e está comemorando!") sai das mesmas fontes, e cada assento carrega `data-mood` para inspeção e teste.
+
+**Um evento enriquecido, nenhum evento novo.** `orchestrator/turns.rs` passou a colocar `agentId`, `title` e `status`
+no `task.updated` — `running` na abertura e, no fechamento, `completed` ou `failed` conforme o desfecho. Sem isso a casa
+sabia que uma tarefa existia, mas não de quem era nem se terminou bem.
+
+**Primeiro acesso.** Conferido o seed: `storage.rs::seed_defaults` cria provedores, quatro skills e seis modelos de
+equipe reutilizáveis, e **nenhum agente nem sala**. O único caminho que produzia um agente "de fábrica" era
+`gateway.rs::personal_room`, que caía silenciosamente para `ollama` — agora exige um provedor habilitado e pronto
+(`last_status == "ready"` ou segredo gravado) e, sem ele, devolve `Validation("Connect a provider")`. No launcher, a
+grade de modelos pronta só aparece depois que existe um agente. Uma instalação nova abre em `FirstRunPanel` (novo), em
+três passos: o Nubi se apresenta e pergunta o que a pessoa quer fazer; a resposta vira um rascunho de agente em
+`firstRunDraft.ts` (receitas de código, escrita, estudo, loja, pesquisa e planejamento, com alternativa genérica), e daí
+o passo de provedor, que roda `scan_environment` e lista só os provedores realmente utilizáveis; por fim a confirmação,
+com o nome editável, que chama `create_agent` de verdade. Os textos estão nos dois idiomas em `i18n/translations.ts`.
+
+**Ambiente.** `lib.rs` passou a respeitar `NUBI_DATA_DIR`, o que permite abrir um perfil descartável sem tocar no
+`%APPDATA%` real durante a validação.
+
+**Validação desta etapa:** `cargo test --lib` com 114 aprovados e 2 ignorados (rede); `npx tsc --noEmit` limpo;
+`npx vitest run` com 13 arquivos e 49 testes (34 antigos + 15 novos de `room-life`, `room-life-events` e `first-run`;
+a primeira execução, em paralelo com o `cargo test`, derrubou por tempo esgotado um teste antigo do criador de equipes,
+que passou isolado em 1,3 s e na execução completa seguinte);
+`npx vite build` concluído, com o aviso de chunk acima de 500 kB que já existia (agora 1,35 MB por causa do three.js).
+
+**Captura de tela (casa viva, no desktop real).** O daemon foi aberto com um perfil descartável (`NUBI_DATA_DIR`) e um
+provedor compatível com OpenAI **local, de teste**, servindo um texto em partes na própria máquina — nenhum serviço
+externo, nenhuma conta do usuário. `scripts/shot-nubi.ps1` capturou: a tela de primeiro acesso
+(`docs/screens/first-run.png`, "Passo 1 de 3 — Oi! Eu sou o Nubi"), a casa reagindo ao primeiro evento
+(`docs/screens/room-working.png`: "Pip foi trabalhar no seu posto", o companheiro sentado ao posto com a tela acesa e a
+placa "escrevendo" ao lado do retrato) e o fim da tarefa (`docs/screens/room-celebrating.png`: "Pip terminou a tarefa e
+está comemorando!", o companheiro pulando com faíscas douradas). Os três vieram de eventos reais do daemon durante um
+turno de verdade, não de estado simulado. A captura precisou de uma rajada de quadros a cada quatro segundos: a janela
+de comemoração dura 7 s e uma única captura com `AppActivate` custa quase isso. Foi também a captura que revelou um
+defeito — as faíscas nasciam dentro da cabeça do companheiro (raio 0,52 para um corpo de 0,42) e por isso não apareciam
+em foto nenhuma; agora orbitam em volta da cabeça.
+
+**Ajuste de layout depois da captura.** As duas imagens de comportamento acima foram tiradas antes deste ajuste e
+mostram o problema que elas mesmas revelaram: o palco ocupava uma faixa e o elenco abaixo crescia até estourar a janela,
+com os retratos cortados. O palco passou a `clamp(190px, 26vh, 280px)` e cada assento a 92 px, então casa e elenco cabem
+juntos na janela. `docs/screens/room-home.png` é a captura do estado corrigido.
+
+**Ainda não verificado:** as reações da casa com provedor externo (só com o provedor local de teste); a tela
+ocasionalmente em branco durante um turno — a causa não foi provada, e o que ficou no código são as três defesas que a
+tornaram rara (o palco cria e descarta o próprio `<canvas>`, o laço de desenho não para por tamanho/visibilidade e uma
+exceção de quadro não derruba a casa), além de repintura ao voltar o foco; o sono depois de dois minutos parado e a
+oferta entre dois agentes foram verificados por teste, não por captura; macOS e Linux não foram executados. Sem commit,
+sem PR e sem merge nesta etapa.
 
 ---
 

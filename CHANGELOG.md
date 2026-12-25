@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.0
+
+- **Cozy 3D Living House & Collectible Companions:** rebuilt the enclosed 3D house (`room3d.ts`) with hardwood plank floor, baseboard, arched day/night window (clouds in Light mode, stars and moon in Dark mode), soft PCF shadows, ACES Filmic tone mapping, desk workstations with active screen textures, bookshelf, plant, glowing floor lamp, cushions, and interactive raycasting (hover, click to select, double-click to chat). Upgraded all walking 3D companion species (`companion3d.ts`) with plush feet and fixed a WebGL2 context leak in `NubiMascot.tsx` that caused blank sidebar/chat portraits.
+- **First-Run Onboarding (Zero Fake Data):** fresh installs open in a warm 3-step guided setup (`FirstRunPanel`) where Nubi asks an optional preferred name and first goal, scans usable AI providers, preserves unsent goals across provider setup, and creates the first companion and personal room atomically.
+- **Unified Autonomy, Policy & Standing Grants:** hardened `policy.rs` so sensitive, outbound, external write, overwrite, schedule, and destructive actions always require per-action confirmation even when old grants exist. Separated one-off chat approvals from explicit standing routine grants (`Allow` / `Ask` / `Block`) in **Governance & Memory**.
+- **Cognitive Memory, Identity & Heartbeat Controls:** added in-app dashboard in **Governance & Memory** for semantic/episodic/procedural counts, memory privacy toggle, manual consolidation, export of all 6 Markdown files (`MEMORY.md`, `USER.md`, `AGENTS.md`, `TOOLS.md`, `SOUL.md`, `HEARTBEAT.md`), and Heartbeat execution.
+- **Tool Schemas, Event Bus & Stability:** unified `intelligent_search` and `intelligent_navigate` schemas with `AgentActionDirective`, eliminated all Rust compiler warnings across `--all-targets`, wired Playwright worker shutdown on desktop exit, multiplexed `subscribeNubiEvents` over a single shared WebSocket/Tauri listener, split `three` and `xterm` into dedicated Vite chunks, and fixed all local E2E regressions (8/8 Playwright passing, 3/3 Chromium worker acceptance passing, 49/49 Vitest passing).
+- **Provider Diagnostics:** fixed Codex CLI login verification and piping over stdin, and clarified Claude Code CLI probe messaging.
+- **Release Pipeline:** updated `.github/workflows/release.yml` so stable tags (`v1.0.0`) publish with `prerelease: false` while `-beta`/`-rc` tags remain pre-releases.
+
 ## 0.1.0-beta.6
 
 - **Advanced Cognitive Memory System**: Episodic, semantic, and procedural memory with automatic fact extraction, periodic consolidation (deduplication, archival, pattern learning), hybrid FTS5 + embedding search, cross-conversation retrieval, and transparent user controls (consent, edit, delete, privacy modes).

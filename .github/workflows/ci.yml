@@ -59,6 +59,8 @@ jobs:
         timeout-minutes: 20
         env:
           NUBI_DISABLE_OS_KEYCHAIN: "1"
+          # Parallel Windows shell/CLI cold starts compete for the same runner.
+          RUST_TEST_THREADS: ${{ matrix.os == 'windows-latest' && '1' || '4' }}
         run: cargo test --locked --all-targets
 
       - name: Verify real public GitHub repository read
@@ -77,14 +79,22 @@ jobs:
           NUBI_REMOTE_TOKEN: "nubi_e2e_test_secret_token"
           NUBI_E2E_GATEWAY: "http://127.0.0.1:1429"
           NUBI_E2E_TOKEN: "nubi_e2e_test_secret_token"
+          NUBI_DATA_DIR: ${{ runner.temp }}/nubi-e2e
         run: |
           npx playwright install --with-deps chromium
           cargo build --manifest-path src-tauri/Cargo.toml --bin nubi-daemon
-          ./src-tauri/target/debug/nubi-daemon &
+          ./src-tauri/target/debug/nubi-daemon > /tmp/nubi-daemon.log 2>&1 &
           DAEMON_PID=$!
           sleep 2
+          set +e
           npm run test:e2e
+          E2E_STATUS=$?
           kill $DAEMON_PID || true
+          if [ $E2E_STATUS -ne 0 ]; then
+            echo "--- nubi-daemon log ---"
+            tail -n 120 /tmp/nubi-daemon.log || true
+            exit $E2E_STATUS
+          fi
 
       # Exercises the agent's own browser worker (src-tauri/browser/worker.cjs) against a
       # local page only: dynamic DOM, form, tabs, upload, download, screenshot and PDF.

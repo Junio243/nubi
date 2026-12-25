@@ -12,6 +12,7 @@ import {
 import { Locale, t } from "../i18n/translations";
 import { nubiRpc } from "../api/bridge";
 import {
+  Brain,
   CalendarClock,
   Monitor,
   ShieldAlert,
@@ -24,6 +25,9 @@ import {
   RefreshCw,
   Check,
   X,
+  Download,
+  HeartPulse,
+  Sparkles,
 } from "lucide-react";
 
 interface AutomationAndComputerPanelProps {
@@ -320,31 +324,126 @@ interface GovernanceAndAuditPanelProps {
   locale: Locale;
 }
 
+const ROUTINE_GRANT_TOOLS = [
+  "run_command",
+  "write_file",
+  "browser",
+  "intelligent_search",
+  "intelligent_navigate",
+  "remember_fact",
+  "delegate_task",
+];
+
+interface CognitiveSummary {
+  semanticKnowledge: Array<{ id: string; category: string; content: string; importance: number }>;
+  episodicHighlights: Array<{ id: string; category: string; content: string; createdAt: string }>;
+  proceduralSkills: Array<{ id: string; category: string; content: string; confidence: number }>;
+  lastConsolidation?: string | null;
+}
+
+interface HeartbeatProfileSummary {
+  activeGoals: Array<{ id: string; description: string; status: string }>;
+  recurringTasks: Array<{ id: string; name: string; enabled: boolean; lastRun?: string | null }>;
+  monitoringTargets: Array<{ id: string; name: string; targetType: string; lastCheck?: string | null; lastResult?: string | null }>;
+}
+
 export const GovernanceAndAuditPanel: React.FC<GovernanceAndAuditPanelProps> = ({
   locale,
 }) => {
   const tr = t(locale);
+  const pt = locale === "pt-BR";
   const [usage, setUsage] = useState<TokenUsageSummary | null>(null);
   const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
   const [audits, setAudits] = useState<AuditLogEntry[]>([]);
   const [grants, setGrants] = useState<Record<string, string>>({});
+  const [memoryOff, setMemoryOff] = useState(false);
+  const [memoryProfile, setMemoryProfile] = useState<CognitiveSummary | null>(null);
+  const [heartbeat, setHeartbeat] = useState<HeartbeatProfileSummary | null>(null);
+  const [memNotice, setMemNotice] = useState("");
+  const [busyMem, setBusyMem] = useState(false);
 
   const reload = async () => {
-    const [u, p, a, g] = await Promise.all([
+    const [u, p, a, g, privacy] = await Promise.all([
       nubiRpc<TokenUsageSummary>("get_token_usage"),
       nubiRpc<PermissionRequest[]>("list_permission_requests"),
       nubiRpc<AuditLogEntry[]>("list_audit_logs"),
       nubiRpc<Record<string, string>>("list_tool_grants"),
+      nubiRpc<boolean>("memory_privacy").catch(() => false),
     ]);
     setUsage(u);
     setPermissions(p);
     setAudits(a);
     setGrants(g ?? {});
+    setMemoryOff(privacy === true);
+    const [prof, hb] = await Promise.all([
+      nubiRpc<CognitiveSummary>("cognitive_memory_profile").catch(() => null),
+      nubiRpc<HeartbeatProfileSummary>("get_heartbeat_profile").catch(() => null),
+    ]);
+    setMemoryProfile(prof);
+    setHeartbeat(hb);
   };
 
   const handleGrant = async (tool: string, decision: "allow" | "deny" | "ask") => {
     await nubiRpc("set_tool_grant", { tool, decision });
     await reload();
+  };
+
+  const handleConsolidate = async () => {
+    setBusyMem(true);
+    setMemNotice("");
+    try {
+      const entry = await nubiRpc<{ memoriesProcessed: number; newPatterns: number }>(
+        "cognitive_memory_consolidate"
+      );
+      setMemNotice(
+        pt
+          ? `Consolidação concluída: ${entry.memoriesProcessed} processadas, ${entry.newPatterns} padrões.`
+          : `Consolidation finished: ${entry.memoriesProcessed} processed, ${entry.newPatterns} patterns.`
+      );
+      await reload();
+    } catch (err) {
+      setMemNotice(String(err));
+    } finally {
+      setBusyMem(false);
+    }
+  };
+
+  const handleExportMemory = async () => {
+    setBusyMem(true);
+    setMemNotice("");
+    try {
+      const res = await nubiRpc<{ path: string }>("cognitive_memory_export");
+      setMemNotice(
+        pt
+          ? `Arquivos MEMORY.md, SOUL.md, USER.md, AGENTS.md, HEARTBEAT.md e TOOLS.md exportados em ${res.path}.`
+          : `Exported MEMORY.md, SOUL.md, USER.md, AGENTS.md, HEARTBEAT.md and TOOLS.md to ${res.path}.`
+      );
+    } catch (err) {
+      setMemNotice(String(err));
+    } finally {
+      setBusyMem(false);
+    }
+  };
+
+  const handleRunHeartbeat = async () => {
+    setBusyMem(true);
+    setMemNotice("");
+    try {
+      const res = await nubiRpc<{ actionsTaken?: string[]; notifications?: string[] }>(
+        "run_heartbeat"
+      );
+      const count = (res.actionsTaken?.length ?? 0) + (res.notifications?.length ?? 0);
+      setMemNotice(
+        pt
+          ? `Heartbeat executado (${count} verificação(ões)/notificação(ões)).`
+          : `Heartbeat completed (${count} check(s)/notification(s)).`
+      );
+      await reload();
+    } catch (err) {
+      setMemNotice(String(err));
+    } finally {
+      setBusyMem(false);
+    }
   };
 
   useEffect(() => {
@@ -465,59 +564,142 @@ export const GovernanceAndAuditPanel: React.FC<GovernanceAndAuditPanelProps> = (
         )}
       </section>
 
-      {/* Standing tool grants: what Nubi may do without asking again */}
+      {/* Standing tool grants: explicit persistent decisions for routine tools */}
       <section className="card">
         <h3 style={{ marginTop: 0, display: "flex", alignItems: "center", gap: 8 }}>
           <ShieldAlert size={18} color="var(--accent-mint)" />
-          {locale === "pt-BR" ? "Autonomia por Ferramenta" : "Standing Tool Grants"}
+          {pt ? "Autonomia por Ferramenta" : "Standing Tool Grants"}
         </h3>
         <p style={{ marginTop: 0, fontSize: "0.8rem", color: "var(--text-muted)" }}>
-          {locale === "pt-BR"
-            ? "Aprovar um pedido cria uma autorização permanente para aquela ferramenta. Comandos destrutivos continuam pedindo confirmação."
-            : "Approving a request grants that tool permanently. Destructive commands always ask again."}
+          {pt
+            ? "Aprovações no chat valem apenas uma vez. Aqui você define autorizações persistentes e revogáveis para ferramentas rotineiras. Ações sensíveis, externas, sobrescritas, agendamentos e comandos destrutivos continuam sempre exigindo confirmação."
+            : "Chat approvals apply once. Here you manage persistent, revocable grants for routine tools. Sensitive, outbound, overwrite, schedule and destructive actions always require confirmation."}
         </p>
-        {Object.keys(grants).length === 0 ? (
-          <div style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
-            {locale === "pt-BR"
-              ? "Nenhuma autorização permanente. Agentes em modo equilibrado trabalham sem perguntar por leituras, arquivos do workspace e páginas web."
-              : "No standing grants yet. Balanced agents already work without asking for reads, workspace files and web pages."}
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {Object.entries(grants).map(([tool, decision]) => (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {[...new Set([...ROUTINE_GRANT_TOOLS, ...Object.keys(grants)])].map((tool) => {
+            const decision = grants[tool] || "ask";
+            return (
               <div
                 key={tool}
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
+                  gap: 10,
+                  flexWrap: "wrap",
                   padding: "10px 12px",
                   borderRadius: "var(--radius-xs)",
                   background: "var(--bg-surface-subtle)",
                 }}
               >
-                <div>
-                  <code>{tool}</code>{" "}
-                  <span className={`badge ${decision === "deny" ? "badge-rose" : "badge-mint"}`}>
-                    {decision}
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <code>{tool}</code>
+                  <span
+                    className={`badge ${
+                      decision === "allow"
+                        ? "badge-mint"
+                        : decision === "deny"
+                        ? "badge-rose"
+                        : "badge-lavender"
+                    }`}
+                  >
+                    {decision === "allow"
+                      ? pt ? "permitir rotina" : "allow routine"
+                      : decision === "deny"
+                      ? pt ? "bloqueado" : "blocked"
+                      : pt ? "padrão do modo" : "mode default"}
                   </span>
                 </div>
-                <button
-                  className="btn btn-sm"
-                  onClick={() => handleGrant(tool, "ask")}
-                  title={
-                    locale === "pt-BR"
-                      ? "Voltar a pedir confirmação"
-                      : "Ask for confirmation again"
-                  }
-                >
-                  <RefreshCw size={13} />
-                  {locale === "pt-BR" ? "Revogar" : "Revoke"}
-                </button>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    className={`btn btn-sm ${decision === "allow" ? "btn-primary" : ""}`}
+                    onClick={() => handleGrant(tool, "allow")}
+                  >
+                    {pt ? "Permitir" : "Allow"}
+                  </button>
+                  <button
+                    className={`btn btn-sm ${decision === "ask" ? "btn-soft" : ""}`}
+                    onClick={() => handleGrant(tool, "ask")}
+                  >
+                    {pt ? "Perguntar" : "Ask"}
+                  </button>
+                  <button
+                    className={`btn btn-sm ${decision === "deny" ? "btn-danger" : ""}`}
+                    onClick={() => handleGrant(tool, "deny")}
+                  >
+                    {pt ? "Bloquear" : "Block"}
+                  </button>
+                </div>
               </div>
-            ))}
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Cognitive Memory, Identity & Heartbeat */}
+      <section className="card">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+          <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
+            <Brain size={18} color="var(--accent-lavender)" />
+            {pt ? "Memória Cognitiva, Identidade & Heartbeat" : "Cognitive Memory, Identity & Heartbeat"}
+          </h3>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              className={`btn btn-sm ${memoryOff ? "btn-danger" : "btn-soft"}`}
+              aria-pressed={memoryOff}
+              onClick={async () => {
+                const next = await nubiRpc<boolean>("memory_privacy", { disabled: !memoryOff });
+                setMemoryOff(next === true);
+              }}
+            >
+              {memoryOff
+                ? pt ? "Memória pausada" : "Memory paused"
+                : pt ? "Memória ativa" : "Memory active"}
+            </button>
+            <button className="btn btn-sm btn-soft" disabled={busyMem} onClick={handleConsolidate}>
+              <Sparkles size={13} />
+              {pt ? "Consolidar" : "Consolidate"}
+            </button>
+            <button className="btn btn-sm btn-soft" disabled={busyMem} onClick={handleExportMemory}>
+              <Download size={13} />
+              {pt ? "Exportar .md" : "Export .md"}
+            </button>
+            <button className="btn btn-sm btn-primary" disabled={busyMem} onClick={handleRunHeartbeat}>
+              <HeartPulse size={13} />
+              {pt ? "Executar Heartbeat" : "Run Heartbeat"}
+            </button>
+          </div>
+        </div>
+        {memNotice && (
+          <div role="status" style={{ fontSize: "0.8rem", color: "var(--text-secondary)", marginBottom: 10, padding: "8px 10px", borderRadius: "var(--radius-xs)", background: "var(--bg-surface-subtle)" }}>
+            {memNotice}
           </div>
         )}
+        <div className="grid-stats" style={{ marginBottom: 12 }}>
+          <div className="card" style={{ background: "var(--bg-surface-subtle)" }}>
+            <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{pt ? "Semântica" : "Semantic"}</div>
+            <div style={{ fontSize: "1.2rem", fontWeight: 750 }}>{memoryProfile?.semanticKnowledge?.length ?? 0}</div>
+          </div>
+          <div className="card" style={{ background: "var(--bg-surface-subtle)" }}>
+            <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{pt ? "Episódica" : "Episodic"}</div>
+            <div style={{ fontSize: "1.2rem", fontWeight: 750 }}>{memoryProfile?.episodicHighlights?.length ?? 0}</div>
+          </div>
+          <div className="card" style={{ background: "var(--bg-surface-subtle)" }}>
+            <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{pt ? "Procedural" : "Procedural"}</div>
+            <div style={{ fontSize: "1.2rem", fontWeight: 750 }}>{memoryProfile?.proceduralSkills?.length ?? 0}</div>
+          </div>
+          <div className="card" style={{ background: "var(--bg-surface-subtle)" }}>
+            <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>{pt ? "Monitores / Objetivos" : "Monitors / Goals"}</div>
+            <div style={{ fontSize: "1.2rem", fontWeight: 750 }}>
+              {(heartbeat?.monitoringTargets?.length ?? 0)} / {(heartbeat?.activeGoals?.length ?? 0)}
+            </div>
+          </div>
+        </div>
+        <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+          {pt
+            ? "Exportação gera MEMORY.md, USER.md, AGENTS.md, TOOLS.md, SOUL.md e HEARTBEAT.md sem incluir credenciais."
+            : "Export writes MEMORY.md, USER.md, AGENTS.md, TOOLS.md, SOUL.md and HEARTBEAT.md without storing credentials."}
+        </div>
       </section>
 
       {/* Action History & Immutable Security Audit Log */}

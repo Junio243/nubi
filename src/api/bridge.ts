@@ -26,8 +26,13 @@ export function saveRemoteCredentials(baseUrl: string, token: string): void {
     url.username || url.password || url.search || url.hash) {
     throw new Error("Use HTTPS or a local gateway URL.");
   }
-  sessionStorage.setItem("nubi_remote_url", url.href.replace(/\/+$/, ""));
-  sessionStorage.setItem("nubi_remote_token", token.trim());
+  const normalizedUrl = url.href.replace(/\/+$/, "");
+  const normalizedToken = token.trim();
+  sessionStorage.setItem("nubi_remote_url", normalizedUrl);
+  sessionStorage.setItem("nubi_remote_token", normalizedToken);
+  if (sharedWsKey !== `${normalizedUrl}|${normalizedToken}`) {
+    closeSharedWs();
+  }
 }
 
 /**
@@ -97,47 +102,115 @@ export function isEvent<T>(ev: NubiRealtimeEvent, topic: string): T | null {
   return ev.topic === topic ? (ev.payload as T) : null;
 }
 
-/**
- * Subscribes to live backend events via Tauri native event bus or authenticated WebSocket.
- */
-export function subscribeNubiEvents(
-  onEvent: (ev: NubiRealtimeEvent) => void
-): () => void {
+type EventListener = (ev: NubiRealtimeEvent) => void;
+const listeners = new Set<EventListener>();
+let tauriUnlisten: (() => void) | null = null;
+let tauriStarting = false;
+let sharedWs: WebSocket | null = null;
+let sharedWsKey = "";
+let reconnectTimer: number | null = null;
+
+function dispatchEvent(ev: NubiRealtimeEvent) {
+  for (const listener of listeners) {
+    try {
+      listener(ev);
+    } catch {
+      // One subscriber error must never break other listeners.
+    }
+  }
+}
+
+function closeSharedWs() {
+  if (reconnectTimer !== null) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (sharedWs) {
+    const ws = sharedWs;
+    sharedWs = null;
+    sharedWsKey = "";
+    ws.onclose = null;
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+      ws.close();
+    }
+  }
+}
+
+function ensureTransport() {
   if (isTauriDesktop()) {
-    let unlistenFn: (() => void) | null = null;
-    let disposed = false;
+    if (tauriUnlisten || tauriStarting) return;
+    tauriStarting = true;
     listen<NubiRealtimeEvent>("nubi-event", (event) => {
-      onEvent(event.payload);
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlistenFn = fn;
-    });
-    return () => {
-      disposed = true;
-      if (unlistenFn) unlistenFn();
-    };
+      dispatchEvent(event.payload);
+    })
+      .then((fn) => {
+        tauriStarting = false;
+        if (listeners.size === 0) fn();
+        else tauriUnlisten = fn;
+      })
+      .catch(() => {
+        tauriStarting = false;
+      });
+    return;
   }
 
   const { baseUrl, token } = getRemoteConfig();
-  if (!token) return () => {};
-
+  if (!token) return;
+  const key = `${baseUrl}|${token}`;
+  if (
+    sharedWs &&
+    sharedWsKey === key &&
+    (sharedWs.readyState === WebSocket.OPEN || sharedWs.readyState === WebSocket.CONNECTING)
+  ) {
+    return;
+  }
+  closeSharedWs();
+  sharedWsKey = key;
   const wsBase = baseUrl.replace(/^http/, "ws");
   const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(token)))
-    .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
   const ws = new WebSocket(`${wsBase}/ws`, ["nubi", "auth." + encoded]);
+  sharedWs = ws;
   ws.onmessage = (msg) => {
     try {
       const parsed = JSON.parse(msg.data) as NubiRealtimeEvent;
       if (parsed && parsed.topic) {
-        onEvent(parsed);
+        dispatchEvent(parsed);
       }
     } catch {
       // ignore malformed frames
     }
   };
+  ws.onclose = () => {
+    if (sharedWs === ws) {
+      sharedWs = null;
+      if (listeners.size > 0 && reconnectTimer === null) {
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          ensureTransport();
+        }, 1200);
+      }
+    }
+  };
+}
+
+/**
+ * Subscribes to live backend events via one shared Tauri event listener or one shared
+ * authenticated WebSocket, so switching panels never drops events during a handshake.
+ */
+export function subscribeNubiEvents(onEvent: EventListener): () => void {
+  listeners.add(onEvent);
+  ensureTransport();
   return () => {
-    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-      ws.close();
+    listeners.delete(onEvent);
+    if (listeners.size === 0) {
+      if (tauriUnlisten) {
+        tauriUnlisten();
+        tauriUnlisten = null;
+      }
+      closeSharedWs();
     }
   };
 }
