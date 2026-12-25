@@ -398,7 +398,7 @@ impl Write for SharedWriter {
 /// ConPTY asks the host where the cursor is (`ESC [ 6 n`) and will not run the
 /// shell until that query is answered. Reply here and keep the query out of the
 /// UI stream so xterm does not answer it a second time.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn take_terminal_queries(pending: &mut Vec<u8>) -> (Vec<u8>, Vec<u8>) {
     let mut visible = Vec::new();
     let mut answers = Vec::new();

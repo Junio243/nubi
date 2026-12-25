@@ -48,7 +48,7 @@ impl SandboxSetup {
         &self.workspace
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) fn private_tmp(&self) -> Option<&Path> {
         self.private_tmp.as_deref()
     }
