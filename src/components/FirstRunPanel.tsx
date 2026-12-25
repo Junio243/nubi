@@ -8,28 +8,31 @@ import { FIRST_AGENT_TOOLS, draftFirstAgent } from "./firstRunDraft";
 import "../styles/first-run.css";
 
 interface FirstRunProps {
+  setup?: { nickname: string; answer: string };
+  onSetup?: (draft: { nickname: string; answer: string }) => void;
   locale: Locale;
   tr: TranslationTable;
   providers: ProviderConfig[];
   onOpenProviders: () => void;
-  onCreated: (agent: AgentProfile) => void;
+  onCreated: (agent: AgentProfile, answer: string) => void;
 }
 
 type Step = "hello" | "provider" | "confirm";
 
 /** A provider this machine can actually talk to right now. */
 function usable(provider: ProviderConfig): boolean {
-  return provider.enabled && (provider.lastStatus === "ready" || provider.hasSecret);
+  return provider.enabled && provider.lastStatus === "ready";
 }
 
 /**
  * First access. Nubi introduces itself, asks what the person wants to do, walks them through
  * connecting an AI, and only then creates the first agent — from that conversation.
  */
-export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreated }: FirstRunProps) {
+export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreated, setup, onSetup }: FirstRunProps) {
   const copy = tr.firstRun;
-  const [step, setStep] = useState<Step>("hello");
-  const [answer, setAnswer] = useState("");
+  const [step, setStep] = useState<Step>(setup ? "provider" : "hello");
+  const [answer, setAnswer] = useState(setup?.answer ?? "");
+  const [nickname, setNickname] = useState(setup?.nickname ?? "");
   const [known, setKnown] = useState<ProviderConfig[] | null>(null);
   const [providerId, setProviderId] = useState("");
   const [name, setName] = useState("");
@@ -42,24 +45,18 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
   const draft = draftFirstAgent(answer, locale);
   const chosen = ready.find((provider) => provider.id === providerId) ?? ready[0];
 
-  async function refreshProviders() {
-    try {
-      const fresh = await nubiRpc<ProviderConfig[]>("list_providers");
-      if (Array.isArray(fresh)) setKnown(fresh);
-    } catch {
-      /* keep whatever the app already had */
-    }
-  }
-
   async function scan() {
     setScanning(true);
+    setError("");
     try {
       await nubiRpc("scan_environment", { locale });
-    } catch {
-      /* a scan that fails leaves the list as it was */
+      const fresh = await nubiRpc<ProviderConfig[]>("list_providers");
+      setKnown(fresh);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setScanning(false);
     }
-    await refreshProviders();
-    setScanning(false);
   }
 
   // Only when the person reaches the provider step, and never again on later renders.
@@ -80,7 +77,8 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
     setBusy(true);
     setError("");
     try {
-      const agent = await nubiRpc<AgentProfile>("create_agent", {
+      const agent = await nubiRpc<AgentProfile>("create_first_agent", {
+        nickname: nickname.trim(),
         name: name.trim() || draft.name,
         role: draft.role,
         personality: draft.personality,
@@ -93,7 +91,7 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
         autonomyLevel: "balanced",
         allowedTools: FIRST_AGENT_TOOLS,
       });
-      onCreated(agent);
+      onCreated(agent, answer.trim());
     } catch (err) {
       setError(typeof err === "string" ? err : copy.error);
     } finally {
@@ -106,7 +104,7 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
   return (
     <section className="first-run" aria-labelledby="first-run-title" data-testid="first-run">
       <div className="first-run-nubi" aria-hidden="true">
-        <NubiMascot size={132} mood="happy" activity={step === "hello" ? "listening" : "curious"} label="" />
+        <NubiMascot size={208} mood="happy" activity={step === "hello" ? "listening" : "curious"} label="" />
       </div>
       <div className="first-run-body">
         <p className="first-run-step">{copy.step(stepIndex, 3)}</p>
@@ -119,9 +117,16 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
               className="first-run-form"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (answer.trim()) setStep("provider");
+                if (answer.trim()) {
+                  setName(draft.name);
+                  setStep("provider");
+                }
               }}
             >
+              <label className="first-run-label" htmlFor="first-run-nickname">{copy.nickname}</label>
+              <input id="first-run-nickname" data-testid="first-run-nickname" className="first-run-input"
+                autoFocus maxLength={40} value={nickname} placeholder={copy.optional}
+                onChange={event => setNickname(event.target.value)} />
               <label className="first-run-label" htmlFor="first-run-answer">
                 {copy.question}
               </label>
@@ -130,7 +135,7 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
                 data-testid="first-run-answer"
                 className="first-run-input"
                 value={answer}
-                autoFocus
+                maxLength={1000}
                 onChange={(event) => setAnswer(event.target.value)}
                 placeholder={copy.placeholder}
               />
@@ -158,7 +163,8 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
           <>
             <h2 id="first-run-title">{copy.providerTitle}</h2>
             <p className="first-run-intro">{copy.providerIntro}</p>
-            {ready.length === 0 ? (
+            {error && <p role="alert" className="first-run-error">{error}</p>}
+            {scanning ? <p role="status">{copy.providerScanning}</p> : ready.length === 0 ? (
               <p className="first-run-empty" data-testid="first-run-no-provider">
                 {copy.providerEmpty}
               </p>
@@ -197,14 +203,17 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
                 <RefreshCw size={14} aria-hidden="true" />
                 {scanning ? copy.providerScanning : copy.providerScan}
               </button>
-              <button className="btn btn-soft btn-sm" type="button" onClick={onOpenProviders}>
+              <button className="btn btn-soft btn-sm" type="button" onClick={() => {
+                onSetup?.({ nickname, answer });
+                onOpenProviders();
+              }}>
                 <Plug size={14} aria-hidden="true" />
                 {copy.providerOpen}
               </button>
               <button
                 className="btn btn-primary"
                 type="button"
-                disabled={!chosen}
+                disabled={scanning || !chosen}
                 onClick={() => setStep("confirm")}
               >
                 {copy.continue}
@@ -218,6 +227,8 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
           <>
             <h2 id="first-run-title">{copy.confirmTitle(name || draft.name)}</h2>
             <p className="first-run-intro">{copy.confirmIntro}</p>
+            <p className="first-run-intro">{copy.tools}</p>
+            <p className="first-run-goal">{answer.trim()}</p>
             <div className="first-run-card" data-testid="first-run-draft">
               <div className="first-run-draft-look" aria-hidden="true">
                 <NubiMascot

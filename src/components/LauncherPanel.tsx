@@ -26,6 +26,9 @@ import {
 } from "lucide-react";
 
 interface LauncherPanelProps {
+  setup?: { nickname: string; answer: string };
+  onSetup?: (draft: { nickname: string; answer: string }) => void;
+  onFirstChat?: (answer: string) => void;
   liveRooms: Record<string,string>;
   onEdit: (agent:AgentProfile) => void;
   locale: Locale;
@@ -47,6 +50,7 @@ interface LauncherPanelProps {
 }
 
 export const LauncherPanel: React.FC<LauncherPanelProps> = ({
+  setup, onSetup, onFirstChat,
   locale,
   tr,
   agents,
@@ -149,11 +153,13 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
     return (
       <div className="animate-in home-layout">
         <FirstRunPanel
+          setup={setup}
+          onSetup={onSetup}
           locale={locale}
           tr={tr}
           providers={providers}
           onOpenProviders={onOpenProviders}
-          onCreated={onOpenChatWithAgent}
+          onCreated={(agent, answer) => onFirstChat ? onFirstChat(answer) : onOpenChatWithAgent(agent)}
         />
       </div>
     );

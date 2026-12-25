@@ -2,24 +2,36 @@
 .first-run {
   display: flex;
   align-items: center;
-  gap: 22px;
-  padding: 22px 24px;
+  gap: clamp(24px, 4vw, 64px);
+  padding: clamp(24px, 4vw, 56px);
+  margin: clamp(8px, 4vh, 44px) auto;
+  max-width: 1050px;
+  border: 1px solid var(--border-subtle);
   border-radius: 30px;
   background:
-    radial-gradient(120% 140% at 8% 0%, #f4ecff 0%, transparent 60%),
+    radial-gradient(ellipse at 12% 50%, #b79af937, transparent 54%),
     var(--bg-surface);
   box-shadow: 0 10px 26px #6f4c9214;
-  min-height: 260px;
+  min-height: min(530px, 65vh);
 }
 .first-run-nubi {
   flex: none;
   display: grid;
   place-items: center;
-  width: 150px;
-  height: 150px;
+  width: clamp(210px, 22vw, 300px);
+  aspect-ratio: 1;
   border-radius: 50%;
-  background: radial-gradient(circle at 50% 35%, #ffffff, #efe4ff 70%);
-  box-shadow: inset 0 0 24px #ffffff, 0 8px 18px #6f4c9220;
+  background: radial-gradient(circle at 52% 28%, #fffcf9, #f4dff7 50%, #baa5ee 95%);
+  box-shadow: inset 0 3px 12px #ffffff, 0 20px 40px #6f4c9224;
+}
+.first-run-goal {
+  margin: 4px 0;
+  padding: 10px 14px;
+  border-inline-start: 3px solid var(--accent-lavender-strong);
+  background: var(--bg-surface);
+  overflow-wrap: anywhere;
+  max-height: 7em;
+  overflow: auto;
 }
 .first-run-body {
   flex: 1 1 auto;
@@ -38,7 +50,7 @@
 }
 .first-run-body h2 {
   margin: 0;
-  font-size: clamp(1.15rem, 1.8vw, 1.55rem);
+  font-size: clamp(1.55rem, 2.4vw, 2.1rem);
   letter-spacing: -0.02em;
 }
 .first-run-intro {
@@ -49,6 +61,7 @@
   color: var(--text-secondary);
 }
 .first-run-form {
+  margin-top: 10px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -170,13 +183,16 @@
   color: var(--accent-rose-text, #b3265a);
   font-weight: 600;
 }
-@media (max-width: 900px) {
+@media (max-width: 1050px) {
   .first-run {
-    flex-direction: column;
-    align-items: flex-start;
+    padding: 24px;
+    margin: 0 auto;
+    gap: 18px;
   }
   .first-run-nubi {
-    width: 108px;
-    height: 108px;
+    width: 208px;
   }
+}
+@media (max-width: 760px) {
+  .first-run { flex-direction: column; }
 }

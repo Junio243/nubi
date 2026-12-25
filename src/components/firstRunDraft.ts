@@ -179,5 +179,8 @@ export const FIRST_AGENT_TOOLS = [
   "read_file",
   "write_file",
   "browser_inspect",
+  "automation",
+  "terminal_exec",
+  "create_team",
   "delegate_task",
 ];

@@ -46,6 +46,17 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
     match cmd {
         "get_system_snapshot" => Ok(serde_json::to_value(read_system_snapshot())?),
         "list_agents" => Ok(serde_json::to_value(core.db.list_agents()?)?),
+        "create_first_agent" => {
+            let nickname = opt_str(&args, "nickname").unwrap_or_default();
+            let input: CreateAgentInput = serde_json::from_value(args)?;
+            let provider = core.db.get_provider(&input.provider_id, |k| core.vault.has_secret(k))?;
+            if !provider.enabled || provider.last_status != "ready" {
+                return Err(NubiError::Validation("Check the provider connection first".into()));
+            }
+            let created = core.db.create_first_agent(input, &core.workspaces, &nickname)?;
+            core.emit_event("agents.changed", serde_json::to_value(&created)?);
+            Ok(serde_json::to_value(created)?)
+        }
         "create_agent" => {
             let input: CreateAgentInput = serde_json::from_value(args)?;
             let created = core.db.create_agent(input, &core.workspaces)?;

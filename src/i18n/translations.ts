@@ -187,7 +187,10 @@ const ptBR = {
   firstRun: {
     title: "Oi! Eu sou o Nubi.",
     intro:
-      "Antes de montar qualquer equipe, quero ouvir você. Me diga o que precisa fazer primeiro e eu começo sozinho, com um companheiro só seu.",
+      "Vamos começar com uma tarefa sua. Você pode revisar tudo antes de enviar a primeira mensagem.",
+    nickname: "Como posso chamar você?",
+    optional: "Opcional · salvo se a memória estiver ligada",
+    tools: "Ferramentas disponíveis incluem memória, arquivos, navegador, terminal, rotinas e equipe. Você pode ajustar as permissões em Agentes.",
     question: "Com o que posso ajudar primeiro?",
     placeholder: "Ex.: organizar minha semana, revisar meu código, atender minha loja…",
     ideas: ["Organizar minha semana", "Revisar meu código", "Atender minha loja virtual"],
@@ -195,7 +198,7 @@ const ptBR = {
     back: "Voltar",
     providerTitle: "Qual IA vai dar voz a esse companheiro?",
     providerIntro:
-      "Verifiquei esta máquina. Escolha uma IA que já esteja disponível — ou conecte uma agora, leva um minuto.",
+      "Escolha uma conexão ou abra os provedores para configurar e testar uma IA. Depois volte ao início para continuar.",
     providerEmpty:
       "Ainda não encontrei nenhuma IA pronta. Você pode conectar um provedor agora; eu espero aqui.",
     providerScan: "Verificar de novo",
@@ -654,7 +657,10 @@ const en: typeof ptBR = {
   firstRun: {
     title: "Hi! I'm Nubi.",
     intro:
-      "Before building any team, I want to hear from you. Tell me what you need to do first and I'll start on my own, with one companion that is yours.",
+      "Let's start with something you want to get done. You can review everything before sending your first message.",
+    nickname: "What should I call you?",
+    optional: "Optional · saved if memory is on",
+    tools: "Tools include memory, files, browser, terminal, schedules and team management. You can adjust permissions in Agents.",
     question: "What can I help with first?",
     placeholder: "e.g. plan my week, review my code, look after my shop…",
     ideas: ["Plan my week", "Review my code", "Look after my shop"],
@@ -662,7 +668,7 @@ const en: typeof ptBR = {
     back: "Back",
     providerTitle: "Which AI will give this companion a voice?",
     providerIntro:
-      "I checked this machine. Pick an AI that is already available — or connect one now, it takes a minute.",
+      "Choose a connection or open providers to set up and test an AI. Then go back home to continue.",
     providerEmpty:
       "I could not find a ready AI yet. You can connect a provider now; I'll wait right here.",
     providerScan: "Check again",

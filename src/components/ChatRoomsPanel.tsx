@@ -23,6 +23,8 @@ import { NubiMascot } from "./NubiMascot";
 import { Brain, MessageCircle, Plug, Plus, Repeat2, Send, Square, Trash2, Users } from "lucide-react";
 
 interface ChatRoomsPanelProps {
+  initialDraft?: { room: string; text: string };
+  onDraftLoaded?: () => void;
   locale: Locale;
   rooms: ChatRoom[];
   activeRoomId: string;
@@ -71,6 +73,8 @@ function withoutDraft(drafts: Record<string, Draft>, agentId: string): Record<st
 }
 
 export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
+  initialDraft,
+  onDraftLoaded,
   locale,
   rooms,
   activeRoomId,
@@ -110,6 +114,11 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const [memorySearch, setMemorySearch] = useState("");
   const [newMemoryText, setNewMemoryText] = useState("");
   const [input, setInput] = useState("");
+  useEffect(() => {
+    // Never carry an unsent personal prompt into another agent's conversation.
+    setInput(initialDraft && initialDraft.room === roomId ? initialDraft.text : "");
+    if (initialDraft?.room === roomId) onDraftLoaded?.();
+  }, [roomId]);
   // Locked only until the user's own message comes back as an event.
   const [awaitingEcho, setAwaitingEcho] = useState(false);
   const [now, setNow] = useState(() => Date.now());

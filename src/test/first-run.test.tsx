@@ -42,7 +42,7 @@ const rpc = vi.fn(async (command: string, _args?: Record<string, unknown>) => {
       return [PROVIDER];
     case "scan_environment":
       return { readyProviderCount: 1 };
-    case "create_agent":
+    case "create_first_agent":
       return CREATED;
     default:
       return null;
@@ -95,6 +95,7 @@ describe("first access", () => {
     const onCreated = renderFirstRun();
     expect(screen.getByRole("heading", { name: /Hi! I'm Nubi/ })).toBeInTheDocument();
 
+    fireEvent.change(screen.getByTestId("first-run-nickname"), {target: {value: "Sam"}});
     fireEvent.change(screen.getByTestId("first-run-answer"), {
       target: { value: "review my code" },
     });
@@ -110,10 +111,10 @@ describe("first access", () => {
     );
 
     fireEvent.click(screen.getByTestId("first-run-create"));
-    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(CREATED));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(CREATED, "review my code"));
     expect(rpc).toHaveBeenCalledWith(
-      "create_agent",
-      expect.objectContaining({ name: "Byte", providerId: "ollama", model: "llama3.2" }),
+      "create_first_agent",
+      expect.objectContaining({ nickname: "Sam", name: "Byte", providerId: "ollama", model: "llama3.2" }),
     );
   });
 

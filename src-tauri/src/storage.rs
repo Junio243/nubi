@@ -856,11 +856,35 @@ impl Database {
         input: CreateAgentInput,
         workspaces: &WorkspaceManager,
     ) -> NubiResult<AgentProfile> {
+        self.insert_agent(input, workspaces, None)
+    }
+
+    /// Create the companion, private conversation and optional user preference together.
+    /// Never replace the personal room or add a second agent on a repeated submission.
+    pub fn create_first_agent(
+        &self,
+        input: CreateAgentInput,
+        workspaces: &WorkspaceManager,
+        nickname: &str,
+    ) -> NubiResult<AgentProfile> {
+        let nickname = nickname.trim();
+        reject_secret(nickname)?;
+        if nickname.len() > 120 || nickname.chars().any(char::is_control) {
+            return Err(NubiError::Validation("Invalid display name".into()));
+        }
+        self.insert_agent(input, workspaces, Some(nickname))
+    }
+
+    fn insert_agent(
+        &self,
+        input: CreateAgentInput,
+        workspaces: &WorkspaceManager,
+        first: Option<&str>,
+    ) -> NubiResult<AgentProfile> {
         if input.name.trim().is_empty() {
             return Err(NubiError::Validation("Agent name is required".into()));
         }
         let id = format!("agent-{}", &Uuid::new_v4().to_string()[..8]);
-        let ws = workspaces.provision_agent_workspace(&id, input.name.trim())?;
         let now = Utc::now().to_rfc3339();
         let tools_json = serde_json::to_string(&input.allowed_tools)?;
         let accessory = avatar_choice(&input.avatar_accessory, "none");
@@ -868,7 +892,12 @@ impl Database {
 
         {
             let conn = self.conn.lock().unwrap();
-            conn.execute(
+            let tx = conn.unchecked_transaction()?;
+            if first.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM agents)", [], |r| r.get::<_, bool>(0))? {
+                return Err(NubiError::Validation("Setup already completed".into()));
+            }
+            let ws = workspaces.provision_agent_workspace(&id, input.name.trim())?;
+            tx.execute(
                 "INSERT INTO agents
                  (id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model, workspace_path, autonomy_level, allowed_tools_json, status, avatar_accessory, avatar_eyes, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'happy', ?7, ?8, ?9, ?10, ?11, 'idle', ?12, ?13, ?14, ?14)",
@@ -889,6 +918,23 @@ impl Database {
                     now
                 ],
             )?;
+            if let Some(nickname) = first {
+                let room = format!("room-{}", Uuid::new_v4());
+                tx.execute(
+                    "INSERT INTO rooms (id,title,kind,goal,agent_ids_json,created_at,updated_at)
+                     VALUES (?1,?2,'direct','',?3,?4,?4)",
+                    params![room, input.name.trim(), serde_json::to_string(&[&id])?, now],
+                )?;
+                tx.execute("INSERT OR REPLACE INTO app_settings (key,value) VALUES ('personal_room',?1)", [&room])?;
+                let off: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM app_settings WHERE key='memory_off' AND value='true')",
+                    [], |r| r.get(0),
+                )?;
+                if !nickname.is_empty() && !off {
+                    Self::upsert_profile(&tx, "auto.profile.name", &format!("Nome do usuário: {nickname}."), &now)?;
+                }
+            }
+            tx.commit()?;
         }
         self.record_audit(
             "user",
@@ -1265,10 +1311,27 @@ impl Database {
         }
         let now = Utc::now().to_rfc3339();
         let content = content.trim();
-        let tags = vec!["automatic".to_string()];
-        let tags_json = serde_json::to_string(&tags)?;
         let conn = self.conn.lock().unwrap();
         let tx = conn.unchecked_transaction()?;
+        let id = Self::upsert_profile(&tx, category, content, &now)?;
+        tx.commit()?;
+        Ok(MemoryEntry {
+            id,
+            agent_id: None,
+            category: category.to_string(),
+            content: content.to_string(),
+            tags: vec!["automatic".into()],
+            importance: 5,
+            created_at: now,
+            store: "legacy".into(),
+            source: Some("automatic".into()),
+            memory_type: None,
+        })
+    }
+
+    fn upsert_profile(tx: &Connection, category: &str, content: &str, now: &str) -> NubiResult<String> {
+        let tags = ["automatic"];
+        let tags_json = serde_json::to_string(&tags)?;
         let existing = tx
             .query_row(
                 "SELECT id FROM memories WHERE agent_id IS NULL AND category=?1 LIMIT 1",
@@ -1299,19 +1362,18 @@ impl Database {
             )?;
             id
         };
-        tx.commit()?;
-        Ok(MemoryEntry {
-            id,
-            agent_id: None,
-            category: category.to_string(),
-            content: content.to_string(),
-            tags,
-            importance: 5,
-            created_at: now,
-            store: "legacy".into(),
-            source: Some("automatic".into()),
-            memory_type: None,
-        })
+        Ok(id)
+    }
+
+    pub fn profile_preferences(&self) -> NubiResult<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT category, content FROM memories WHERE agent_id IS NULL
+             AND category IN ('auto.profile.name','auto.preference.response_language','auto.preference.response_style')
+             ORDER BY created_at DESC LIMIT 3",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn query_memories(
