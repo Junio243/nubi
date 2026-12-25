@@ -59,6 +59,8 @@ jobs:
         timeout-minutes: 20
         env:
           NUBI_DISABLE_OS_KEYCHAIN: "1"
+          # Parallel Windows shell/CLI cold starts compete for the same runner.
+          RUST_TEST_THREADS: ${{ matrix.os == 'windows-latest' && '1' || '4' }}
         run: cargo test --locked --all-targets
 
       - name: Verify real public GitHub repository read
@@ -77,6 +79,7 @@ jobs:
           NUBI_REMOTE_TOKEN: "nubi_e2e_test_secret_token"
           NUBI_E2E_GATEWAY: "http://127.0.0.1:1429"
           NUBI_E2E_TOKEN: "nubi_e2e_test_secret_token"
+          NUBI_DATA_DIR: ${{ runner.temp }}/nubi-e2e
         run: |
           npx playwright install --with-deps chromium
           cargo build --manifest-path src-tauri/Cargo.toml --bin nubi-daemon
