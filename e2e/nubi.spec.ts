@@ -195,12 +195,21 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     await page.getByTestId("terminal-run-btn").click();
     await expect(page.getByTestId("terminal-output")).toContainText("NUBI_E2E_TERMINAL_OK");
 
-    // 6. Verify persistent FTS5 memory creation in Chat Room
+    // 6. Verify persistent FTS5 memory creation & autonomy policy in Chat Room
     await page.getByTestId("nav-rooms").click();
     await page.getByTestId("chat-composer-input").fill("Crie o arquivo delivery.md com o texto Verified on disk");
     await page.getByTestId("chat-send-btn").click();
-    await page.getByRole("button",{name:"Approve",exact:true}).click();
-    await expect(page.locator('.goal-step[data-phase="verified"]')).toContainText("delivery.md");
+    // Creating a new workspace file runs without approval in balanced mode (and asks in supervised mode).
+    const firstApproval = page.getByRole("button",{name:"Approve",exact:true});
+    const verifiedStep = page.locator('.goal-step[data-phase="verified"]');
+    await Promise.race([
+      verifiedStep.waitFor({ state: "visible", timeout: 10000 }).catch(() => {}),
+      firstApproval.waitFor({ state: "visible", timeout: 10000 }).catch(() => {}),
+    ]);
+    if (await firstApproval.isVisible()) {
+      await firstApproval.click();
+    }
+    await expect(verifiedStep).toContainText("delivery.md");
     const rpc = client(page.request);
     const agents = await rpc("list_agents");
     const name = (await page.locator(".goal-step small").first().textContent())!.split(" · ")[0];

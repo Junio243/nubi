@@ -957,12 +957,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let res = core.db.resolve_permission(&id, approved)?;
-            // An approval is also the answer to "may I do this again?".
-            if approved {
-                if let Some(tool) = res.scope.strip_prefix("goal.") {
-                    core.db.remember_tool_grant(tool)?;
-                }
-            }
+            // Standing decisions belong exclusively to set_tool_grant.
             Ok(serde_json::to_value(res)?)
         }
         "list_tool_grants" => Ok(json!(core.db.list_settings_with_prefix(

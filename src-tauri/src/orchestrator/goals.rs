@@ -77,11 +77,6 @@ fn required(v: &Option<String>) -> NubiResult<&str> {
         .ok_or_else(|| NubiError::Validation("Missing tool argument".into()))
 }
 
-/// Helper to extract a required string from an Option<String> or Option<&str>
-fn required_str(v: Option<String>) -> NubiResult<String> {
-    v.filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| NubiError::Validation("Missing tool argument".into()))
-}
 fn required_action(q: &str) -> Option<&'static str> {
     let q = q.to_lowercase();
     if q.contains("pdf")
@@ -188,7 +183,6 @@ fn specific_operations_require_specific_receipts() {
         obligations("Create a branch and a pull request"),
         vec!["github.branch", "github.pr"]
     );
-    assert!(force_tools("/goal write the report"));
 }
 fn local_note(goal: &str) -> Option<(&str, &str)> {
     if let Some(raw) = goal.strip_prefix("/note ") {
@@ -223,12 +217,6 @@ fn local_note(goal: &str) -> Option<(&str, &str)> {
     }
     None
 }
-fn force_tools(q: &str) -> bool {
-    let lower = q.to_lowercase();
-    let q = lower.trim();
-    q.starts_with("/goal") || q.starts_with("/executar") || q.starts_with("/execute")
-}
-
 /// Forwards streamed prose and stops at the first code fence, so the action JSON
 /// never reaches the chat bubble while the visible answer still streams.
 #[derive(Default)]
@@ -781,7 +769,26 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             "watch_actions"=>format!("GitHub Actions · {} · every 5 min · persistent read and local failure notifications", required(&d.path)?),
             "create_team" => serde_json::to_string_pretty(&blueprint)?,
             "draft_workflow" => serde_json::to_string_pretty(&draft)?,
-            "remember_fact" | "propose_skill" => required(&d.content)?.to_owned(),
+            "remember_fact" | "propose_skill" | "recall" => required(&d.content)?.to_owned(),
+            "list_workflows" | "list_schedules" => name.to_owned(),
+            "intelligent_search" => d
+                .content
+                .as_deref()
+                .or(d.path.as_deref())
+                .or_else(|| d.arguments.as_ref().and_then(|v| v["query"].as_str()))
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| NubiError::Validation("Missing search query".into()))?
+                .to_owned(),
+            "intelligent_navigate" => d
+                .path
+                .as_deref()
+                .or_else(|| d.arguments.as_ref().and_then(|v| v["url"].as_str()))
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| NubiError::Validation("Missing URL".into()))?
+                .to_owned(),
+            "intelligent_browser_session" | "intelligent_follow" | "intelligent_paginate" | "intelligent_scroll" => {
+                serde_json::to_string(&d.arguments.clone().unwrap_or_else(|| json!({})))?
+            }
             "manage_schedule" | "create_schedule" => {
                 json!([d.title, d.instructions, d.arguments]).to_string()
             }
@@ -824,7 +831,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 if name == "watch_actions" {
                     "Repeated reads of the selected repository until paused, deleted or revoked."
                 } else {
-                    "Approving stores a grant for this tool only; destructive commands always ask again."
+                    "Approve this action once. Change standing permissions separately in settings."
                 },
             )?;
             self.set_phase(a, room, "waiting_approval", "curious");
@@ -855,7 +862,6 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 }
                 return Err(e);
             }
-            self.db.remember_tool_grant(name)?;
         }
         if cancel.is_cancelled() {
             return Err(NubiError::Cancelled);
@@ -946,7 +952,10 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             )?,
             Err(_) => self.progress(a, room, "failed", name, "No verified result", None)?,
         }
-        // Learn from execution (Beta 6 cognitive memory)
+        // Re-check after the call: privacy may have changed while awaiting approval.
+        if self.db.get_setting("memory_off")?.as_deref() == Some("true") {
+            return result;
+        }
         if let Ok(ref v) = result {
             let tools_used = vec![name.to_string()];
             let _ = self.memory.learn_from_execution(
@@ -984,6 +993,14 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
     ) -> NubiResult<String> {
         let ws = Path::new(&a.workspace_path);
         let path = || required(&d.path);
+        if matches!(d.action.as_str(), "intelligent_follow" | "intelligent_paginate" | "intelligent_scroll") {
+            let id = d.arguments.as_ref().and_then(|v| v["session_id"].as_str()).unwrap_or_default();
+            let session = self.intelligent_browser.get_session(id)
+                .ok_or_else(|| NubiError::Validation("Unknown browser session".into()))?;
+            if Path::new(&session.workspace_root) != ws {
+                return Err(NubiError::PermissionDenied("Browser session belongs to another workspace".into()));
+            }
+        }
         let content = || required(&d.content);
         let failed = || NubiError::Validation("Tool returned no verifiable result".into());
         match d.action.as_str() {
@@ -1095,13 +1112,39 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 Ok(result.to_string())
             }
             "intelligent_search" => {
-                let query = d.content.clone().or(d.path.clone()).unwrap_or_default();
-                let result = crate::intelligent_browser::intelligent_search(ws, &query, &[]).await?;
+                let query = d
+                    .content
+                    .clone()
+                    .or_else(|| d.path.clone())
+                    .or_else(|| {
+                        d.arguments
+                            .as_ref()
+                            .and_then(|v| v["query"].as_str())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_default();
+                let engines: Vec<String> = d
+                    .arguments
+                    .as_ref()
+                    .and_then(|v| v["engines"].as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let result = crate::intelligent_browser::intelligent_search(ws, &query, &engines).await?;
                 self.emit_event("browser.session.updated", json!({"agentId":a.id}));
                 Ok(result.to_string())
             }
             "intelligent_navigate" => {
-                let url = path()?;
+                let url = d
+                    .path
+                    .as_deref()
+                    .or_else(|| d.arguments.as_ref().and_then(|v| v["url"].as_str()))
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| NubiError::Validation("Missing tool argument".into()))?;
                 let result = crate::intelligent_browser::intelligent_navigate(ws, url).await?;
                 self.emit_event("browser.session.updated", json!({"agentId":a.id}));
                 Ok(result.to_string())
@@ -1317,31 +1360,14 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 )?;
                 answer.ok_or_else(failed)
             }
-            "intelligent_search" => {
-                let query = d.arguments.as_ref().and_then(|v| v.get("query")).and_then(|v| v.as_str()).map(|s| s.to_string()).ok_or_else(|| failed())?;
-                let engines = d.arguments.as_ref().and_then(|v| v.get("engines")).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().and_then(|s| crate::intelligent_browser::SearchEngine::from_str(s))).collect::<Vec<_>>());
-                let max_results = d.arguments.as_ref().and_then(|v| v.get("max_results")).and_then(|v| v.as_u64()).map(|v| v as u32);
-                let max_pages = d.arguments.as_ref().and_then(|v| v.get("max_pages")).and_then(|v| v.as_u64()).map(|v| v as u32);
-                
-                let results = self.intelligent_browser.search(&query, engines, max_results, max_pages).await?;
-                Ok(serde_json::to_string(&results)?)
-            }
-            "intelligent_navigate" => {
-                let session_id = d.arguments.as_ref().and_then(|v| v.get("session_id")).and_then(|v| v.as_str()).map(|s| s.to_string()).ok_or_else(|| failed())?;
-                let url = d.arguments.as_ref().and_then(|v| v.get("url")).and_then(|v| v.as_str()).map(|s| s.to_string()).ok_or_else(|| failed())?;
-                let analysis = self.intelligent_browser.navigate_and_analyze(&session_id, &url).await?;
-                Ok(serde_json::to_string(&analysis)?)
-            }
             "intelligent_browser_session" => {
-                let workspace_root = d.arguments.as_ref().and_then(|v| v.get("workspace_root")).and_then(|v| v.as_str()).map(|s| s.to_string());
                 let config_value = d.arguments.as_ref().and_then(|v| v.get("config")).cloned();
                 let config = if let Some(v) = config_value {
                     serde_json::from_value(v).ok()
                 } else {
                     None
                 };
-                let ws_root = workspace_root.unwrap_or_else(|| a.workspace_path.clone());
-                let session = self.intelligent_browser.create_session(&ws_root, config)?;
+                let session = self.intelligent_browser.create_session(&a.workspace_path, config)?;
                 Ok(serde_json::to_string(&session)?)
             }
             "intelligent_follow" => {
@@ -1488,7 +1514,6 @@ mod tests {
                 format!("step {i}")
             )
         }
-        assert!(!force_tools("Como criar um arquivo?"));
     }
 
     #[tokio::test]

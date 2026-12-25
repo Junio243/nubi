@@ -1,4 +1,17 @@
-# Nubi beta.4 — diário de engenharia
+# Nubi — diário de engenharia
+
+## 1.0.0-rc.1 · 25/12/2026 · em validação
+
+Trabalho na branch `feat/nubi-beta9-living-room`, [PR 29](https://github.com/Junio243/nubi/pull/29), base `430f7d8`. A última distribuição pública verificada é a beta.6. Não publicar a estável com lacunas de aceitação.
+
+- `764d65b` corrige o registro de comandos recorrentes, inclusive falha e espera por permissão. Serializa os testes Rust do runner Windows.
+- `01e30d6` cria agente, sala pessoal e nome opcional em transação. A mensagem continua editável e o objetivo sobrevive à ida ao painel de provedores. Preferências explícitas entram no contexto mesmo sem coincidência lexical. A consulta cognitiva duplicada foi removida.
+- `132a6d4` corrige o diagnóstico Codex e o uso fora de repositórios Git. Na versão anterior, o diagnóstico indicava sucesso mas o teste real de conversa falhava. O comando corrigido devolveu `pong` no mesmo computador. Testar também pelo daemon.
+- `114a362` identifica a candidata e adiciona um fluxo sem permissão de publicação. O [build de pacotes](https://github.com/Junio243/nubi/actions/runs/51848077167) produz artefatos temporários. O número MSI 0.99.1 reserva a progressão para 1.0.0. Preservar as tags e releases anteriores.
+
+Evidência inicial no Windows com perfil de QA isolado em `NUBI_DATA_DIR`: TypeScript e 49 testes Vitest passaram. A compilação de desenvolvimento anterior às alterações de backend abriu a janela do Windows. O controle de interface nativa expirou ao enumerar janelas. A execução Playwright local com esse daemon anterior alcançou a revisão, mas não reconheceu a nova criação de agente. Em [CI com o daemon correto](https://github.com/Junio243/nubi/actions/runs/51847516411) o primeiro acesso passou com catálogo local de teste, assim como Windows, macOS e auditoria. Ubuntu falhou nos fluxos de reordenação, terminal/chat e agendamento. Investigar antes do merge.
+
+## Histórico das versões experimentais
 
 ## Etapa 23 — Início da Beta 6: Sistema de Memória Cognitiva Avançada
 Branch `feat/nubi-intelligent-companion` criada a partir da main atualizada (v0.1.0-beta.5).

@@ -45,6 +45,7 @@ fn text_frame(
 
 // --- OpenAI-compatible (OpenAI, Grok, GitHub Models, LM Studio, NIM, vLLM, ...) ----
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn call_openai_compatible_api(
     base_url: &str,
@@ -536,6 +537,7 @@ fn gemini_check(frame: &Value) -> NubiResult<()> {
 
 // --- Ollama native /api/chat (newline-delimited JSON) ------------------------
 
+#[cfg(test)]
 pub(crate) async fn call_ollama_api(
     base_url: &str,
     model: &str,

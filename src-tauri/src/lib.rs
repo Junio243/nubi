@@ -111,8 +111,13 @@ mod desktop_shell {
             .invoke_handler(tauri::generate_handler![
                 nubi_rpc
             ])
-            .run(tauri::generate_context!())
-            .expect("error while running Nubi desktop application");
+            .build(tauri::generate_context!())
+            .expect("error while building Nubi desktop application")
+            .run(|_, event| {
+                if let tauri::RunEvent::Exit = event {
+                    tauri::async_runtime::block_on(crate::browser::shutdown_workers());
+                }
+            });
     }
 }
 
