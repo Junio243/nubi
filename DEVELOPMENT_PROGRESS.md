@@ -28,8 +28,9 @@ Branch `feat/nubi-beta9-living-room`, [PR 29](https://github.com/Junio243/nubi/p
   - S11 Tarefa combinada & consolidação: consolidação OK (`patterns=1`, `procedural=2`); **limitação honesta:** no harness CLI `claude -p`, o Claude salvou o nome mas recusou rodar rede/shell internos em vez de emitir `nubi-action` encadeado — encadeamento multi-ferramenta funciona melhor via APIs HTTP com tool calling nativo.
   - S12 Auditoria de documentação: atualizados `README.md`, `README.pt-BR.md`, `CHANGELOG.md`, `SECURITY.md`, `docs/releases/v1.0.0.md` e `.github/workflows/release.yml` (`prerelease` dinâmico por tag).
 
-### Próximo passo
-- Enviar commits para `feat/nubi-beta9-living-room`, confirmar os 4 jobs do `Nubi CI` (Ubuntu 24.04 + E2E + `.deb`, Windows, macOS, Security Audit) verdes, executar o gate de versão para `1.0.0`, fazer merge da PR #29 e publicar `v1.0.0` com instaladores e `SHA256SUMS.txt`.
+### Gate de CI verde
+- [Nubi CI #51859181504](https://github.com/Junio243/nubi/actions/runs/51859181504) (`9c8d01a`): **4/4 jobs verdes** — `Security & Dependency Audit` (22s), `macos-latest` (2m28s), `windows-latest` (5m33s), `ubuntu-24.04` (6m50s, incluindo testes Rust, leitura pública real do GitHub, E2E Playwright 8/8, aceitação Chromium do worker 3/3 e instalação `.deb` em perfil limpo).
+- Versão promovida de `1.0.0-rc.1` para **`1.0.0`** (incluindo `wix.version = "1.0.0"`). Merge da PR #29 e tag `v1.0.0` em andamento.
 
 ## Histórico das versões experimentais
 
