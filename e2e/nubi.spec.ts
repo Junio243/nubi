@@ -310,7 +310,7 @@ test("personal coordinator creates, pauses and removes a daily schedule in chat"
  await page.getByTestId("launcher-quick-input").fill("Todos os dias às 8h, prepare meu relatório");
  await page.getByTestId("ask-nubi").click();
  const approve=page.getByRole("button",{name:"Approve",exact:true});
- await expect(page.locator('.goal-step[data-phase="approval"]').last()).toContainText("08:00");
+ await expect(page.locator('.goal-step[data-phase="approval"]').last()).toContainText("08:00", { timeout: 15000 });
  await approve.click();
  const own=async()=> (await rpc("list_schedules")).filter((j:{name:string})=>j.name==="prepare meu relatório");
  await expect.poll(async()=> (await own())[0]?.cronExpr).toBe("daily@08:00");

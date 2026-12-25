@@ -466,9 +466,10 @@ function screenshotsPaused() {
     (style.textContent ?? "").includes("animation-play-state: paused"),
   );
 }
+let softwareSlow = false;
 function tick() {
   timer = undefined;
-  if (document.hidden || !frames.size) return;
+  if (document.hidden || !frames.size || softwareSlow) return;
   if (screenshotsPaused()) {
     timer = window.setTimeout(() => {
       timer = undefined;
@@ -476,8 +477,13 @@ function tick() {
     }, 160);
     return;
   }
-  const time = performance.now() / 1000;
+  const start = performance.now();
+  const time = start / 1000;
   frames.forEach((draw) => draw(time));
+  if (performance.now() - start > 90) {
+    softwareSlow = true;
+    return;
+  }
   timer = window.setTimeout(tick, 48);
 }
 function wake() {

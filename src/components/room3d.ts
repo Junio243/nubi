@@ -820,12 +820,13 @@ export function mountRoomEnvironment(
 
   let frame = 0;
   let last = 0;
+  let softwareSlow = false;
   let pausedUntil = 0;
   let pausedValue = false;
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
   function paused() {
-    if (document.hidden || reduceMotion.matches) return true;
+    if (document.hidden || reduceMotion.matches || softwareSlow) return true;
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     if (now < pausedUntil) return pausedValue;
     pausedUntil = now + 500;
@@ -1028,10 +1029,16 @@ export function mountRoomEnvironment(
   }
 
   function draw(time: number, dt: number) {
+    const start = typeof performance !== "undefined" ? performance.now() : 0;
     step(dt, time);
     resize();
     paint();
     renderer.render(scene, camera);
+    // On software WebGL (e.g. SwiftShader / headless VMs), switch to event-driven rendering
+    // so the main thread stays responsive instead of burning 100% CPU on continuous rAF.
+    if (start > 0 && performance.now() - start > 55) {
+      softwareSlow = true;
+    }
   }
 
   function renderOnce() {
@@ -1044,6 +1051,10 @@ export function mountRoomEnvironment(
   }
 
   function loop() {
+    if (softwareSlow) {
+      frame = 0;
+      return;
+    }
     frame = requestAnimationFrame(loop);
     if (paused()) return;
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
