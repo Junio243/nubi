@@ -51,7 +51,7 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # Constant-time token comparison for the remote gateway bearer check.
 subtle = "2"
 rand = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 sysinfo = "0.32"
 arboard = "3.4"
