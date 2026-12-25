@@ -32,9 +32,9 @@ interface Spot {
 
 /** Workstations: where a companion goes when its agent is actually working. */
 const DESKS: Spot[] = [
-  { x: -2.05, z: -2.05 },
-  { x: 0, z: -2.42 },
-  { x: 2.05, z: -2.05 },
+  { x: -1.78, z: -1.95 },
+  { x: 0, z: -2.18 },
+  { x: 1.78, z: -1.95 },
 ];
 /** Cushions in the cozy lounge: where the house dozes off. */
 const CUSHIONS: Spot[] = [
@@ -315,11 +315,11 @@ export function mountRoomEnvironment(
   }
 
   const renderer = new T.WebGLRenderer({ canvas, context: gl, alpha: false, antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.toneMapping = T.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.04;
+  renderer.toneMappingExposure = 0.98;
 
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(40, 1, 0.1, 45);
@@ -333,7 +333,7 @@ export function mountRoomEnvironment(
     const roomEnv = new RoomEnvironment();
     envRT = pmrem.fromScene(roomEnv, 0.04);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.38;
+    scene.environmentIntensity = 0.22;
     roomEnv.dispose();
     pmrem.dispose();
   } catch {
@@ -341,13 +341,13 @@ export function mountRoomEnvironment(
   }
 
   // Dynamic lighting rig
-  const hemiLight = new T.HemisphereLight("#fff7fb", "#d2b595", 1.15);
+  const hemiLight = new T.HemisphereLight("#fff7fb", "#cbb092", 0.85);
   scene.add(hemiLight);
 
-  const sun = new T.DirectionalLight("#ffe9cc", 1.55);
+  const sun = new T.DirectionalLight("#ffe7c2", 1.18);
   sun.position.set(-3.4, 5.2, 3.8);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.mapSize.set(512, 512);
   sun.shadow.camera.near = 1;
   sun.shadow.camera.far = 16;
   const d = 4.6;
@@ -515,7 +515,7 @@ export function mountRoomEnvironment(
 
   // Lush potted plant on the left
   const plant = new T.Group();
-  plant.position.set(-3.15, 0, -1.25);
+  plant.position.set(-2.62, 0, -2.05);
   const pot = new T.Mesh(
     new T.CylinderGeometry(0.24, 0.29, 0.38, 22),
     new T.MeshStandardMaterial({ color: "#d68d68", roughness: 0.58 }),
@@ -547,7 +547,7 @@ export function mountRoomEnvironment(
 
   // Warm glowing globe floor lamp on the right
   const lamp = new T.Group();
-  lamp.position.set(2.95, 0, -1.15);
+  lamp.position.set(2.58, 0, -1.95);
   const lampBase = new T.Mesh(
     new T.CylinderGeometry(0.22, 0.24, 0.06, 20),
     new T.MeshStandardMaterial({ color: "#c9ae88", roughness: 0.45 }),
@@ -649,24 +649,24 @@ export function mountRoomEnvironment(
     const dark = document.documentElement.dataset.theme === "dark";
     if (dark === appliedDark) return;
     appliedDark = dark;
-    scene.background = new T.Color(dark ? "#221b38" : "#efe5fb");
-    wallMat.color.set(dark ? "#352c54" : "#f4ebff");
-    baseboardMat.color.set(dark ? "#4b3831" : "#d9b791");
+    scene.background = new T.Color(dark ? "#221b38" : "#e8dcf7");
+    wallMat.color.set(dark ? "#352c54" : "#ebe0fa");
+    baseboardMat.color.set(dark ? "#4b3831" : "#cca67e");
     floorMat.map = dark ? darkWood : lightWood;
     floorMat.needsUpdate = true;
     rugMat.map = dark ? darkRug : lightRug;
     rugMat.needsUpdate = true;
     skyMat.map = dark ? darkSky : lightSky;
     skyMat.needsUpdate = true;
-    curtainMat.color.set(dark ? "#6d5f8d" : "#fff5f9");
+    curtainMat.color.set(dark ? "#6d5f8d" : "#ffedf5");
     hemiLight.color.set(dark ? "#9a8ed0" : "#fff7fb");
-    hemiLight.groundColor.set(dark ? "#403134" : "#d2b595");
-    hemiLight.intensity = dark ? 0.72 : 1.18;
-    sun.color.set(dark ? "#b7c5ff" : "#ffe9cc");
-    sun.intensity = dark ? 0.65 : 1.55;
+    hemiLight.groundColor.set(dark ? "#403134" : "#cbb092");
+    hemiLight.intensity = dark ? 0.68 : 0.85;
+    sun.color.set(dark ? "#b7c5ff" : "#ffe7c2");
+    sun.intensity = dark ? 0.58 : 1.18;
     lampLight.intensity = dark ? 2.4 : 1.05;
-    shadeMat.emissiveIntensity = dark ? 1.25 : 0.75;
-    renderer.toneMappingExposure = dark ? 0.96 : 1.04;
+    shadeMat.emissiveIntensity = dark ? 1.25 : 0.72;
+    renderer.toneMappingExposure = dark ? 0.94 : 0.98;
   };
 
   let width = 0;
@@ -1047,8 +1047,8 @@ export function mountRoomEnvironment(
     frame = requestAnimationFrame(loop);
     if (paused()) return;
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-    if (now - last < 33) return;
-    const dt = Math.min(0.12, last ? (now - last) / 1000 : 0.03);
+    if (now - last < 45) return;
+    const dt = Math.min(0.12, last ? (now - last) / 1000 : 0.045);
     last = now;
     try {
       draw(now / 1000, dt);

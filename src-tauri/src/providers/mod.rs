@@ -535,7 +535,7 @@ pub async fn probe_provider_health(
                         true,
                         "Claude Code Official CLI (`claude -p`) / ACP",
                         vec![provider.default_model.clone()],
-                        format!("Claude Code CLI responded ({version}) at {bin}. Claude subscription login or ANTHROPIC_API_KEY is still required."),
+                        format!("Claude Code CLI responded ({version}) at {bin}. Run Test Conversation to verify account or API login."),
                     ),
                     Err(why) => report(
                         true,

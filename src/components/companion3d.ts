@@ -488,6 +488,11 @@ document.addEventListener("visibilitychange", wake);
 export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
+  if (renderer && renderer.getContext().isContextLost()) {
+    renderer.dispose();
+    renderer = undefined;
+    thumbnails.clear();
+  }
   if (!renderer) {
     const surface = document.createElement("canvas");
     let gl: WebGL2RenderingContext | null = null;

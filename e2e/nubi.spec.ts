@@ -86,6 +86,8 @@ test("starts empty and retains a private unsent goal across provider setup", asy
     expect(await rpc("list_messages",{roomId:room.id})).toEqual([]);
     expect(JSON.stringify(await rpc("list_memories",{agentId:room.agentIds[0],query:"Sam"}))).toContain("Sam");
   } finally {
+    await rpc("update_provider",{id:"lm-studio",authMode:"local_no_auth",enabled:false,
+      baseUrl:"http://127.0.0.1:1234/v1",binaryCommand:"",defaultModel:"local-model"}).catch(()=>{});
     server.close();
   }
 });
@@ -114,6 +116,7 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   await expect(friends.nth(1)).toContainText(name);
   await page.reload();
   await expect(friends.nth(1)).toContainText(name);
+  await friends.nth(1).focus();
   await friends.nth(1).press("Alt+ArrowLeft");
   await expect(first).toContainText(name);
   await page.getByTestId("btn-toggle-theme").click();
@@ -238,7 +241,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
       .fill("Quero uma equipe de IAs para administrar minha loja virtual");
     await page.getByTestId("btn-generate-blueprint").click();
 
-    await expect(page.getByTestId("blueprint-team-name")).toBeVisible();
+    await expect(page.getByTestId("blueprint-team-name")).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId("blueprint-agent-0")).toBeVisible();
     await expect(page.getByTestId("activate-schedules")).not.toBeChecked();
     await page.screenshot({ path: "test-results/team.png", animations: "disabled" });

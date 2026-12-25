@@ -269,6 +269,24 @@ export const ACCENT_PALETTE: ReadonlyArray<{ color: string; label: BiLabel }> = 
   { color: "#8FD17A", label: { pt: "Capim", en: "Grass" } },
 ];
 
+let webgl2Support: boolean | null = null;
+function hasWebGL2(): boolean {
+  if (webgl2Support !== null) return webgl2Support;
+  if (typeof WebGL2RenderingContext === "undefined") {
+    webgl2Support = false;
+    return false;
+  }
+  try {
+    const probe = document.createElement("canvas");
+    const gl = probe.getContext("webgl2");
+    webgl2Support = Boolean(gl);
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+  } catch {
+    webgl2Support = false;
+  }
+  return webgl2Support;
+}
+
 const VISOR = "#231E3D";
 const GOLD = "#F7C96B";
 
@@ -744,12 +762,7 @@ export const NubiMascot: React.FC<NubiMascotProps> = ({
   const canvas = React.useRef<HTMLCanvasElement>(null);
   React.useEffect(() => {
     const target=canvas.current;
-    if (!target || typeof WebGL2RenderingContext === "undefined") return;
-    try {
-      if (!document.createElement("canvas").getContext("webgl2")) return;
-    } catch {
-      return;
-    }
+    if (!target || !hasWebGL2()) return;
     let disposed = false;
     let release: (() => void) | undefined;
     const observer = new IntersectionObserver(([entry])=>{

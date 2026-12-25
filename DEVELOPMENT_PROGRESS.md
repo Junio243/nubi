@@ -1,15 +1,35 @@
 # Nubi — diário de engenharia
 
-## 1.0.0-rc.1 · 25/12/2026 · em validação
+## 1.0.0 · 25/12/2026 · em validação de CI para release estável
 
-Trabalho na branch `feat/nubi-beta9-living-room`, [PR 29](https://github.com/Junio243/nubi/pull/29), base `430f7d8`. A última distribuição pública verificada é a beta.6. Não publicar a estável com lacunas de aceitação.
+Branch `feat/nubi-beta9-living-room`, [PR 29](https://github.com/Junio243/nubi/pull/29), base `430f7d8`. Última release pública: `v0.1.0-beta.6`.
 
-- `764d65b` corrige o registro de comandos recorrentes, inclusive falha e espera por permissão. Serializa os testes Rust do runner Windows.
-- `01e30d6` cria agente, sala pessoal e nome opcional em transação. A mensagem continua editável e o objetivo sobrevive à ida ao painel de provedores. Preferências explícitas entram no contexto mesmo sem coincidência lexical. A consulta cognitiva duplicada foi removida.
-- `132a6d4` corrige o diagnóstico Codex e o uso fora de repositórios Git. Na versão anterior, o diagnóstico indicava sucesso mas o teste real de conversa falhava. O comando corrigido devolveu `pong` no mesmo computador. Testar também pelo daemon.
-- `114a362` identifica a candidata e adiciona um fluxo sem permissão de publicação. O [build de pacotes](https://github.com/Junio243/nubi/actions/runs/51848077167) produz artefatos temporários. O número MSI 0.99.1 reserva a progressão para 1.0.0. Preservar as tags e releases anteriores.
+### Concluído e validado localmente
+- **Core & Segurança (`e15562b`):** unificados schemas nativos `intelligent_search`/`intelligent_navigate` com `AgentActionDirective`, zerados todos os warnings Rust (`cargo check --all-targets`: 0 erros, 0 warnings), encerramento limpo dos workers Playwright ao sair do app Tauri, barramento de eventos WebSocket/Tauri multiplexado em `src/api/bridge.ts`, endurecimento de `policy.rs` (ações sensíveis, externas, sobrescritas, agendamentos e destrutivas sempre pedem confirmação) e separação de aprovação única vs permissões rotineiras persistentes (`set_tool_grant`).
+- **Casa 3D Viva, Companheiros & UI (`7c6153b`):** reconstruída `room3d.ts` (ambiente fechado sem recorte trapezoidal, piso de madeira, janela em arco com céu dia/noite, sombras PCF suaves, ACES Filmic, monitores com tela de código ativa, estante, planta, abajur, almofadas e raycasting interativo para seleção/duplo-clique); patinhas para todas as espécies caminhantes em `companion3d.ts`; correção do vazamento de contexto WebGL2 em `NubiMascot.tsx` (causava `SidebarBrand` e avatares do chat em branco); sidebar compacta exibindo os 13 itens sem corte; toggles em pílula no chat; toasts no canto superior direito sem cobrir o compositor; painel de **Memória Cognitiva, Identidade & Heartbeat** em Governança & Memória; chunks `three` (492 kB) e `xterm` (334 kB) separados no Vite.
+- **Testes automatizados locais (perfil isolado `NUBI_DATA_DIR`):**
+  - `npm run lint` (`tsc --noEmit`): 0 erros.
+  - `npm test` (Vitest): 13/13 arquivos, 49/49 testes passando.
+  - `npm run build` (Vite): concluído limpo.
+  - `cargo check --manifest-path src-tauri/Cargo.toml --all-targets`: 0 erros, 0 warnings.
+  - `node --test e2e/browser-acceptance.cjs` (Chromium real): **3/3 passando**.
+  - `npm run test:e2e` (`nubi-daemon` real + React UI): **8/8 passando** em 1.1m.
+- **Validação dos 12 cenários com provedor real (`claude-code` / `claude-sonnet-4-20250514`):**
+  - S1 Perfil vazio + primeiro companheiro: OK (`0 agentes`, `0 salas`).
+  - S2 Provedor real autorizado: OK (`test_provider_turn` retornou `"pong"` em 5.8s).
+  - S3 Memória após reinício do daemon: OK (em nova sala após reiniciar o processo, Claude respondeu `"Seu nome é Junio e você está lançando o Nubi, produto da Alxia"` e `cognitive_memory_export` gerou `[AGENTS.md, HEARTBEAT.md, MEMORY.md, SOUL.md, TOOLS.md, USER.md]`).
+  - S4 Pesquisa web real: OK (`intelligent_search`: 10 resultados em 3 buscadores; `intelligent_navigate`: `"Tauri 2.0 | Tauri"`).
+  - S5 Projeto criado, executado e testado: OK (`node calc/math.test.mjs`, `exit=0`, `CALC_TESTS_OK`).
+  - S6 Criação e ativação de equipe: OK (`Loja Viva`, 4 agentes, `Sala da Loja Viva`).
+  - S7 Agendamento & Heartbeat: OK (`run_schedule_now` gravou `lastRunAt`, `output="SCHEDULE_OK"`).
+  - S8 Orçamento & checkpoints: OK (`90000` tokens, `32` ferramentas).
+  - S9 Recusa de segurança & recuperação de falha: OK (URL privada `169.254.169.254` bloqueada; após erro em arquivo ausente, Claude criou `fallback.txt` com `"recovered"`).
+  - S10 Casa 3D viva e capturas reais: OK (`room.png`, `night.png`, `first-run.png`, `verified.png`, `team.png`, `chat.png`, `workflow.png`, `compact.png` inspecionadas visualmente e copiadas para `docs/screens/`).
+  - S11 Tarefa combinada & consolidação: consolidação OK (`patterns=1`, `procedural=2`); **limitação honesta:** no harness CLI `claude -p`, o Claude salvou o nome mas recusou rodar rede/shell internos em vez de emitir `nubi-action` encadeado — encadeamento multi-ferramenta funciona melhor via APIs HTTP com tool calling nativo.
+  - S12 Auditoria de documentação: atualizados `README.md`, `README.pt-BR.md`, `CHANGELOG.md`, `SECURITY.md`, `docs/releases/v1.0.0.md` e `.github/workflows/release.yml` (`prerelease` dinâmico por tag).
 
-Evidência inicial no Windows com perfil de QA isolado em `NUBI_DATA_DIR`: TypeScript e 49 testes Vitest passaram. A compilação de desenvolvimento anterior às alterações de backend abriu a janela do Windows. O controle de interface nativa expirou ao enumerar janelas. A execução Playwright local com esse daemon anterior alcançou a revisão, mas não reconheceu a nova criação de agente. Em [CI com o daemon correto](https://github.com/Junio243/nubi/actions/runs/51847516411) o primeiro acesso passou com catálogo local de teste, assim como Windows, macOS e auditoria. Ubuntu falhou nos fluxos de reordenação, terminal/chat e agendamento. Investigar antes do merge.
+### Próximo passo
+- Enviar commits para `feat/nubi-beta9-living-room`, confirmar os 4 jobs do `Nubi CI` (Ubuntu 24.04 + E2E + `.deb`, Windows, macOS, Security Audit) verdes, executar o gate de versão para `1.0.0`, fazer merge da PR #29 e publicar `v1.0.0` com instaladores e `SHA256SUMS.txt`.
 
 ## Histórico das versões experimentais
 

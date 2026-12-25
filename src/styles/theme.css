@@ -2687,11 +2687,12 @@ button.mascot-stage { border: none; background: transparent; cursor: pointer; bo
   transform: translateX(12px);
 }
 .toast-stack {
-  bottom: 18px;
-  left: 50%;
-  right: auto;
-  transform: translateX(-50%);
-  align-items: center;
+  top: 66px;
+  bottom: auto;
+  right: 20px;
+  left: auto;
+  transform: none;
+  align-items: flex-end;
 }
 .goal-approval-actions {
   margin-top: 6px;
