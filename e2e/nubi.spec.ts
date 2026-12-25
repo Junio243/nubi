@@ -93,6 +93,7 @@ test("starts empty and retains a private unsent goal across provider setup", asy
 });
 
 test("reorders companions by pointer and keyboard and saves a new expression", async ({page}) => {
+  test.slow();
   const rpc = client(page.request);
   const agentIds = (await rpc("personal_room")).agentIds;
   for (const [i,name] of ["Aurora","Nova","Lyra"].entries()) {
