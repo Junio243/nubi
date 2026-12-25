@@ -198,7 +198,19 @@ export function CompanionRoom({
 
   useEffect(() => {
     if (!sceneHost.current) return;
-    const mounted = mountRoomEnvironment(sceneHost.current);
+    const mounted = mountRoomEnvironment(sceneHost.current, {
+      onSelect: (id) => {
+        select(id);
+        setWave(id);
+      },
+      onOpenChat: (id) => {
+        const found = latest.current.companions.find((c) => c.id === id);
+        if (found) {
+          const agent = byId.get(id);
+          if (agent) onChat(agent);
+        }
+      },
+    });
     stage.current = mounted;
     return () => {
       mounted.dispose();
@@ -213,6 +225,10 @@ export function CompanionRoom({
   useEffect(() => {
     stage.current?.setMoods(latest.current.moods);
   }, [moodKey]);
+
+  useEffect(() => {
+    stage.current?.setSelected(selected);
+  }, [selected]);
 
   function move(id: string, to: number) {
     if (!ids.includes(id) || to < 0 || to >= ids.length) return;

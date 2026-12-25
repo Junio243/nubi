@@ -14,7 +14,7 @@ const ptBR = {
     terminal: "Terminal Integrado",
     browser: "Navegador Integrado",
     automation: "Automações & Rotinas",
-    governance: "Tokens, Permissões & Auditoria",
+    governance: "Governança & Memória",
     remote: "Acesso Remoto",
   },
   actions: {
@@ -476,7 +476,7 @@ const en: typeof ptBR = {
   nav: {
     overview: "Nubi Launcher",
     creator: "AI Team Creator",
-    rooms: "Chats & Team Rooms",
+    rooms: "Chats & Rooms",
     agents: "Agent Team",
     tasks: "Tasks & Parallelism",
     integrations: "AI Providers",
@@ -485,7 +485,7 @@ const en: typeof ptBR = {
     terminal: "Integrated Terminal",
     browser: "Integrated Browser",
     automation: "Automations & Flows",
-    governance: "Tokens, Permissions & Audit",
+    governance: "Governance & Memory",
     remote: "Remote Access",
   },
   actions: {

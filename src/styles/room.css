@@ -48,19 +48,23 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  border-radius: 30px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
 }
 .room-stage {
   position: relative;
-  height: clamp(190px, 26vh, 280px);
-  border-radius: 38px 38px 0 0;
+  height: clamp(230px, 32vh, 340px);
+  border-radius: 29px 29px 0 0;
+  overflow: hidden;
 }
 .room-scene {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  border-radius: 38px 38px 0 0;
-  pointer-events: none;
+  border-radius: 29px 29px 0 0;
   z-index: 0;
 }
 .room-live {
@@ -190,11 +194,12 @@
   font-size: 0.7rem;
 }
 .room-controls {
-  min-height: 48px;
+  min-height: 46px;
+  padding: 4px 14px 10px;
   justify-content: center;
   gap: 8px;
   color: var(--text-secondary);
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   flex-wrap: wrap;
 }
 .room-identity {

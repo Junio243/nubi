@@ -18,7 +18,8 @@ export interface CompanionRig {
   body: T.Group;
   arms: T.Object3D[];
   ears: T.Object3D[];
-  lids: T.Mesh[];
+  lids: T.Object3D[];
+  feet: T.Object3D[];
   brows: T.Object3D[];
   mouths: T.Object3D[];
   tail?: T.Object3D;
@@ -33,6 +34,8 @@ const geo = {
   cone: new T.ConeGeometry(1, 1, 18),
   cyl: new T.CylinderGeometry(1, 1, 1, 20),
   torus: new T.TorusGeometry(1, 0.18, 14, 36),
+  arc: new T.TorusGeometry(1, 0.16, 10, 28, Math.PI),
+  visor: new RoundedBoxGeometry(1.04, 0.615, 0.22, 8, 0.108),
   box: new RoundedBoxGeometry(1, 1, 1, 4, 0.18),
   capsule: new T.CapsuleGeometry(0.5, 0.8, 8, 16),
 };
@@ -51,11 +54,11 @@ const palette = {
 function mat(color: string, extras: Partial<T.MeshPhysicalMaterialParameters> = {}) {
   return new T.MeshPhysicalMaterial({
     color,
-    roughness: 0.38,
-    metalness: 0.04,
-    clearcoat: 0.62,
-    clearcoatRoughness: 0.22,
-    sheen: 0.85,
+    roughness: 0.82,
+    metalness: 0,
+    clearcoat: 0.05,
+    clearcoatRoughness: 0.48,
+    sheen: 0.68,
     sheenColor: new T.Color("#fff4fb"),
     ...extras,
   });
@@ -89,7 +92,10 @@ function addFace(
   eyeColor: string,
   mouthColor: string,
 ) {
-  const lids: T.Mesh[] = [];
+  const lids: T.Object3D[] = [];
+  const cloud = look.species === "cloud";
+  const glass = { roughness: 0.14, clearcoat: 0.65, sheen: 0 };
+  const light = (color: string) => mat(color, { ...glass, emissive: color, emissiveIntensity: 0.48 });
   const brows: T.Object3D[] = [];
   const mouths: T.Object3D[] = [];
   const sleepy = look.activity === "resting" || look.eyes.startsWith("sleepy");
@@ -100,32 +106,30 @@ function addFace(
     look.mouth === "joy";
   for (const side of [-1, 1]) {
     const x = side * 0.22;
-    if (sleepy || (look.eyes.includes("wink") && side === 1)) {
-      const lid = mesh(geo.torus, mat(eyeColor), x, 0.08, z, 0.11, 0.05, 0.04);
-      lid.rotation.x = 1.2;
-      head.add(lid);
-      lids.push(lid);
-    } else if (joy) {
-      const lid = mesh(geo.torus, mat(eyeColor), x, 0.07, z, 0.12, 0.07, 0.04);
-      lid.rotation.x = -0.4;
-      head.add(lid);
-      lids.push(lid);
+    const eye = new T.Group();
+    eye.position.set(x, 0.095, z);
+    head.add(eye);
+    const closed = sleepy || (look.eyes.includes("wink") && side === 1);
+    if (closed || joy) {
+      const lid = mesh(geo.arc, cloud ? light(eyeColor) : mat(eyeColor), 0, 0, 0, 0.084, 0.064, 0.065);
+      if (closed) lid.rotation.z = Math.PI;
+      eye.add(lid);
     } else {
-      const white = mesh(geo.sphereHi, mat(palette.white, { roughness: 0.2 }), x, 0.09, z, 0.13, 0.15, 0.08);
-      const iris = mesh(geo.sphere, mat(eyeColor, { roughness: 0.18 }), x, 0.08, z + 0.05, 0.08, 0.1, 0.05);
-      const pupil = mesh(geo.sphere, mat(palette.ink, { roughness: 0.12 }), x, 0.08, z + 0.08, 0.04, 0.055, 0.03);
-      const spark = mesh(geo.sphere, mat(palette.white), x - 0.025, 0.12, z + 0.1, 0.025);
-      head.add(white, iris, pupil, spark);
-      lids.push(iris);
+      eye.add(mesh(geo.sphereHi, cloud ? light(eyeColor) : mat("#271831", glass), 0, 0, 0, 0.082, 0.115, 0.04));
+      if (!cloud) eye.add(mesh(geo.sphere, mat("#814867", glass), 0, -0.055, 0.026, 0.05, 0.032, 0.008));
+      eye.add(mesh(geo.sphere, light("#ffffff"), -0.025, 0.046, 0.038, 0.027));
+      eye.add(mesh(geo.sphere, light("#fff9ed"), 0.033, -0.026, 0.038, 0.012));
       if (look.eyes.includes("sparkle") || look.eyes.includes("starry")) {
-        head.add(mesh(geo.sphere, mat(palette.gold, { emissive: palette.gold, emissiveIntensity: 0.4 }), x + 0.04, 0.04, z + 0.1, 0.02));
+        eye.add(mesh(geo.sphere, light(palette.gold), 0.034, 0.015, 0.04, 0.018));
       }
+      lids.push(eye);
     }
-    const brow = mesh(geo.capsule, mat(eyeColor), x, 0.26, z + 0.02, 0.16, 0.035, 0.035);
+    const brow = mesh(geo.arc, mat(eyeColor), x, 0.25, z, 0.052, 0.02, 0.044);
+    brow.visible = !cloud || look.activity === "alert" || look.activity === "thinking";
     brow.rotation.z = side * (look.activity === "alert" ? -0.45 : look.activity === "thinking" ? 0.28 : 0.08);
     head.add(brow);
     brows.push(brow);
-    head.add(mesh(geo.sphere, mat(palette.blush, { roughness: 0.55 }), side * 0.34, -0.04, z - 0.02, 0.09, 0.05, 0.03));
+    head.add(mesh(geo.sphere, mat(palette.blush), side * 0.343, -0.03, z, 0.081, 0.043, 0.015));
   }
   if (look.activity === "thinking" || look.mouth === "wonder") {
     const o = mesh(geo.sphere, mat(mouthColor), 0, -0.08, z + 0.04, 0.05, 0.06, 0.03);
@@ -137,13 +141,12 @@ function addFace(
     head.add(smile, tongue);
     mouths.push(smile);
   } else if (look.mouth === "pout") {
-    const pout = mesh(geo.torus, mat(mouthColor), 0, -0.1, z + 0.03, 0.08, 0.05, 0.04);
-    pout.rotation.x = 1.2;
+    const pout = mesh(geo.arc, mat(mouthColor), 0, -0.1, z + 0.03, 0.08, 0.05, 0.04);
     head.add(pout);
     mouths.push(pout);
   } else {
-    const smile = mesh(geo.torus, mat(mouthColor), 0, -0.08, z + 0.03, 0.1, 0.06, 0.035);
-    smile.rotation.x = 1.15;
+    const smile = mesh(geo.arc, cloud ? light(mouthColor) : mat(mouthColor), 0, -0.025, z + 0.03, 0.064, 0.048, 0.06);
+    smile.rotation.z = Math.PI;
     head.add(smile);
     mouths.push(smile);
   }
@@ -231,6 +234,7 @@ export function sculptCompanion(look: Look3D): CompanionRig {
   root.add(body);
   body.add(head);
   const extras: T.Object3D[] = [];
+  const feet: T.Object3D[] = [];
   const ears: T.Object3D[] = [];
   const coat = look.species === "cloud" ? palette.cream : tint(look.color, "#fff8fa", 0.28);
   const soft = tint(look.color, "#ffffff", 0.18);
@@ -240,15 +244,23 @@ export function sculptCompanion(look: Look3D): CompanionRig {
   let top = 0.62;
 
   if (look.species === "cloud") {
-    body.add(mesh(geo.sphereHi, mat(palette.cream), 0, -0.18, 0, 0.62, 0.5, 0.5));
-    head.add(mesh(geo.sphereHi, mat(palette.cream), 0, 0.18, 0, 0.7, 0.58, 0.56));
+    const fleece = mat("#fffaff", { sheen: 0.95, roughness: 0.94, clearcoat: 0 });
+    body.add(mesh(geo.sphereHi, mat(soft), 0, -0.315, 0, 0.43, 0.32, 0.36));
+    body.add(mesh(geo.sphere, mat("#ffcd60"), 0, -0.435, 0.336, 0.066, 0.066, 0.025));
+    head.add(mesh(geo.sphereHi, fleece, 0, 0.11, 0, 0.69, 0.51, 0.485));
+    head.add(mesh(geo.sphereHi, fleece, 0, 0.365, 0, 0.41, 0.36, 0.42));
     for (const side of [-1, 1]) {
-      head.add(mesh(geo.sphere, mat(palette.cream), side * 0.42, 0.16, 0.02, 0.34, 0.32, 0.32));
-      head.add(mesh(geo.sphere, mat(soft), side * 0.28, 0.42, 0.04, 0.26));
+      head.add(mesh(geo.sphere, fleece, side * 0.51, 0.025, 0.015, 0.34, 0.338, 0.374));
+      head.add(mesh(geo.sphere, fleece, side * 0.385, 0.29, 0.014, 0.303, 0.275, 0.36));
+      head.add(mesh(geo.sphere, fleece, side * 0.263, -0.115, 0.095, 0.34, 0.28, 0.34));
+      const foot = mesh(geo.sphere, fleece, side * 0.215, -0.565, 0.15, 0.17, 0.144, 0.197);
+      feet.push(foot);
+      body.add(foot);
     }
-    head.add(mesh(geo.box, mat("#2c2444", { roughness: 0.2, metalness: 0.2 }), 0, 0.12, 0.48, 0.72, 0.38, 0.12));
-    faceZ = 0.56;
-    top = 0.7;
+    head.add(mesh(geo.visor, mat(soft), 0, 0.083, 0.37, 1.055, 1.09, 1.06));
+    head.add(mesh(geo.visor, mat("#191333", { roughness: 0.22, sheen: 0, clearcoat: 0.35 }), 0, 0.083, 0.411));
+    faceZ = 0.534;
+    top = 0.68;
   } else if (look.species === "star") {
     const star = mesh(geo.sphereHi, mat(coat), 0, 0.08, 0, 0.62, 0.62, 0.5);
     head.add(star);
@@ -376,6 +388,23 @@ export function sculptCompanion(look: Look3D): CompanionRig {
 
   const face = addFace(head, look, faceZ, look.species === "cloud" ? palette.ice : palette.ink, look.species === "cloud" ? "#d9c8ff" : palette.ink);
   const arms = addArms(body, coat, -0.08, look.species === "star" ? 0.58 : 0.5);
+  // Cute collectible plush feet for every walking species that doesn't already define its own.
+  if (feet.length === 0 && !["ghost", "jelly"].includes(look.species)) {
+    for (const side of [-1, 1]) {
+      const foot = mesh(
+        geo.sphere,
+        mat(tint(coat, "#ffffff", 0.12), { sheen: 0.8 }),
+        side * 0.21,
+        -0.565,
+        0.14,
+        0.165,
+        0.125,
+        0.19,
+      );
+      feet.push(foot);
+      body.add(foot);
+    }
+  }
   addAccessory(head, look, top);
   if (look.activity === "working") {
     const laptop = mesh(geo.box, mat("#8d79e0"), 0, -0.42, 0.62, 0.55, 0.08, 0.36);
@@ -400,6 +429,7 @@ export function sculptCompanion(look: Look3D): CompanionRig {
     head,
     body,
     arms,
+    feet,
     ears,
     lids: face.lids,
     brows: face.brows,
@@ -549,9 +579,9 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     rig.extras.forEach((item, i) => {
       if (activity === "thinking") item.position.y += Math.sin(time * 2 + i) * 0.002;
     });
-    const blink = time > 0 && time % 4.6 < 0.12;
+    const blink = Math.max(0, 1 - Math.abs((time % 4.6) - 2.3) / 0.115);
     rig.lids.forEach((lid) => {
-      lid.scale.y = blink ? 0.02 : (lid.userData.height ?? lid.scale.y);
+      lid.scale.y = 1 - blink * 0.94;
     });
     scene.add(rig.root);
     engine.setViewport(0, 0, 384, 384);
@@ -564,8 +594,8 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
 
   function sync() {
     frames.delete(draw);
-    if (!visible) return;
     draw(0);
+    if (!visible) return;
     if (!look.animated && canvas.width <= 160) {
       const copy = document.createElement("canvas");
       copy.width = canvas.width;
@@ -580,6 +610,8 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     }
   }
 
+  // Paint immediately so portraits (like SidebarBrand) are never blank on mount.
+  draw(0);
   const observer = new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
     sync();
