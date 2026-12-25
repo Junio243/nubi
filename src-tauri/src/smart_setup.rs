@@ -66,9 +66,6 @@ pub async fn scan_environment(core: &NubiCore, locale: &str) -> NubiResult<Envir
     let mut local_runtimes = Vec::new();
     let ollama_models = probe_ollama_models(&client).await;
     let ollama_running = ollama_models.is_some();
-    if ollama_running {
-        let _ = core.db.update_provider_health("ollama", "ready");
-    }
     local_runtimes.push(LocalRuntimeProbe {
         provider_id: "ollama".into(),
         name: "Ollama (Local)".into(),
@@ -79,9 +76,6 @@ pub async fn scan_environment(core: &NubiCore, locale: &str) -> NubiResult<Envir
 
     let lm_models = probe_lm_studio_models(&client).await;
     let lm_running = lm_models.is_some();
-    if lm_running {
-        let _ = core.db.update_provider_health("lm-studio", "ready");
-    }
     local_runtimes.push(LocalRuntimeProbe {
         provider_id: "lm-studio".into(),
         name: "LM Studio (Local)".into(),
@@ -90,11 +84,27 @@ pub async fn scan_environment(core: &NubiCore, locale: &str) -> NubiResult<Envir
         models: lm_models.unwrap_or_default(),
     });
 
-    // Mark installed CLI providers whose binary is detected and don't yet have a ready status
+    // A default loopback server says nothing about a custom endpoint. Never send
+    // credentials to a discovered server, or mark an empty runtime as usable.
+    for runtime in &local_runtimes {
+        let provider = core.db.get_provider(&runtime.provider_id, |_| false)?;
+        if provider.enabled && provider.base_url.trim_end_matches('/') == runtime.base_url {
+            let status = if !runtime.models.is_empty() && runtime.models.contains(&provider.default_model) {
+                "ready"
+            } else if runtime.running { "unverified" } else { "offline" };
+            core.db.update_provider_health(&provider.id, status)?;
+        }
+    }
+    let codex = core.db.get_provider("openai-codex", |_| false)?;
+    if codex.enabled && codex.auth_mode == "cli_account" && codex.binary_command == "codex"
+        && clis.iter().any(|cli| cli.binary == "codex" && cli.installed) {
+        let report = crate::providers::probe_provider_health(&codex, &core.vault).await;
+        core.db.update_provider_health(&codex.id, if report.reachable && report.auth_ready { "ready" } else { "needs_auth" })?;
+    }
     let providers = core.db.list_providers(|k| core.vault.has_secret(k))?;
     let ready_provider_count = providers
         .iter()
-        .filter(|p| p.last_status == "ready" || p.has_secret)
+        .filter(|p| p.enabled && p.last_status == "ready")
         .count();
 
     let recommendations = build_model_recommendations(&providers, &clis, &local_runtimes, is_pt);

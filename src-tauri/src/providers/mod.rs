@@ -309,14 +309,13 @@ async fn confirm_cli_success(bin: &str, args: &[&str]) -> Result<String, String>
 }
 
 async fn confirm_cli_args_with(bin: &str, args: &[&str], require_success: bool) -> Result<String, String> {
-    let mut command = tokio::process::Command::new(bin);
+    let mut command = crate::protocols::cli_command(bin, args.iter()).map_err(|err| err.to_string())?;
     command
-        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    match tokio::time::timeout(Duration::from_secs(8), command.output()).await {
+    match tokio::time::timeout(Duration::from_secs(if cfg!(windows) { 20 } else { 8 }), command.output()).await {
         Ok(Ok(output)) => {
             let text = if output.stdout.is_empty() {
                 String::from_utf8_lossy(&output.stderr)
@@ -412,15 +411,15 @@ pub async fn probe_provider_health(
                 let count = models.len();
                 report(
                     true,
-                    true,
+                    count > 0,
                     "Ollama Native HTTP (/api/chat)",
                     models,
                     format!("Ollama is running at {host} with {count} local model(s)."),
                 )
             }
             Probe::Failed(status) => report(
-                true,
-                true,
+                false,
+                false,
                 "Ollama Native HTTP (/api/chat)",
                 vec![],
                 format!("Something at {host} answered HTTP {status} to /api/tags. Is that Ollama?"),
@@ -443,15 +442,15 @@ pub async fn probe_provider_health(
                 let count = models.len();
                 report(
                     true,
-                    true,
+                    count > 0,
                     "LM Studio OpenAI-Compatible HTTP",
                     models,
                     format!("LM Studio's local server is running at {host} with {count} model(s)."),
                 )
             }
             Probe::Failed(status) => report(
-                true,
-                true,
+                false,
+                false,
                 "LM Studio OpenAI-Compatible HTTP",
                 vec![],
                 format!(
@@ -571,21 +570,19 @@ pub async fn probe_provider_health(
             )
         }
         "openai-codex" => {
-            if let Some(bin) = binary_found.clone() {
-                return match confirm_cli(&bin).await {
-                    Ok(version) => report(
-                        true,
-                        true,
-                        "OpenAI Codex Official CLI (`@openai/codex`)",
+            if let Some(bin) = binary_found.clone().filter(|_| provider.auth_mode == "cli_account") {
+                return match confirm_cli_success(&bin, &["login", "status"]).await {
+                    Ok(_) => report(
+                        true, true, "OpenAI Codex CLI",
                         vec![provider.default_model.clone()],
-                        format!("OpenAI Codex CLI responded ({version}) at {bin}. ChatGPT login or OPENAI_API_KEY is still required."),
+                        "Codex login confirmed. Test a conversation to verify access to the model.".into(),
                     ),
                     Err(why) => report(
                         true,
                         false,
                         "OpenAI Codex Official CLI (`@openai/codex`)",
                         vec![],
-                        format!("OpenAI Codex CLI found at {bin} but did not respond: {why}"),
+                        format!("Could not confirm a Codex login ({why}). Run codex login, then check again."),
                     ),
                 };
             }

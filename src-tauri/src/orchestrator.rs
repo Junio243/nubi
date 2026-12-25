@@ -1082,6 +1082,35 @@ mod memory_tests {
             .is_err());
     }
 
+    #[test]
+    fn first_companion_is_unique_and_respects_memory_privacy() {
+        for private in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+            if private { core.db.set_setting("memory_off", "true").unwrap(); }
+            let input: CreateAgentInput = serde_json::from_value(json!({
+                "name":"Orbit","role":"Writer","personality":"Helpful","avatarVariant":"cloud",
+                "accentColor":"#8B76F6","providerId":"ollama","model":"test",
+                "autonomyLevel":"balanced","allowedTools":["remember_fact"]
+            })).unwrap();
+            let create = |name| core.db.create_first_agent(input.clone(), &core.workspaces, name);
+            assert!(create("password=private").is_err());
+            let agent = create("Lia").unwrap();
+            assert!(create("Duplicate").is_err());
+            drop(core);
+            let reopened = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+            let id = reopened.db.get_setting("personal_room").unwrap().unwrap();
+            let room = reopened.db.get_room(&id).unwrap();
+            assert_eq!(room.agent_ids, vec![agent.id.clone()]);
+            assert_eq!(reopened.db.list_agents().unwrap().len(), 1);
+            assert_eq!(reopened.db.list_rooms().unwrap().len(), 1);
+            assert!(reopened.db.list_messages(&id).unwrap().is_empty());
+            assert_eq!(reopened.db.profile_preferences().unwrap().is_empty(), private);
+            let prompt = reopened.build_agent_system_prompt(&agent, &[], "weather", Some(&id)).unwrap();
+            assert_eq!(prompt.matches("Nome do usuário: Lia.").count(), usize::from(!private));
+        }
+    }
+
     #[tokio::test]
     async fn automatic_memory_survives_restart_and_reaches_a_new_conversation() {
         std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");

@@ -33,8 +33,8 @@ pub(crate) const CLI_CLAUDE: CliPromptSpec = CliPromptSpec {
     stdin_flags: Some(&["-p", "--output-format", "text"]),
 };
 pub(crate) const CLI_CODEX: CliPromptSpec = CliPromptSpec {
-    argument_flags: &["exec"],
-    stdin_flags: Some(&["exec", "-"]),
+    argument_flags: &["exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check"],
+    stdin_flags: Some(&["exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-"]),
 };
 pub(crate) const CLI_GH_COPILOT: CliPromptSpec = CliPromptSpec {
     argument_flags: &["copilot", "explain"],
@@ -103,7 +103,9 @@ pub(crate) async fn run_cli_prompt(
     limits: TurnLimits,
     cancel: &super::CancelToken,
 ) -> NubiResult<String> {
-    let (mut args, stdin_payload) = if is_script_shim(binary) {
+    // Codex reads a potentially long, private conversation from stdin. An agent
+    // workspace is not a Git checkout and must never be persistently trusted.
+    let (mut args, stdin_payload) = if is_script_shim(binary) || spec.argument_flags == CLI_CODEX.argument_flags {
         match spec.stdin_flags {
             Some(flags) => (
                 flags.iter().map(|flag| (*flag).to_string()).collect::<Vec<_>>(),
@@ -132,6 +134,10 @@ pub(crate) async fn run_cli_prompt(
 }
 
 fn official_mcp_flags(binary: &str, cwd: &Path) -> Option<Vec<String>> {
+    // Diagnostics have no associated agent and must not install any MCP config.
+    if !cwd.file_name()?.to_str()?.starts_with("agent-") {
+        return None;
+    }
     let name = Path::new(binary)
         .file_name()
         .and_then(|n| n.to_str())
@@ -236,7 +242,7 @@ async fn run_cli_oneshot(
     let stdout = String::from_utf8_lossy(&stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
 
-    if !status.success() && stdout.is_empty() {
+    if !status.success() {
         let detail = tail(&stderr, MAX_ERROR_TAIL_CHARS);
         let detail = if detail.is_empty() {
             "no error output".to_string()
@@ -247,7 +253,10 @@ async fn run_cli_oneshot(
             "`{binary}` exited with {status}: {detail} (make sure the CLI is installed and logged in)"
         )));
     }
-    Ok(if stdout.is_empty() { stderr } else { stdout })
+    if stdout.is_empty() {
+        return Err(provider_err("The CLI finished without returning an answer."));
+    }
+    Ok(stdout)
 }
 
 async fn read_capped(pipe: impl tokio::io::AsyncRead + Send + Unpin) -> Vec<u8> {
