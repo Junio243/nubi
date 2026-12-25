@@ -47,7 +47,7 @@ sha2 = "0.10"
 urlencoding = "2"
 url = "2"
 # Vault key derivation for the file fallback (OS keychain holds the master key when present).
-pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 # Constant-time token comparison for the remote gateway bearer check.
 subtle = "2"
 rand = "0.8"
