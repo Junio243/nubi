@@ -1,0 +1,182 @@
+/* First access: Nubi introduces itself before any team exists. */
+.first-run {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 22px 24px;
+  border-radius: 30px;
+  background:
+    radial-gradient(120% 140% at 8% 0%, #f4ecff 0%, transparent 60%),
+    var(--bg-surface);
+  box-shadow: 0 10px 26px #6f4c9214;
+  min-height: 260px;
+}
+.first-run-nubi {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 35%, #ffffff, #efe4ff 70%);
+  box-shadow: inset 0 0 24px #ffffff, 0 8px 18px #6f4c9220;
+}
+.first-run-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.first-run-step {
+  margin: 0;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.first-run-body h2 {
+  margin: 0;
+  font-size: clamp(1.15rem, 1.8vw, 1.55rem);
+  letter-spacing: -0.02em;
+}
+.first-run-intro {
+  margin: 0;
+  max-width: 62ch;
+  font-size: 0.88rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.first-run-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+.first-run-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.first-run-input {
+  width: min(520px, 100%);
+  padding: 10px 16px;
+  border-radius: 20px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.9rem;
+}
+.first-run-input:focus-visible {
+  outline: 2px solid var(--accent-lavender-strong, #8862e8);
+  outline-offset: 1px;
+}
+.first-run-ideas,
+.first-run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.first-run-providers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.first-run-provider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 18px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+.first-run-provider:has(input:checked) {
+  border-color: #8862e8;
+  box-shadow: 0 0 0 2px #8862e822;
+}
+.first-run-provider span {
+  display: flex;
+  flex-direction: column;
+}
+.first-run-provider small {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+.first-run-empty {
+  margin: 0;
+  padding: 12px 16px;
+  border-radius: 18px;
+  background: var(--accent-amber-soft, #fff3d6);
+  color: var(--accent-amber-text, #7a5a12);
+  font-size: 0.85rem;
+  max-width: 60ch;
+}
+.first-run-card {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 14px 16px;
+  border-radius: 24px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  width: fit-content;
+  max-width: 100%;
+}
+.first-run-draft-look {
+  flex: none;
+  width: 92px;
+  height: 92px;
+  border-radius: 26px;
+  background: radial-gradient(circle at 50% 30%, #ffffff, #f2ebff 75%);
+  display: grid;
+  place-items: center;
+}
+.first-run-draft-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.first-run-role {
+  margin: 0;
+  font-weight: 700;
+  font-size: 0.86rem;
+}
+.first-run-personality {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  max-width: 46ch;
+}
+.first-run-model {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+.first-run-error {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--accent-rose-text, #b3265a);
+  font-weight: 600;
+}
+@media (max-width: 900px) {
+  .first-run {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .first-run-nubi {
+    width: 108px;
+    height: 108px;
+  }
+}

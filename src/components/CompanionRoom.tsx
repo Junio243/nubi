@@ -10,7 +10,9 @@ import type { AgentProfile } from "../types/nubi";
 import type { Locale, TranslationTable } from "../i18n/translations";
 import { AgentAvatar } from "./MascotWidgets";
 import { TurnPulse, useAppMood } from "../hooks/useAppMood";
-import { mountRoomEnvironment } from "./room3d";
+import { useRoomLife, type RoomMood } from "../hooks/useRoomLife";
+import { describeAvatar, faceParts, type MascotActivity } from "./NubiMascot";
+import { mountRoomEnvironment, type RoomStage, type StageCompanion } from "./room3d";
 import "../styles/room.css";
 
 interface RoomProps {
@@ -34,6 +36,44 @@ function readOrder(key: string): string[] {
     return [];
   }
 }
+
+/** How a companion's portrait shows what the house is doing. */
+function portraitActivity(mood: RoomMood): MascotActivity {
+  switch (mood) {
+    case "working":
+      return "working";
+    case "thinking":
+      return "thinking";
+    case "talking":
+      return "collaborating";
+    case "listening":
+      return "listening";
+    case "celebrating":
+      return "done";
+    case "alert":
+      return "alert";
+    case "offering":
+      return "collaborating";
+    case "receiving":
+      return "curious";
+    case "sleeping":
+      return "resting";
+    default:
+      return "idle";
+  }
+}
+
+/** The companion the house should talk about first, so the caption is never empty. */
+const HEADLINE_ORDER: RoomMood[] = [
+  "alert",
+  "offering",
+  "receiving",
+  "celebrating",
+  "working",
+  "thinking",
+  "talking",
+  "sleeping",
+];
 
 export function CompanionRoom({
   agents,
@@ -59,8 +99,11 @@ export function CompanionRoom({
     moved: boolean;
   } | null>(null);
   const strip = useRef<HTMLDivElement>(null);
-  const sceneHost = useRef<HTMLCanvasElement>(null);
+  const sceneHost = useRef<HTMLDivElement>(null);
+  const stage = useRef<RoomStage | null>(null);
   const look = useAppMood("none", Boolean(wave), pulse);
+  // Every reaction below comes from an event the Rust core emitted; there is no idle timer.
+  const life = useRoomLife(agents);
   const byId = new Map(agents.map((a) => [a.id, a]));
   const ids = [
     ...new Set([...order.filter((id) => byId.has(id)), ...byId.keys()]),
@@ -76,6 +119,77 @@ export function CompanionRoom({
   }
   const current = ids.indexOf(selected);
 
+  const companions: StageCompanion[] = ids.map((id) => {
+    const agent = byId.get(id)!;
+    const described = describeAvatar(agent.avatarVariant, agent.avatarAccessory, agent.avatarEyes);
+    const [, mouth] = faceParts(agent.avatarEyes ?? "");
+    return {
+      id: agent.id,
+      name: agent.name,
+      look: {
+        species: described.species,
+        color: agent.accentColor,
+        eyes: described.eyes,
+        mouth,
+        accessory: described.accessory,
+        activity: "idle",
+        animated: true,
+      },
+    };
+  });
+  const companionKey = JSON.stringify(companions);
+  const moodKey = JSON.stringify(life.moods);
+  // The effects below only fire when the scene really changed; they read the latest value here.
+  const latest = useRef({ companions, moods: life.moods });
+  latest.current = { companions, moods: life.moods };
+
+  function moodOf(id: string): RoomMood {
+    return life.moods[id]?.mood ?? "idle";
+  }
+
+  function activityOf(agent: AgentProfile): MascotActivity {
+    if (busy.has(agent) && (counts.get(liveRooms[agent.id]) ?? 0) > 1) return "collaborating";
+    if (agent.status === "waiting_approval") return "alert";
+    if (wave === agent.id) return "birth";
+    if (pulse?.agentId === agent.id && (look.activity === "done" || look.activity === "alert")) {
+      return look.activity;
+    }
+    return portraitActivity(moodOf(agent.id));
+  }
+
+  const headline = HEADLINE_ORDER.map((mood) => ({
+    mood,
+    agent: ids.map((id) => byId.get(id)!).find((a) => moodOf(a.id) === mood),
+  })).find((entry) => entry.agent);
+
+  function headlineText(): string {
+    if (!headline || !headline.agent) return tr.room.calm;
+    const name = headline.agent.name;
+    const target = life.moods[headline.agent.id]?.targetId
+      ? byId.get(life.moods[headline.agent.id].targetId!)?.name
+      : undefined;
+    switch (headline.mood) {
+      case "alert":
+        return tr.room.needsHelp(name);
+      case "offering":
+        return target ? tr.room.offers(name, target) : tr.room.calm;
+      case "receiving":
+        return target ? tr.room.receives(name, target) : tr.room.calm;
+      case "celebrating":
+        return tr.room.celebrates(name);
+      case "working":
+        return tr.room.working(name);
+      case "thinking":
+        return tr.room.thinking(name);
+      case "talking":
+        return tr.room.talking(name);
+      case "sleeping":
+        return tr.room.sleeping(name);
+      default:
+        return tr.room.calm;
+    }
+  }
+
   useEffect(() => {
     if (!wave) return;
     const timer = setTimeout(() => setWave(""), 1200);
@@ -84,8 +198,21 @@ export function CompanionRoom({
 
   useEffect(() => {
     if (!sceneHost.current) return;
-    return mountRoomEnvironment(sceneHost.current);
+    const mounted = mountRoomEnvironment(sceneHost.current);
+    stage.current = mounted;
+    return () => {
+      mounted.dispose();
+      stage.current = null;
+    };
   }, []);
+
+  useEffect(() => {
+    stage.current?.setCompanions(latest.current.companions);
+  }, [companionKey]);
+
+  useEffect(() => {
+    stage.current?.setMoods(latest.current.moods);
+  }, [moodKey]);
 
   function move(id: string, to: number) {
     if (!ids.includes(id) || to < 0 || to >= ids.length) return;
@@ -123,7 +250,12 @@ export function CompanionRoom({
   if (!agents.length) return null;
   return (
     <section className="companion-room" aria-label={tr.overview.teamTitle}>
-      <canvas ref={sceneHost} className="room-scene" aria-hidden="true" />
+      <div className="room-stage">
+        <div ref={sceneHost} className="room-scene" aria-hidden="true" />
+        <p className="room-live" data-testid="room-live" aria-live="polite">
+          {headlineText()}
+        </p>
+      </div>
       <div
         className={
           "room-floor living-world" +
@@ -138,27 +270,13 @@ export function CompanionRoom({
       >
         {ids.map((id, index) => {
           const a = byId.get(id)!;
-          const working = busy.has(a);
-          const activity = working
-            ? (counts.get(liveRooms[id]) ?? 0) > 1
-              ? "collaborating"
-              : a.status === "thinking"
-                ? "thinking"
-                : "working"
-            : a.status === "waiting_approval"
-              ? "alert"
-              : wave === id
-                ? "birth"
-                : pulse?.agentId === id &&
-                    (look.activity === "done" || look.activity === "alert")
-                  ? look.activity
-                  : look.activity === "resting"
-                    ? "resting"
-                    : "idle";
+          const activity = activityOf(a);
+          const working = activity === "working" || activity === "thinking" || activity === "collaborating";
           return (
             <div
               key={id}
               className="room-seat"
+              data-mood={moodOf(id)}
               data-testid={`overview-agent-${a.name}`}
             >
               <button
@@ -166,7 +284,7 @@ export function CompanionRoom({
                 aria-pressed={selected === id}
                 className={"room-friend" + (moving === id ? " moving" : "")}
                 title={a.role + " · " + a.providerId + " · " + a.model}
-                aria-label={a.name + ", " + tr.status[a.status]}
+                aria-label={a.name + ", " + tr.status[a.status] + " · " + tr.room.moodLabels[moodOf(id)]}
                 aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
                 onKeyDown={(event) => {
                   if (
@@ -208,7 +326,7 @@ export function CompanionRoom({
               >
                 <AgentAvatar
                   agent={a}
-                  size={164}
+                  size={96}
                   animated={index < 6 || working || wave === id}
                   activity={activity}
                 />

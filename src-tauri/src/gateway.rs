@@ -191,8 +191,10 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 }
             }
             let providers=core.db.list_providers(|k|core.vault.has_secret(k))?;
+            // A fresh install must meet Nubi first, not receive a ready-made agent that cannot talk:
+            // the personal room only exists once a provider is actually usable.
             let p=providers.iter().filter(|p|p.enabled).find(|p|p.last_status=="ready"||p.has_secret)
-                .or_else(||providers.iter().find(|p|p.enabled && p.id=="ollama")).ok_or_else(||NubiError::Validation("Connect a provider".into()))?;
+                .ok_or_else(||NubiError::Validation("Connect a provider".into()))?;
             let a=core.db.create_agent(serde_json::from_value(json!({
                 "name":"Nubi","role":"Personal assistant","personality":"Warm, precise, proactive. Ask for clarification when details are missing.",
                 "avatarVariant":"nubi-core","accentColor":"#8B76F6","providerId":p.id,"model":p.default_model,

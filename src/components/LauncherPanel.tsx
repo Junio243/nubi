@@ -11,6 +11,7 @@ import { nubiRpc } from "../api/bridge";
 import { Locale, TranslationTable } from "../i18n/translations";
 import { TurnPulse } from "../hooks/useAppMood";
 import { CompanionRoom } from "./CompanionRoom";
+import { FirstRunPanel } from "./FirstRunPanel";
 import { HeroCard } from "./MascotWidgets";
 import { NubiMascot, Species } from "./NubiMascot";
 import {
@@ -143,6 +144,21 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
     setQuickPrompt("");
   };
 
+  // A brand-new install meets Nubi first. No ready-made teams, no empty dashboards.
+  if (!agents.length) {
+    return (
+      <div className="animate-in home-layout">
+        <FirstRunPanel
+          locale={locale}
+          tr={tr}
+          providers={providers}
+          onOpenProviders={onOpenProviders}
+          onCreated={onOpenChatWithAgent}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="animate-in home-layout" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
       <HeroCard
@@ -156,15 +172,6 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
         onOpenProviders={onOpenProviders}
       />
 
-      {!agents.length && (
-        <section data-testid="first-goal" aria-labelledby="first-goal-title">
-          <h2 id="first-goal-title">{locale === "pt-BR" ? "O que vamos construir juntos?" : "What shall we build together?"}</h2>
-          <p>{locale === "pt-BR" ? "Descreva um objetivo. Você revisa a equipe, as ferramentas e os horários antes de ativar." : "Describe a goal. Review your team, tools and schedules before activation."}</p>
-          {(locale === "pt-BR" ? ["Organizar minha semana", "Atender minha loja virtual", "Revisar meu código"] :
-            ["Plan my week", "Support my online store", "Review my code"]).map(goal =>
-            <button key={goal} className="btn btn-soft btn-sm" type="button" onClick={() => setQuickPrompt(goal)}>{goal}</button>)}
-        </section>
-      )}
       {/* Instant natural-language team launcher */}
       <form className="launcher-quick-bar" onSubmit={submitQuickPrompt} data-testid="launcher-quick-bar">
         <Wand2 size={18} color="var(--accent-lavender-strong)" aria-hidden="true" />

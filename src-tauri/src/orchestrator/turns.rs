@@ -431,9 +431,15 @@ impl NubiCore {
                 let turn = core.register_turn(&key);
                 let _ = core.db.update_task_state(&task.id, "running", None);
                 core.set_phase(&agent, room.as_deref(), "thinking", "thinking");
+                // The house reacts to the agent that owns the task, so the event says whose it is.
                 core.emit_event(
                     "task.updated",
-                    json!({ "taskId": task.id, "status": "running" }),
+                    json!({
+                        "taskId": task.id,
+                        "agentId": agent.id,
+                        "title": task.title,
+                        "status": "running"
+                    }),
                 );
 
                 // Stream the answer to anyone watching as `agent.delta` events.
@@ -463,6 +469,8 @@ impl NubiCore {
                 let provider = core
                     .db
                     .get_provider(&agent.provider_id, |key| core.vault.has_secret(key));
+                // How the task really ended, so the final event never claims more than happened.
+                let mut finished = "failed";
                 match provider {
                     Ok(prov) => {
                         let result = match core.build_agent_system_prompt(
@@ -509,6 +517,7 @@ impl NubiCore {
                                         Some("Stopped before the answer was complete."),
                                     );
                                 } else {
+                                    finished = "completed";
                                     let _ = core
                                         .db
                                         .update_task_state(&task.id, "completed", Some(&out.content));
@@ -539,7 +548,15 @@ impl NubiCore {
                 if core.release_turn(&key, &turn.cancel) {
                     core.set_phase(&agent, room.as_deref(), "idle", "happy");
                 }
-                core.emit_event("task.updated", json!({ "taskId": task.id }));
+                core.emit_event(
+                    "task.updated",
+                    json!({
+                        "taskId": task.id,
+                        "agentId": agent.id,
+                        "title": task.title,
+                        "status": finished
+                    }),
+                );
                 task_id
             });
             active_tasks.insert(handle.id(), tracked_task_id);
