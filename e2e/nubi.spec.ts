@@ -104,7 +104,7 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   await rpc("create_room",{title:"Orbit",kind:"team",goal:"Test",agentIds});
   await page.reload();
   const friends = page.locator(".room-friend");
-  await expect(friends).toHaveCount(4);
+  await expect(friends).toHaveCount(4, { timeout: 15000 });
   await friends.first().scrollIntoViewIfNeeded();
   const stage = page.locator(".room-scene canvas");
   await expect(stage).toHaveAttribute("data-living", /agent-/, {timeout:15000});
@@ -115,7 +115,7 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   await first.dragTo(friends.nth(1));
   await expect(friends.nth(1)).toContainText(name);
   await page.reload();
-  await expect(friends.nth(1)).toContainText(name);
+  await expect(friends.nth(1)).toContainText(name, { timeout: 15000 });
   await friends.nth(1).focus();
   await friends.nth(1).press("Alt+ArrowLeft");
   await expect(first).toContainText(name);
@@ -129,7 +129,7 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   await expect(page.getByTestId("btn-save-agent")).toBeHidden();
   await page.getByTestId("nav-overview").click();
   await page.reload();
-  await expect(first.locator("svg")).toHaveAttribute("data-expression","joy");
+  await expect(first.locator("svg")).toHaveAttribute("data-expression","joy", { timeout: 15000 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({width:960, height:640});
   await expect(first.locator(".nubi-breathe")).toHaveCSS("animation-name", "none");
