@@ -252,10 +252,9 @@ function addAccessory(head: T.Group, look: Look3D, top: number) {
     }
   }
   if (worn === "headphones") {
-    const band = mesh(geo.torus, mat(accent), 0, 0.08, -0.02, 0.62, 0.62, 0.28);
-    band.rotation.x = 1.2;
+    const band = mesh(geo.arc, mat(accent), 0, 0.09, -0.02, 0.641, 0.66, 0.32);
     head.add(band);
-    for (const side of [-1, 1]) head.add(mesh(geo.sphere, mat(accent), side * 0.58, 0.02, 0.02, 0.14, 0.18, 0.1));
+    for (const side of [-1, 1]) head.add(mesh(geo.sphere, mat(accent), side * 0.644, 0.068, 0.035, 0.116, 0.188, 0.156));
   }
   if (worn === "halo") {
     const halo = mesh(geo.torus, mat(palette.gold, { metalness: 0.45, emissive: palette.gold, emissiveIntensity: 0.25 }), 0, top + 0.22, 0, 0.34, 0.34, 0.34);

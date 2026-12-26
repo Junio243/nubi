@@ -1,5 +1,24 @@
 # Nubi — diário de engenharia
 
+## Depois da 1.0.0 · filhotes de pelúcia e testes de uso real
+
+A [v1.0.0](https://github.com/Junio243/nubi/releases/tag/v1.0.0) já estava publicada ao retomar a branch a partir de 952e8eb. Os nove arquivos da release conferiram com SHA256SUMS.txt. As mudanças abaixo pertencem à branch feat/nubi-cloud-companion, fora desses pacotes. Os registros anteriores descrevem etapas históricas.
+
+- O primeiro estudo de volume em 755a50a foi substituído após a avaliação visual. A nova família tem focinhos, orelhas próprias, patinhas, pelo tridimensional nos retratos maiores e reações ao carinho por toque ou teclado. A nuvem mantém a antena em forma de coração. O cenário usa móveis e luminárias modelados em Three.js.
+- No Windows, um perfil isolado do daemon respondeu ao teste de conversa via Codex CLI. Lia foi reconhecida em nova sala após reinício. O agente criou soma.cjs com uma asserção e rodou o arquivo. Uma segunda execução independente retornou 55 e Lia. A ação intelligent_navigate foi verificada na consulta a https://nodejs.org/api/assert.html. Eram turnos separados.
+- No dia 25/12/2026 a rotina criada no chat com aprovação única para 21h disparou às 21h00min11s de Brasília. O provedor indicou limite de uso. A rotina de teste foi desativada. Ainda falta observar a resposta completa após um disparo automático.
+- O pacote Linux foi extraído no Ubuntu 24.04 via WSL. Após disponibilizar as bibliotecas de indicador no perfil de teste, abriu o banco e executou a consolidação. O primeiro banco estava vazio nas tabelas de agentes, salas, rotinas e fluxos. Isso não comprova uma instalação do sistema. Faltam instalação nativa do MSI, teste de macOS e atualização com dados anteriores.
+- O primeiro teste Windows detectou que o botão do terminal usava LF no ConPTY. Agora envia Enter e espera a sessão ficar pronta. O teste exige o resultado calculado por um processo Node. O ensaio seguinte passou nesse ponto e falhou ao esperar a criação de equipe com provedor automático.
+- Pendências de aceitação incluem colaboração real com vários agentes, interrupção e retomada de uma tarefa em execução, recuperação após erro de ferramenta, uso de memória, navegador e terminal no mesmo pedido, matriz de provedores e conectores, revisão de permissões e teste dos pacotes assinados. Uma execução manual não substitui um disparo agendado. Não promover os novos binários enquanto houver lacunas críticas.
+
+### Evidências de 26/12/2026
+
+- [PR 30](https://github.com/Junio243/nubi/pull/30) em revisão. Commits 18e1bb0 e 3119633 para filhotes, Enter no terminal, saída por agente e prévia local de equipes. A correção e21219a passou no [CI das três plataformas e auditoria](https://github.com/Junio243/nubi/actions/runs/51887327637).
+- Build local de produção e compilação do daemon aprovados. No Windows, 55 testes Vitest em 14 arquivos e três testes do navegador Chromium passaram. Duas execuções completas do Playwright com o daemon recompilado passaram em oito de oito cenários, a última após o ajuste dos fones. O limite local por cenário foi 100 segundos. A configuração de provedor no teste usa um catálogo local controlado. A equipe de loja usa a opção explícita de proposta local. Nenhum desses dois casos comprova uma resposta de modelo externo.
+- No Chrome com movimento reduzido, o modo profissional persistiu após recarga. Os 13 painéis abriram em português a 1360 × 820 sem erro de página nem rolagem horizontal do documento. A conferência não cobre cada ação de cada integração.
+- As capturas em docs/screens mostram a interface conectada ao daemon, com perfis descartáveis. A imagem companions.png compara os modelos renderizados isoladamente. A v1.0.0 pública permanece intacta. As compilações de teste da branch ficam nos artefatos do Actions com versão separada.
+- Na próxima etapa, verificar a opção de idioma nas mensagens de ativação de equipe, conferir instalação e atualização no Windows e no macOS, e repetir a rotina com cota disponível. Não atribuir à prévia local uma colaboração entre modelos externos.
+
 ## 1.0.0 · 25/12/2026 · em validação de CI para release estável
 
 Branch `feat/nubi-beta9-living-room`, [PR 29](https://github.com/Junio243/nubi/pull/29), base `430f7d8`. Última release pública: `v0.1.0-beta.6`.

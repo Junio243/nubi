@@ -29,7 +29,7 @@
   <a href="CONTRIBUTING.md">Contribuir</a>
 </p>
 
-> **Aviso de lançamento:** O Nubi `v1.0.0` é mantido pela Alxia e validado com testes desktop, E2E, navegador, memória e provedor real. **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
+> **Aviso de lançamento:** A versão publicada é o [Nubi v1.0.0](https://github.com/Junio243/nubi/releases/tag/v1.0.0). Os filhotes de pelúcia abaixo são uma prévia da próxima atualização. **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
 
 ---
 
@@ -38,6 +38,14 @@
 Uma instalação nova começa completamente vazia — sem agentes fictícios, salas falsas ou automações predefinidas. O **Nubi** se apresenta, pergunta como pode chamar você (opcional) e o que deseja alcançar primeiro, guia a conexão com um provedor de IA e permite revisar seu primeiro companheiro antes de enviar qualquer mensagem.
 
 No modo **equilibrado** (padrão), leituras locais, novos arquivos no workspace, comandos no sandbox e leitura de páginas públicas rodam sem interrupções; **ações sensíveis, envios externos, sobrescritas, agendamentos e comandos destrutivos sempre pedem confirmação**. Aprovações no chat valem uma vez; em **Governança & Memória** você gerencia permissões persistentes e revogáveis para ferramentas rotineiras. Veja [permissões e limites](docs/goal-execution.md).
+
+### Conheça os filhotes · prévia em desenvolvimento
+
+Clique no Nubi ou pressione Enter com o retrato em foco. Ele aproxima as patinhas e reage ao carinho. Isso funciona localmente antes de conectar um provedor. As capturas mostram a versão em desenvolvimento. Os quatro moradores da casa foram criados para os testes. Um perfil novo começa vazio.
+
+![Primeiro encontro com o Nubi](docs/screens/first-run-pt.png)
+
+[Carinho no Nubi](docs/screens/greeting.png) · [Veja os modelos 3D](docs/screens/companions.png)
 
 ## Casa 3D Viva e Companheiros Colecionáveis
 

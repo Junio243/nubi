@@ -1,5 +1,11 @@
 # Nubi Product & Engineering Roadmap
 
+## After 1.0.0
+
+- Validate upgrades from existing profiles on all three desktop systems.
+- Exercise timed delivery, interrupted task recovery and multi-agent handoff against authorized providers.
+- Check the plush portraits and reduced motion on integrated graphics, WebKit and WebView2.
+
 ## Beta 1 verification
 
 - [x] Require browser origins, remove credential links and limit Windows terminal jobs.
