@@ -157,7 +157,8 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
   test("authenticates via remote gateway, creates custom agent, edits isolated workspace file, and runs workspace terminal", async ({
     page,
   }) => {
-
+    // Includes the real PTY, file verification and denied overwrite across multiple WebGL panels.
+    test.slow();
 
     // 1. Verify brand slogan and test team load from real Rust SQLite database
     await expect(page.locator("h1.brand-title")).toHaveText("Nubi");
