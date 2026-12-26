@@ -1,3 +1,4 @@
+import { coatFibres } from "./coatFibres";
 import * as T from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import type { AccessoryKind, MascotActivity, Species } from "./NubiMascot";
@@ -29,19 +30,41 @@ export interface CompanionRig {
 
 // A softly curved screen with a continuous rim. The shallow dome keeps the
 // embroidered cheeks on its surface when Nubi tilts or turns its head.
-function visorGeometry() {
+// The face is wider below eye level, like a hand-stuffed toy. Keep the
+// forehead round and ease the cheeks out instead of stacking balls on it.
+function puppyHead() {
+  const g = new T.SphereGeometry(1, 64, 48);
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const cheek = Math.exp(-((y + 0.34) ** 2) / 0.12);
+    pos.setXYZ(i, x * (1 - y * 0.09 + cheek * 0.075), y, z * (1 - y * 0.04));
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+function pointedEar() {
   const shape = new T.Shape();
-  shape.moveTo(-0.2, -0.26);
-  shape.bezierCurveTo(-0.4, -0.26, -0.47, -0.18, -0.47, 0);
-  shape.bezierCurveTo(-0.47, 0.23, -0.32, 0.27, 0, 0.27);
-  shape.bezierCurveTo(0.32, 0.27, 0.47, 0.23, 0.47, 0);
-  shape.bezierCurveTo(0.47, -0.18, 0.4, -0.26, 0.2, -0.26);
-  shape.closePath();
-  const shell = new T.ExtrudeGeometry(shape, {
-    depth: 0.11, bevelThickness: 0.055, bevelSize: 0.052, bevelSegments: 6, curveSegments: 16,
+  shape.moveTo(-0.19, -0.08);
+  shape.bezierCurveTo(-0.2, 0.04, -0.08, 0.25, 0, 0.25);
+  shape.bezierCurveTo(0.08, 0.25, 0.2, 0.04, 0.19, -0.08);
+  shape.quadraticCurveTo(0, -0.19, -0.19, -0.08);
+  return new T.ExtrudeGeometry(shape, {
+    depth: 0.04, bevelSize: 0.04, bevelThickness: 0.084, bevelSegments: 6, curveSegments: 12,
   });
-  shell.translate(0, 0, -0.055);
-  return shell;
+}
+
+// A short stitched smile lifted at the outside corners.
+function muzzleSeam() {
+  const path = new T.CatmullRomCurve3([
+    new T.Vector3(-0.085, -0.001, -0.009), new T.Vector3(-0.069, -0.025, -0.004),
+    new T.Vector3(-0.042, -0.032, 0), new T.Vector3(-0.017, -0.024, 0),
+    new T.Vector3(0, -0.006, 0), new T.Vector3(0.017, -0.024, 0),
+    new T.Vector3(0.042, -0.032, 0), new T.Vector3(0.069, -0.025, -0.004),
+    new T.Vector3(0.085, -0.001, -0.009),
+  ]);
+  return new T.TubeGeometry(path, 24, 0.009, 7, false);
 }
 
 function charmGeometry() {
@@ -81,7 +104,9 @@ const geo = {
   cyl: new T.CylinderGeometry(1, 1, 1, 20),
   torus: new T.TorusGeometry(1, 0.18, 14, 36),
   arc: new T.TorusGeometry(1, 0.16, 10, 28, Math.PI),
-  visor: visorGeometry(),
+  puppy: puppyHead(),
+  pointed: pointedEar(),
+  seam: muzzleSeam(),
   heart: charmGeometry(),
   box: new RoundedBoxGeometry(1, 1, 1, 4, 0.18),
   capsule: new T.CapsuleGeometry(0.5, 0.8, 8, 16),
@@ -92,7 +117,6 @@ const palette = {
   cream: "#fff6ee",
   blush: "#ff8eae",
   gold: "#ffc14d",
-  ice: "#8ef0ff",
   white: "#ffffff",
   leaf: "#7dca6a",
   wood: "#c9845a",
@@ -140,7 +164,6 @@ function addFace(
   mouthColor: string,
 ) {
   const lids: T.Object3D[] = [];
-  const cloud = look.species === "cloud";
   const glass = { roughness: 0.14, clearcoat: 0.65, sheen: 0 };
   const light = (color: string) => mat(color, { ...glass, emissive: color, emissiveIntensity: 0.48 });
   const brows: T.Object3D[] = [];
@@ -158,46 +181,34 @@ function addFace(
     head.add(eye);
     const closed = sleepy || (look.eyes.includes("wink") && side === 1);
     if (closed || joy) {
-      const lid = mesh(geo.arc, cloud ? light(eyeColor) : mat(eyeColor), 0, 0, 0, 0.084, 0.064, 0.065);
+      const lid = mesh(geo.arc, mat(eyeColor), 0, 0, 0, 0.084, 0.064, 0.065);
       if (closed) lid.rotation.z = Math.PI;
       eye.add(lid);
     } else {
-      if (cloud) {
-        const iris = mesh(geo.sphereHi, light("#60dfea"), 0, 0, 0, 0.095, 0.124, 0.037);
-        const pupil = mesh(geo.sphereHi, mat("#21204d", glass), 0, 0.022, 0.02, 0.082, 0.095, 0.034);
-        eye.add(iris, pupil);
-        eye.add(mesh(geo.sphere, light("#b3fffc"), 0, -0.078, 0.034, 0.052, 0.022, 0.008));
-      } else {
-        eye.add(mesh(geo.sphereHi, mat("#271831", glass), 0, 0, 0, 0.082, 0.115, 0.04));
-      }
-      if (!cloud) eye.add(mesh(geo.sphere, mat("#814867", glass), 0, -0.055, 0.026, 0.05, 0.032, 0.008));
-      eye.add(mesh(geo.sphere, light("#ffffff"), -0.029, 0.058, cloud ? 0.053 : 0.038, 0.032));
-      eye.add(mesh(geo.sphere, light("#fff9ed"), 0.033, -0.017, cloud ? 0.052 : 0.038, 0.014));
+      eye.add(mesh(geo.sphereHi, mat("#271831", glass), 0, 0, 0, 0.082, 0.115, 0.04));
+      eye.add(mesh(geo.sphere, mat("#814867", glass), 0, -0.055, 0.026, 0.05, 0.032, 0.008));
+      eye.add(mesh(geo.sphere, light("#ffffff"), -0.029, 0.058, 0.038, 0.032));
+      eye.add(mesh(geo.sphere, light("#fff9ed"), 0.033, -0.017, 0.038, 0.014));
       if (look.eyes.includes("sparkle") || look.eyes.includes("starry")) {
         eye.add(mesh(geo.sphere, light(palette.gold), 0.034, 0.015, 0.04, 0.018));
       }
       lids.push(eye);
     }
     const brow = mesh(geo.arc, mat(eyeColor), x, 0.25, z, 0.052, 0.02, 0.044);
-    brow.visible = !cloud || look.activity === "alert" || look.activity === "thinking";
+    brow.visible = look.activity === "alert" || look.activity === "thinking";
     brow.rotation.z = side * (look.activity === "alert" ? -0.45 : look.activity === "thinking" ? 0.28 : 0.08);
     head.add(brow);
     brows.push(brow);
     const cheek = mesh(geo.sphere, mat("#ff87a7", { emissive: "#ff5788", emissiveIntensity: 0.22 }), side * 0.343, -0.03, z, 0.085, 0.047, 0.015);
     cheek.rotation.z = side * 0.12;
     head.add(cheek);
-    if (cloud) for (const k of [-1, 1]) {
-      const stitch = mesh(geo.sphere, light("#ffd6d7"), side * 0.343 + k * 0.021, -0.03, z + 0.015, 0.007, 0.018, 0.004);
-      stitch.rotation.z = -0.36;
-      head.add(stitch);
-    }
   }
   if (look.activity === "thinking" || look.mouth === "wonder") {
     const o = mesh(geo.sphere, mat(mouthColor), 0, -0.08, z + 0.04, 0.05, 0.06, 0.03);
     head.add(o);
     mouths.push(o);
   } else if (joy) {
-    const smile = mesh(geo.sphere, mat(cloud ? "#fe779d" : "#6b2744"), 0, -0.072, z + 0.03, 0.09, 0.075, 0.04);
+    const smile = mesh(geo.sphere, mat("#6b2744"), 0, -0.072, z + 0.03, 0.09, 0.075, 0.04);
     const tongue = mesh(geo.sphere, mat("#ffbec8"), 0, -0.106, z + 0.06, 0.055, 0.031, 0.02);
     head.add(smile, tongue);
     mouths.push(smile);
@@ -206,7 +217,7 @@ function addFace(
     head.add(pout);
     mouths.push(pout);
   } else {
-    const smile = mesh(geo.arc, cloud ? light(mouthColor) : mat(mouthColor), 0, -0.025, z + 0.03, 0.064, 0.048, 0.06);
+    const smile = mesh(geo.arc, mat(mouthColor), 0, -0.025, z + 0.03, 0.064, 0.048, 0.06);
     smile.rotation.z = Math.PI;
     head.add(smile);
     mouths.push(smile);
@@ -219,8 +230,7 @@ function addArms(body: T.Group, color: string, y: number, spread: number) {
   for (const side of [-1, 1]) {
     const arm = new T.Group();
     arm.position.set(side * spread, y, 0.12);
-    arm.add(mesh(geo.capsule, mat(color), 0, -0.08, 0, 0.16, 0.22, 0.16));
-    arm.add(mesh(geo.sphere, mat(tint(color, "#ffffff", 0.2)), 0, -0.22, 0.02, 0.1));
+    arm.add(mesh(geo.sphere, mat(color), 0, -0.12, 0, 0.113, 0.173, 0.129));
     body.add(arm);
     arms.push(arm);
   }
@@ -293,7 +303,150 @@ function addAccessory(head: T.Group, look: Look3D, top: number) {
   }
 }
 
-export function sculptCompanion(look: Look3D): CompanionRig {
+function makePlush(
+  look: Look3D, body: T.Group, head: T.Group, arms: T.Object3D[],
+  ears: T.Object3D[], feet: T.Object3D[],
+) {
+  const kind = look.species;
+  const puppy = kind === "cloud";
+  const bunny = kind === "bunny";
+  const pointy = kind === "fox" || kind === "cat";
+  const base = puppy ? "#fff7e9" : tint(look.color, "#fff3dc", 0.16);
+  const pile = (color: string) => mat(color, {
+    roughness: 0.99, bumpMap: fibreMap, bumpScale: 0.18, clearcoat: 0, sheen: 0.95,
+  });
+  const fur = pile(base);
+  const ivory = pile("#fff5e5");
+  const earFur = puppy ? pile(tint(look.color, "#fff0ec", 0.43)) : fur;
+  const pink = pile("#ffb5ba");
+  const cocoa = mat("#492731", { sheen: 0.12 });
+  const bead = mat("#24161c", { sheen: 0, roughness: 0.19, clearcoat: 0.65 });
+  const glint = mat("#fffaf9", { emissive: "#fffaf9", emissiveIntensity: 0.75 });
+  const lids: T.Object3D[] = [], brows: T.Object3D[] = [], mouths: T.Object3D[] = [];
+  const sleeping = look.activity === "resting" || look.eyes.startsWith("sleepy");
+  const happy = ["birth", "done"].includes(look.activity) || look.eyes.includes("happy") || look.mouth === "joy";
+  const alert = look.activity === "alert" || look.mouth === "pout";
+  const curious = look.activity === "thinking" || look.mouth === "wonder";
+
+  body.add(mesh(geo.sphereHi, fur, 0, -0.375, 0, 0.402, 0.354, 0.346));
+  body.add(mesh(geo.sphere, ivory, 0, -0.443, 0.193, 0.27, 0.242, 0.17));
+  head.add(mesh(geo.puppy, fur, 0, 0.205, 0, 0.657, 0.532, 0.531));
+  if (puppy) {
+    // Three scallops echo the cloud emblem. A single tiny curl flops forward.
+    for (const side of [-1, 1]) head.add(mesh(geo.sphere, fur, side * 0.326, 0.524, 0.115, 0.236, 0.203, 0.205));
+    head.add(mesh(geo.sphere, fur, -0.03, 0.621, 0.142, 0.26, 0.218, 0.235));
+    const curl = mesh(geo.sphere, fur, -0.06, 0.592, 0.295, 0.188, 0.109, 0.102);
+    curl.rotation.z = 0.46;
+    head.add(curl);
+    const collar = mesh(geo.torus, pile(look.color), 0, -0.3, 0, 0.35, 0.362, 0.37);
+    collar.rotation.x = Math.PI / 2;
+    body.add(collar);
+    body.add(mesh(geo.heart, mat("#ffb540", { metalness: 0.19 }), 0, -0.371, 0.404, 0.068));
+  }
+
+  for (const side of [-1, 1]) {
+    const ear = new T.Group();
+    if (puppy) {
+      ear.position.set(side * 0.518, 0.473, 0.04);
+      ear.rotation.z = side * 0.32;
+      ear.add(mesh(geo.sphereHi, earFur, 0, -0.205, 0, 0.198, 0.367, 0.172));
+      ear.add(mesh(geo.sphere, earFur, 0.002, -0.407, 0.022, 0.194, 0.212, 0.18));
+    } else if (bunny) {
+      ear.position.set(side * 0.239, 0.58, -0.048);
+      ear.rotation.z = -side * (side < 0 ? 0.46 : 0.21);
+      ear.add(mesh(geo.sphereHi, fur, 0, 0.134, 0, 0.151, 0.334, 0.136));
+      ear.add(mesh(geo.sphere, ivory, 0, 0.147, 0.056, 0.092, 0.251, 0.097));
+    } else if (pointy) {
+      ear.position.set(side * 0.399, 0.541, -0.024);
+      ear.rotation.z = -side * (kind === "cat" ? 0.54 : 0.31);
+      ear.add(mesh(geo.pointed, fur, 0, 0, 0, 0.99, kind === "cat" ? 0.93 : 1.18, 1));
+      ear.add(mesh(geo.pointed, kind === "fox" ? ivory : pink, 0, 0.027, 0.086, 0.64, 0.69, 0.56));
+    } else {
+      ear.position.set(side * 0.444, 0.564, -0.035);
+      ear.add(mesh(geo.sphere, fur, 0, 0, 0, 0.223, 0.229, 0.153));
+      ear.add(mesh(geo.sphere, pink, 0, 0.004, 0.094, 0.129, 0.136, 0.07));
+    }
+    head.add(ear);
+    ears.push(ear);
+
+    const paw = new T.Group();
+    paw.position.set(side * 0.316, -0.286, 0.197);
+    paw.add(mesh(geo.sphere, fur, 0, -0.095, 0.066, 0.129, 0.177, 0.131));
+    body.add(paw);
+    arms.push(paw);
+    const foot = mesh(geo.sphereHi, fur, side * 0.235, -0.59, 0.251, 0.185, 0.163, 0.201);
+    foot.rotation.z = -side * 0.29;
+    foot.rotation.x = -0.25;
+    foot.add(mesh(geo.sphere, pink, 0, -0.122, 0.936, 0.36, 0.295, 0.071));
+    for (const k of [-1, 0, 1]) {
+      foot.add(mesh(geo.sphere, pink, k * 0.29, k === 0 ? 0.379 : 0.294, 0.908, 0.106, 0.121, 0.06));
+    }
+    feet.push(foot);
+    body.add(foot);
+
+    const eye = new T.Group();
+    eye.position.set(side * 0.254, 0.157, 0.5);
+    eye.rotation.y = side * 0.23;
+    head.add(eye);
+    const closed = sleeping || (look.eyes.includes("wink") && side === 1);
+    if (closed || happy) {
+      const lid = mesh(geo.arc, cocoa, 0, 0, 0.025, 0.073, 0.048, 0.061);
+      if (closed) lid.rotation.z = Math.PI;
+      eye.add(lid);
+    } else {
+      eye.add(mesh(geo.sphereHi, bead, 0, 0, 0, 0.089, 0.099, 0.059));
+      eye.add(mesh(geo.sphere, mat("#754234"), 0, -0.054, 0.04, 0.052, 0.029, 0.01));
+      eye.add(mesh(geo.sphere, glint, -0.022, 0.036, 0.051, 0.023));
+      eye.add(mesh(geo.sphere, glint, 0.032, -0.017, 0.055, 0.01));
+      if (/sparkle|starry/.test(look.eyes)) eye.add(mesh(geo.heart, glint, 0.032, 0.03, 0.059, 0.019));
+      lids.push(eye);
+    }
+    const brow = mesh(geo.arc, cocoa, side * 0.275, 0.312, 0.481, 0.05, 0.015, 0.044);
+    brow.visible = alert || curious;
+    brow.rotation.z = side * (alert ? -0.43 : 0.32);
+    head.add(brow);
+    brows.push(brow);
+    if (kind === "fox") {
+      const patch = mesh(geo.sphere, ivory, side * 0.199, -0.076, 0.316, 0.317, 0.136, 0.15);
+      patch.rotation.z = side * 0.13;
+      head.add(patch);
+    }
+    if (kind === "cat") {
+      for (const row of [-1, 1]) {
+        const stitch = mesh(geo.sphere, cocoa, side * 0.499, 0.038 + row * 0.037, 0.343, 0.067, 0.008, 0.01);
+        stitch.rotation.y = side * 0.62;
+        stitch.rotation.z = side * row * 0.19;
+        head.add(stitch);
+      }
+    }
+    const cheek = mesh(geo.sphere, pile("#ff9eaa"), side * 0.361, 0.024, 0.451, 0.083, 0.046, 0.025);
+    cheek.rotation.y = side * 0.43;
+    cheek.rotation.x = 0.23;
+    head.add(cheek);
+  }
+  head.add(mesh(geo.sphereHi, ivory, 0, 0.027, 0.469, 0.193, 0.128, 0.123));
+  const nose = mesh(geo.sphere, bunny ? mat("#c56976") : cocoa, 0, 0.087, 0.584, bunny ? 0.043 : 0.064, 0.042, 0.035);
+  head.add(nose, mesh(geo.sphere, glint, -0.018, 0.101, 0.611, 0.011, 0.006, 0.006));
+  const seam = mesh(geo.seam, cocoa, 0, 0.049, 0.595);
+  head.add(seam);
+  mouths.push(seam);
+  if (happy || curious) {
+    const mouth = mesh(geo.sphere, cocoa, 0, -0.01, 0.588, happy ? 0.05 : 0.027, 0.044, 0.012);
+    head.add(mouth);
+    if (happy) head.add(mesh(geo.sphere, pink, 0, -0.036, 0.597, 0.036, 0.025, 0.009));
+  } else if (alert) seam.rotation.z = Math.PI;
+  const tail = new T.Group();
+  tail.position.set(0.216, -0.438, -0.233);
+  const length = pointy ? 0.356 : 0.165;
+  const tuft = mesh(geo.sphere, earFur, length * 0.64, 0.115, -0.105, length, 0.136, 0.121);
+  tuft.rotation.z = 0.51;
+  tail.add(tuft);
+  if (kind === "fox") tail.add(mesh(geo.sphere, ivory, 0.495, 0.263, -0.106, 0.139, 0.118, 0.102));
+  body.add(tail);
+  return { lids, brows, mouths, tail };
+}
+
+export function sculptCompanion(look: Look3D, detailed = false): CompanionRig {
   const root = new T.Group();
   const body = new T.Group();
   const head = new T.Group();
@@ -309,30 +462,25 @@ export function sculptCompanion(look: Look3D): CompanionRig {
   let faceZ = 0.58;
   let top = 0.62;
 
-  if (look.species === "cloud") {
-    const fleece = mat("#fff8f4", { bumpMap: fibreMap, bumpScale: 0.095, sheen: 0.97, roughness: 0.96, clearcoat: 0 });
-    body.add(mesh(geo.sphereHi, mat(soft, { bumpMap: fibreMap, bumpScale: 0.12 }), 0, -0.33, 0, 0.436, 0.345, 0.36));
-    body.add(mesh(geo.heart, mat("#ffd158", { clearcoat: 0.33 }), 0, -0.44, 0.352, 0.077));
-    head.add(mesh(geo.sphereHi, fleece, 0, 0.11, 0, 0.69, 0.51, 0.485));
-    head.add(mesh(geo.sphereHi, fleece, -0.026, 0.388, 0, 0.379, 0.34, 0.412));
-    for (const side of [-1, 1]) {
-      head.add(mesh(geo.sphere, fleece, side * 0.547, 0.002, 0.04, 0.335, 0.308, 0.37));
-      head.add(mesh(geo.sphere, fleece, side * 0.416, 0.292, 0.014, 0.294, 0.286, 0.36));
-      head.add(mesh(geo.sphere, fleece, side * 0.263, -0.115, 0.095, 0.34, 0.28, 0.34));
-      const foot = mesh(geo.sphere, fleece, side * 0.229, -0.565, 0.15, 0.174, 0.155, 0.205);
-      foot.rotation.z = side * 0.21;
-      const bean = mat("#ffa0b6");
-      foot.add(mesh(geo.sphere, bean, 0, -0.23, 0.93, 0.39, 0.285, 0.083));
-      for (const toe of [-1, 0, 1]) {
-        foot.add(mesh(geo.sphere, bean, toe * 0.305, toe ? 0.22 : 0.32, 0.939, 0.119, 0.135, 0.061));
+  const arms: T.Object3D[] = [];
+  let face: ReturnType<typeof addFace> | undefined;
+  if (["cloud", "bunny", "bear", "cat", "fox"].includes(look.species)) {
+    const pet = makePlush(look, body, head, arms, ears, feet);
+    face = pet;
+    if (detailed) {
+      const plush: T.Mesh[] = [];
+      root.traverse((part) => {
+        if (part instanceof T.Mesh && part.material.bumpMap === fibreMap &&
+          (part.geometry === geo.puppy || part.geometry === geo.sphereHi || part.geometry === geo.sphere) &&
+          part.scale.x >= 0.125 && part.scale.x < 1) plush.push(part);
+      });
+      for (const part of plush) {
+        const nap = new T.MeshLambertMaterial({ color: part.material.color, vertexColors: true });
+        part.add(new T.Mesh(coatFibres(part.geometry), nap));
       }
-      feet.push(foot);
-      body.add(foot);
     }
-    head.add(mesh(geo.visor, mat(soft), 0, 0.083, 0.385, 1.074, 1.112, 1.06));
-    head.add(mesh(geo.visor, mat("#231c40", { roughness: 0.28, sheen: 0, clearcoat: 0.18 }), 0, 0.083, 0.411));
-    faceZ = 0.534;
-    top = 0.68;
+    tail = pet.tail;
+    top = look.species === "cloud" ? 0.735 : 0.67;
   } else if (look.species === "star") {
     const star = mesh(geo.sphereHi, mat(coat), 0, 0.08, 0, 0.62, 0.62, 0.5);
     head.add(star);
@@ -387,85 +535,11 @@ export function sculptCompanion(look: Look3D): CompanionRig {
     head.add(mesh(geo.cone, mat(palette.gold), 0, -0.02, 0.58, 0.08, 0.14, 0.08));
     faceZ = 0.52;
     top = 0.7;
-  } else {
-    // cat, bunny, bear, fox — distinct pet silhouettes
-    body.add(mesh(geo.sphereHi, mat(coat), 0, -0.28, 0, 0.5, 0.42, 0.42));
-    body.add(mesh(geo.sphere, mat(palette.cream), 0, -0.32, 0.28, 0.32, 0.26, 0.16));
-    head.add(mesh(geo.sphereHi, mat(coat), 0, 0.16, 0, 0.62, 0.56, 0.54));
-    if (look.species === "bunny") {
-      for (const side of [-1, 1]) {
-        const ear = new T.Group();
-        ear.position.set(side * 0.22, 0.62, -0.02);
-        ear.add(mesh(geo.capsule, mat(coat), 0, 0.28, 0, 0.16, 0.55, 0.12));
-        ear.add(mesh(geo.capsule, mat(palette.blush), 0, 0.28, 0.05, 0.08, 0.4, 0.05));
-        ear.rotation.z = side * 0.18;
-        head.add(ear);
-        ears.push(ear);
-      }
-      body.add(mesh(geo.sphere, mat(palette.cream), 0, -0.28, -0.38, 0.16));
-      top = 1.05;
-    } else if (look.species === "bear") {
-      for (const side of [-1, 1]) {
-        const ear = mesh(geo.sphere, mat(coat), side * 0.42, 0.58, -0.02, 0.2);
-        head.add(ear);
-        head.add(mesh(geo.sphere, mat(palette.blush), side * 0.42, 0.58, 0.12, 0.1));
-        ears.push(ear);
-      }
-      head.add(mesh(geo.sphere, mat(palette.cream), 0, -0.02, 0.42, 0.28, 0.2, 0.16));
-      head.add(mesh(geo.sphere, mat(palette.ink), 0, 0.02, 0.56, 0.07, 0.05, 0.04));
-      top = 0.74;
-    } else {
-      for (const side of [-1, 1]) {
-        const ear = new T.Group();
-        ear.position.set(side * 0.34, 0.58, -0.02);
-        ear.add(mesh(geo.cone, mat(coat), 0, 0.12, 0, 0.2, 0.38, 0.12));
-        ear.add(mesh(geo.cone, mat(palette.blush), 0, 0.1, 0.04, 0.1, 0.22, 0.06));
-        ear.rotation.z = side * 0.2;
-        head.add(ear);
-        ears.push(ear);
-      }
-      if (look.species === "fox") {
-        head.add(mesh(geo.sphere, mat(palette.cream), 0, -0.04, 0.4, 0.3, 0.2, 0.18));
-        head.add(mesh(geo.sphere, mat(palette.ink), 0, -0.02, 0.56, 0.06));
-      } else {
-        for (const side of [-1, 1]) {
-          for (const y of [-0.02, 0.06]) {
-            const whisker = mesh(geo.cyl, mat(deep), side * 0.42, y, 0.4, 0.012, 0.22, 0.012);
-            whisker.rotation.z = side * 1.2;
-            head.add(whisker);
-          }
-        }
-      }
-      const tailGroup = new T.Group();
-      tailGroup.position.set(0.08, -0.28, -0.38);
-      const segs = look.species === "fox" ? 7 : 5;
-      for (let i = 0; i < segs; i++) {
-        tailGroup.add(
-          mesh(
-            geo.sphere,
-            mat(i > segs - 3 ? palette.cream : coat),
-            0.02 * i,
-            0.04 * i,
-            -0.12 * i,
-            0.14 - i * 0.01,
-          ),
-        );
-      }
-      body.add(tailGroup);
-      tail = tailGroup;
-      top = 0.78;
-    }
-    faceZ = 0.52;
   }
 
-  const face = addFace(head, look, faceZ, look.species === "cloud" ? palette.ice : palette.ink, look.species === "cloud" ? "#d9c8ff" : palette.ink);
-  const cloud = look.species === "cloud";
-  const arms = addArms(body, coat, cloud ? -0.16 : -0.08, cloud ? 0.43 : look.species === "star" ? 0.58 : 0.5);
-  if (cloud) {
-    for (const arm of arms) {
-      arm.position.z = 0.35;
-      arm.scale.setScalar(1.14);
-    }
+  if (!face) {
+    face = addFace(head, look, faceZ, palette.ink, palette.ink);
+    arms.push(...addArms(body, coat, -0.08, look.species === "star" ? 0.58 : 0.5));
   }
   // Cute collectible plush feet for every walking species that doesn't already define its own.
   if (feet.length === 0 && !["ghost", "jelly"].includes(look.species)) {
@@ -497,7 +571,7 @@ export function sculptCompanion(look: Look3D): CompanionRig {
   }
   if (["done", "birth", "collaborating"].includes(look.activity)) {
     for (const side of [-1, 1]) {
-      const spark = mesh(geo.heart, mat("#ff89ac", { emissive: "#ff5485", emissiveIntensity: 0.3 }), side * 0.7, 0.55, 0.2, 0.078);
+      const spark = mesh(geo.heart, mat("#ff89ac", { emissive: "#ff5485", emissiveIntensity: 0.3 }), side * 0.732, 0.685, 0.2, 0.078);
       spark.rotation.z = side * -0.24;
       body.add(spark);
       extras.push(spark);
@@ -600,7 +674,7 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
       delete canvas.dataset.ready;
     };
   }
-  const rig = sculptCompanion(look);
+  const rig = sculptCompanion(look, canvas.width >= 240);
   rig.lids.forEach((lid) => {
     lid.userData.height = lid.scale.y;
   });
@@ -623,7 +697,13 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
       rig.root.rotation.z = 0;
     }
     rig.head.rotation.y = turn + Math.sin(time * 1.05) * 0.08;
-    rig.head.rotation.z = Math.sin(time * 1.4) * 0.03;
+    rig.head.rotation.z = Math.sin(time * 1.4) * 0.03 - turn * 0.3;
+    if (look.species === "cloud" || look.species === "bunny") {
+      rig.ears.forEach((ear, i) => {
+        const bounce = activity === "birth" ? Math.sin(time * 10 + i * 0.4) * 0.18 : 0;
+        ear.rotation.x = Math.sin(time * 1.7 + i) * 0.055 + bounce;
+      });
+    }
     if (activity === "thinking") {
       rig.head.rotation.z += 0.16 + Math.sin(time * 2.1) * 0.04;
       rig.head.rotation.x = 0.08;
@@ -660,7 +740,7 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
       rig.head.rotation.z -= 0.12;
     } else {
       rig.arms.forEach((arm, i) => {
-        arm.rotation.z = (i ? 1 : -1) * 0.35;
+        arm.rotation.z = (i ? 1 : -1) * -0.22;
         arm.rotation.x = 0;
       });
     }
