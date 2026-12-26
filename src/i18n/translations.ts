@@ -189,6 +189,8 @@ const ptBR = {
     intro:
       "Vamos começar com uma tarefa sua. Você pode revisar tudo antes de enviar a primeira mensagem.",
     nickname: "Como posso chamar você?",
+    greet: "Faça um carinho no Nubi",
+    greeted: (name: string) => name ? `Oi, ${name}! Que bom te conhecer.` : "Adorei o carinho!",
     optional: "Opcional · salvo se a memória estiver ligada",
     tools: "Ferramentas disponíveis incluem memória, arquivos, navegador, terminal, rotinas e equipe. Você pode ajustar as permissões em Agentes.",
     question: "Com o que posso ajudar primeiro?",
@@ -659,6 +661,8 @@ const en: typeof ptBR = {
     intro:
       "Let's start with something you want to get done. You can review everything before sending your first message.",
     nickname: "What should I call you?",
+    greet: "Give Nubi a little pat",
+    greeted: (name: string) => name ? `Hi, ${name}! Lovely to meet you.` : "That tickles!",
     optional: "Optional · saved if memory is on",
     tools: "Tools include memory, files, browser, terminal, schedules and team management. You can adjust permissions in Agents.",
     question: "What can I help with first?",

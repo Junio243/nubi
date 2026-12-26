@@ -27,6 +27,52 @@ export interface CompanionRig {
   dispose: () => void;
 }
 
+// A softly curved screen with a continuous rim. The shallow dome keeps the
+// embroidered cheeks on its surface when Nubi tilts or turns its head.
+function visorGeometry() {
+  const shape = new T.Shape();
+  shape.moveTo(-0.2, -0.26);
+  shape.bezierCurveTo(-0.4, -0.26, -0.47, -0.18, -0.47, 0);
+  shape.bezierCurveTo(-0.47, 0.23, -0.32, 0.27, 0, 0.27);
+  shape.bezierCurveTo(0.32, 0.27, 0.47, 0.23, 0.47, 0);
+  shape.bezierCurveTo(0.47, -0.18, 0.4, -0.26, 0.2, -0.26);
+  shape.closePath();
+  const shell = new T.ExtrudeGeometry(shape, {
+    depth: 0.11, bevelThickness: 0.055, bevelSize: 0.052, bevelSegments: 6, curveSegments: 16,
+  });
+  shell.translate(0, 0, -0.055);
+  return shell;
+}
+
+function charmGeometry() {
+  const shape = new T.Shape();
+  shape.moveTo(0, -0.86);
+  shape.bezierCurveTo(-1.72, 0.28, -0.66, 1.34, 0, 0.58);
+  shape.bezierCurveTo(0.66, 1.34, 1.72, 0.28, 0, -0.86);
+  return new T.ExtrudeGeometry(shape, {
+    depth: 0.25, bevelThickness: 0.19, bevelSize: 0.12, bevelSegments: 5, curveSegments: 14,
+  }).center();
+}
+
+// Shared, repeatable fibre relief, independent of the display resolution.
+function makeFleece() {
+  const pixels = new Uint8Array(128 * 128 * 4);
+  let seed = 42;
+  for (let i = 0; i < pixels.length; i += 4) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    pixels.fill(seed >>> 24, i, i + 3);
+    pixels[i + 3] = 255;
+  }
+  const map = new T.DataTexture(pixels, 128, 128);
+  map.wrapS = map.wrapT = T.RepeatWrapping;
+  map.repeat.set(3, 1.5);
+  map.magFilter = T.LinearFilter;
+  map.minFilter = T.LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.needsUpdate = true;
+  return map;
+}
+const fibreMap = makeFleece();
 const geo = {
   sphere: new T.SphereGeometry(1, 36, 28),
   sphereHi: new T.SphereGeometry(1, 48, 36),
@@ -35,7 +81,8 @@ const geo = {
   cyl: new T.CylinderGeometry(1, 1, 1, 20),
   torus: new T.TorusGeometry(1, 0.18, 14, 36),
   arc: new T.TorusGeometry(1, 0.16, 10, 28, Math.PI),
-  visor: new RoundedBoxGeometry(1.04, 0.615, 0.22, 8, 0.108),
+  visor: visorGeometry(),
+  heart: charmGeometry(),
   box: new RoundedBoxGeometry(1, 1, 1, 4, 0.18),
   capsule: new T.CapsuleGeometry(0.5, 0.8, 8, 16),
 };
@@ -115,10 +162,17 @@ function addFace(
       if (closed) lid.rotation.z = Math.PI;
       eye.add(lid);
     } else {
-      eye.add(mesh(geo.sphereHi, cloud ? light(eyeColor) : mat("#271831", glass), 0, 0, 0, 0.082, 0.115, 0.04));
+      if (cloud) {
+        const iris = mesh(geo.sphereHi, light("#60dfea"), 0, 0, 0, 0.095, 0.124, 0.037);
+        const pupil = mesh(geo.sphereHi, mat("#21204d", glass), 0, 0.022, 0.02, 0.082, 0.095, 0.034);
+        eye.add(iris, pupil);
+        eye.add(mesh(geo.sphere, light("#b3fffc"), 0, -0.078, 0.034, 0.052, 0.022, 0.008));
+      } else {
+        eye.add(mesh(geo.sphereHi, mat("#271831", glass), 0, 0, 0, 0.082, 0.115, 0.04));
+      }
       if (!cloud) eye.add(mesh(geo.sphere, mat("#814867", glass), 0, -0.055, 0.026, 0.05, 0.032, 0.008));
-      eye.add(mesh(geo.sphere, light("#ffffff"), -0.025, 0.046, 0.038, 0.027));
-      eye.add(mesh(geo.sphere, light("#fff9ed"), 0.033, -0.026, 0.038, 0.012));
+      eye.add(mesh(geo.sphere, light("#ffffff"), -0.029, 0.058, cloud ? 0.053 : 0.038, 0.032));
+      eye.add(mesh(geo.sphere, light("#fff9ed"), 0.033, -0.017, cloud ? 0.052 : 0.038, 0.014));
       if (look.eyes.includes("sparkle") || look.eyes.includes("starry")) {
         eye.add(mesh(geo.sphere, light(palette.gold), 0.034, 0.015, 0.04, 0.018));
       }
@@ -129,15 +183,22 @@ function addFace(
     brow.rotation.z = side * (look.activity === "alert" ? -0.45 : look.activity === "thinking" ? 0.28 : 0.08);
     head.add(brow);
     brows.push(brow);
-    head.add(mesh(geo.sphere, mat(palette.blush), side * 0.343, -0.03, z, 0.081, 0.043, 0.015));
+    const cheek = mesh(geo.sphere, mat("#ff87a7", { emissive: "#ff5788", emissiveIntensity: 0.22 }), side * 0.343, -0.03, z, 0.085, 0.047, 0.015);
+    cheek.rotation.z = side * 0.12;
+    head.add(cheek);
+    if (cloud) for (const k of [-1, 1]) {
+      const stitch = mesh(geo.sphere, light("#ffd6d7"), side * 0.343 + k * 0.021, -0.03, z + 0.015, 0.007, 0.018, 0.004);
+      stitch.rotation.z = -0.36;
+      head.add(stitch);
+    }
   }
   if (look.activity === "thinking" || look.mouth === "wonder") {
     const o = mesh(geo.sphere, mat(mouthColor), 0, -0.08, z + 0.04, 0.05, 0.06, 0.03);
     head.add(o);
     mouths.push(o);
   } else if (joy) {
-    const smile = mesh(geo.sphere, mat("#6b2744"), 0, -0.1, z + 0.03, 0.12, 0.08, 0.04);
-    const tongue = mesh(geo.sphere, mat(palette.blush), 0, -0.14, z + 0.06, 0.06, 0.035, 0.02);
+    const smile = mesh(geo.sphere, mat(cloud ? "#fe779d" : "#6b2744"), 0, -0.072, z + 0.03, 0.09, 0.075, 0.04);
+    const tongue = mesh(geo.sphere, mat("#ffbec8"), 0, -0.106, z + 0.06, 0.055, 0.031, 0.02);
     head.add(smile, tongue);
     mouths.push(smile);
   } else if (look.mouth === "pout") {
@@ -172,7 +233,12 @@ function addAccessory(head: T.Group, look: Look3D, top: number) {
   if (worn === "antenna" || worn === "antenna-twin") {
     for (const side of worn === "antenna" ? [0] : [-1, 1]) {
       head.add(mesh(geo.cyl, mat(accent), side * 0.18, top + 0.16, 0.04, 0.03, 0.22, 0.03));
-      head.add(mesh(geo.sphere, mat(palette.gold, { emissive: palette.gold, emissiveIntensity: 0.35 }), side * 0.18, top + 0.3, 0.04, 0.07));
+      const charm = look.species === "cloud" && worn === "antenna";
+      const tip = mesh(charm ? geo.heart : geo.sphere,
+        mat(charm ? "#ff749e" : palette.gold, { emissive: charm ? "#ff487a" : palette.gold, emissiveIntensity: 0.24, clearcoat: 0.45 }),
+        side * 0.18, top + 0.265, 0.04, charm ? 0.103 : 0.07);
+      if (charm) tip.rotation.z = -0.16;
+      head.add(tip);
     }
   }
   if (worn === "headphones") {
@@ -244,21 +310,27 @@ export function sculptCompanion(look: Look3D): CompanionRig {
   let top = 0.62;
 
   if (look.species === "cloud") {
-    const fleece = mat("#fffaff", { sheen: 0.95, roughness: 0.94, clearcoat: 0 });
-    body.add(mesh(geo.sphereHi, mat(soft), 0, -0.315, 0, 0.43, 0.32, 0.36));
-    body.add(mesh(geo.sphere, mat("#ffcd60"), 0, -0.435, 0.336, 0.066, 0.066, 0.025));
+    const fleece = mat("#fff8f4", { bumpMap: fibreMap, bumpScale: 0.095, sheen: 0.97, roughness: 0.96, clearcoat: 0 });
+    body.add(mesh(geo.sphereHi, mat(soft, { bumpMap: fibreMap, bumpScale: 0.12 }), 0, -0.33, 0, 0.436, 0.345, 0.36));
+    body.add(mesh(geo.heart, mat("#ffd158", { clearcoat: 0.33 }), 0, -0.44, 0.352, 0.077));
     head.add(mesh(geo.sphereHi, fleece, 0, 0.11, 0, 0.69, 0.51, 0.485));
-    head.add(mesh(geo.sphereHi, fleece, 0, 0.365, 0, 0.41, 0.36, 0.42));
+    head.add(mesh(geo.sphereHi, fleece, -0.026, 0.388, 0, 0.379, 0.34, 0.412));
     for (const side of [-1, 1]) {
-      head.add(mesh(geo.sphere, fleece, side * 0.51, 0.025, 0.015, 0.34, 0.338, 0.374));
-      head.add(mesh(geo.sphere, fleece, side * 0.385, 0.29, 0.014, 0.303, 0.275, 0.36));
+      head.add(mesh(geo.sphere, fleece, side * 0.547, 0.002, 0.04, 0.335, 0.308, 0.37));
+      head.add(mesh(geo.sphere, fleece, side * 0.416, 0.292, 0.014, 0.294, 0.286, 0.36));
       head.add(mesh(geo.sphere, fleece, side * 0.263, -0.115, 0.095, 0.34, 0.28, 0.34));
-      const foot = mesh(geo.sphere, fleece, side * 0.215, -0.565, 0.15, 0.17, 0.144, 0.197);
+      const foot = mesh(geo.sphere, fleece, side * 0.229, -0.565, 0.15, 0.174, 0.155, 0.205);
+      foot.rotation.z = side * 0.21;
+      const bean = mat("#ffa0b6");
+      foot.add(mesh(geo.sphere, bean, 0, -0.23, 0.93, 0.39, 0.285, 0.083));
+      for (const toe of [-1, 0, 1]) {
+        foot.add(mesh(geo.sphere, bean, toe * 0.305, toe ? 0.22 : 0.32, 0.939, 0.119, 0.135, 0.061));
+      }
       feet.push(foot);
       body.add(foot);
     }
-    head.add(mesh(geo.visor, mat(soft), 0, 0.083, 0.37, 1.055, 1.09, 1.06));
-    head.add(mesh(geo.visor, mat("#191333", { roughness: 0.22, sheen: 0, clearcoat: 0.35 }), 0, 0.083, 0.411));
+    head.add(mesh(geo.visor, mat(soft), 0, 0.083, 0.385, 1.074, 1.112, 1.06));
+    head.add(mesh(geo.visor, mat("#231c40", { roughness: 0.28, sheen: 0, clearcoat: 0.18 }), 0, 0.083, 0.411));
     faceZ = 0.534;
     top = 0.68;
   } else if (look.species === "star") {
@@ -387,7 +459,14 @@ export function sculptCompanion(look: Look3D): CompanionRig {
   }
 
   const face = addFace(head, look, faceZ, look.species === "cloud" ? palette.ice : palette.ink, look.species === "cloud" ? "#d9c8ff" : palette.ink);
-  const arms = addArms(body, coat, -0.08, look.species === "star" ? 0.58 : 0.5);
+  const cloud = look.species === "cloud";
+  const arms = addArms(body, coat, cloud ? -0.16 : -0.08, cloud ? 0.43 : look.species === "star" ? 0.58 : 0.5);
+  if (cloud) {
+    for (const arm of arms) {
+      arm.position.z = 0.35;
+      arm.scale.setScalar(1.14);
+    }
+  }
   // Cute collectible plush feet for every walking species that doesn't already define its own.
   if (feet.length === 0 && !["ghost", "jelly"].includes(look.species)) {
     for (const side of [-1, 1]) {
@@ -418,7 +497,8 @@ export function sculptCompanion(look: Look3D): CompanionRig {
   }
   if (["done", "birth", "collaborating"].includes(look.activity)) {
     for (const side of [-1, 1]) {
-      const spark = mesh(geo.sphere, mat(palette.gold, { emissive: palette.gold, emissiveIntensity: 0.45 }), side * 0.7, 0.55, 0.2, 0.07);
+      const spark = mesh(geo.heart, mat("#ff89ac", { emissive: "#ff5485", emissiveIntensity: 0.3 }), side * 0.7, 0.55, 0.2, 0.078);
+      spark.rotation.z = side * -0.24;
       body.add(spark);
       extras.push(spark);
     }
@@ -571,7 +651,8 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     } else if (activity === "done" || activity === "birth") {
       rig.root.position.y += Math.abs(Math.sin(time * 5.2)) * 0.12;
       rig.arms.forEach((arm, i) => {
-        arm.rotation.z = (i ? 1 : -1) * -1.05;
+        arm.rotation.z = (i ? 1 : -1) * (activity === "birth" ? -0.73 : 1.85);
+        arm.rotation.x = -0.36;
       });
     } else if (activity === "resting") {
       rig.root.position.y -= 0.12;
@@ -628,7 +709,7 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     sync();
   });
   observer.observe(canvas);
-  const button = canvas.closest(".room-friend");
+  const button = canvas.closest(".room-friend, .first-run-nubi, .mascot-stage");
   function facePointer(e: Event) {
     if (!button || reduce.matches) return;
     const bounds = button.getBoundingClientRect();
@@ -636,7 +717,7 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
       e.type === "pointerleave"
         ? 0
         : (((e as PointerEvent).clientX - bounds.left) / bounds.width - 0.5) * 0.7;
-    if (!frames.has(draw)) draw(0);
+    if (!frames.has(draw) || softwareSlow) draw(0);
   }
   button?.addEventListener("pointermove", facePointer);
   button?.addEventListener("pointerleave", facePointer);
