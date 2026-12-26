@@ -468,7 +468,7 @@ export function sculptCompanion(look: Look3D, detailed = false): CompanionRig {
     const pet = makePlush(look, body, head, arms, ears, feet);
     face = pet;
     if (detailed) {
-      const plush: T.Mesh[] = [];
+      const plush: T.Mesh<T.BufferGeometry, T.MeshPhysicalMaterial>[] = [];
       root.traverse((part) => {
         if (part instanceof T.Mesh && part.material.bumpMap === fibreMap &&
           (part.geometry === geo.puppy || part.geometry === geo.sphereHi || part.geometry === geo.sphere) &&
