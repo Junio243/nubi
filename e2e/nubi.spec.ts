@@ -56,7 +56,23 @@ test("starts empty and retains a private unsent goal across provider setup", asy
   expect(await rpc("list_agents")).toEqual([]);
   expect(await rpc("list_rooms")).toEqual([]);
   await expect(page.getByTestId("first-run-answer")).toBeVisible();
-  await page.screenshot({path:"test-results/welcome.png"});
+  const greet = page.getByTestId("greet-nubi");
+  await expect(greet.locator("canvas")).toHaveAttribute("data-ready","true",{timeout:15000});
+  await page.screenshot({path:"test-results/welcome.png",animations:"disabled"});
+  const language = page.getByTestId("btn-toggle-locale");
+  await language.click();
+  await expect(language).toContainText(/pt/i);
+  await page.screenshot({path:"test-results/welcome-pt.png",animations:"disabled"});
+  await language.click();
+  await greet.press("Enter");
+  await expect(greet).toHaveAttribute("data-greeting","true");
+  await expect(greet.locator("canvas")).toHaveAttribute("data-ready","true");
+  await expect(page.getByText("That tickles!")).toBeVisible();
+  await page.screenshot({path:"test-results/greeting.png"});
+  await expect(greet).toHaveAttribute("data-greeting","false");
+  await page.getByTestId("btn-toggle-theme").click();
+  await page.screenshot({path:"test-results/welcome-night.png",animations:"disabled"});
+  await page.getByTestId("btn-toggle-theme").click();
   await page.getByTestId("first-run-nickname").fill("Sam");
   await page.getByRole("button", {name:"Plan my week"}).click();
   await page.getByRole("button", {name:"Continue",exact:true}).click();
@@ -98,7 +114,7 @@ test("reorders companions by pointer and keyboard and saves a new expression", a
   const agentIds = (await rpc("personal_room")).agentIds;
   for (const [i,name] of ["Aurora","Nova","Lyra"].entries()) {
     const agent = await rpc("create_agent",{name, role:"Tester",personality:"Curious",
-      avatarVariant:["cloud","fox","plant","star"][i],accentColor:"#8B76F6",
+      avatarVariant:["bunny","fox","sprout"][i],accentColor:["#f6a3bd","#ffa269","#72cdaa"][i],
       providerId:"ollama",model:"test",autonomyLevel:"supervised",allowedTools:["write_file","remember_fact"]});
     agentIds.push(agent.id);
   }
@@ -195,9 +211,11 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
 
     // 5. Navigate to Integrated Terminal and execute a real shell command inside isolated workspace
     await page.getByTestId("nav-terminal").click();
-    await page.getByTestId("terminal-command-input").fill("echo NUBI_E2E_TERMINAL_OK");
+    await expect(page.getByTestId("terminal-run-btn")).toHaveAttribute("data-pty", "ready", {timeout:15000});
+    // The output must be computed by the process. Echoed input is not proof of execution.
+    await page.getByTestId("terminal-command-input").fill('node -p "12345 * 6789"');
     await page.getByTestId("terminal-run-btn").click();
-    await expect(page.getByTestId("terminal-output")).toContainText("NUBI_E2E_TERMINAL_OK");
+    await expect(page.getByTestId("terminal-output")).toContainText(String(12345 * 6789), {timeout:20000});
 
     // 6. Verify persistent FTS5 memory creation & autonomy policy in Chat Room
     await page.getByTestId("nav-rooms").click();
@@ -231,7 +249,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     await expect(page.getByText("Release target is Apache-2.0 cross-platform")).toBeVisible();
   });
 
-  test("creates an AI team via Agent Creator and activates its room, workspaces, and schedules", async ({
+  test("reviews a local team plan via Agent Creator and activates its room, workspaces, and schedules", async ({
     page,
   }) => {
 
@@ -240,6 +258,8 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     await page
       .getByTestId("creator-goal-input")
       .fill("Quero uma equipe de IAs para administrar minha loja virtual");
+    // Never use a developer's signed-in CLI or send this fixture to an external provider.
+    await page.locator("#creator-provider-select").selectOption("local-template");
     await page.getByTestId("btn-generate-blueprint").click();
 
     await expect(page.getByTestId("blueprint-team-name")).toBeVisible({ timeout: 15000 });
@@ -262,7 +282,7 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
     // 1. Smart Setup scan & diagnostics
     await page.getByTestId("nav-integrations").click();
     await page.getByTestId("btn-smart-scan").click();
-    await expect(page.getByTestId("model-rec-daily_fast")).toBeVisible();
+    await expect(page.getByTestId("model-rec-daily_fast")).toBeVisible({timeout:20000});
 
     // 2. Ecosystem discovery
     await page.getByTestId("nav-mcpSkills").click();
