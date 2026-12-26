@@ -216,6 +216,7 @@ export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
                 onChange={(e) => setProviderId(e.target.value)}
               >
                 <option value="">{tr.creator.autoProvider}</option>
+                <option value="local-template">{tr.creator.localTemplate}</option>
                 {readyProviders.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.displayName} ({p.defaultModel})

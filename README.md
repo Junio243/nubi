@@ -29,7 +29,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-> **Release notice:** Nubi `v1.0.0` is prepared by Alxia after full desktop, E2E, browser, memory, and real-provider validation. **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release. A chatbot subscription does not include API or CLI access.
+> **Release notice:** [Nubi v1.0.0](https://github.com/Junio243/nubi/releases/tag/v1.0.0) is the published version. The plush companions below are a preview of the next update. **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release. A chatbot subscription does not include API or CLI access.
 
 ---
 
@@ -38,6 +38,14 @@
 A brand-new installation starts completely empty — no fake agents, rooms, or pre-made automations. **Nubi** introduces itself, asks what it can call you (optional) and what you want to achieve first, guides you through connecting an AI provider, and lets you review your first companion before sending a single message.
 
 Try *"Create the file report.md with the text Ready"* or ask for real web research, a software script, or a schedule. In **balanced** autonomy mode (default), routine reads, new workspace writes, sandboxed commands, and public web reads run smoothly without nagging; **sensitive, outbound, external write, overwrite, schedule, and destructive actions always require confirmation**. Chat approvals apply once, while **Governance & Memory** lets you manage persistent, revocable standing grants for routine tools. See [tool permissions and limitations](docs/goal-execution.md).
+
+### Meet the new companions · development preview
+
+Click Nubi or press Enter while the portrait has focus. The puppy lifts its paws and reacts to your greeting. This works locally before connecting a model. The screenshots show the development build. The four companions in the house were created for testing. A new profile starts empty.
+
+![First meeting with Nubi](docs/screens/first-run.png)
+
+[Pet Nubi](docs/screens/greeting.png) · [Compare the 3D models](docs/screens/companions.png)
 
 ## Cozy 3D Living House & Collectible Companions
 
