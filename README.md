@@ -55,7 +55,9 @@ WebGL 2 renders an enclosed cozy 3D house with hardwood planks, an arched day/ni
 
 Hover, click, or double-click any companion directly inside the 3D house to select it or open chat. Drag seats below (or press Alt + Left/Right) to rearrange. Companions walk to desks while working, celebrate finished tasks, alert on issues, and sleep on cushions when idle. A clean **Professional mode** toggle is available for distraction-free workflows, and hardware without WebGL gracefully keeps the vector portraits.
 
-[First access](docs/screens/first-run.png) · [Dark theme](docs/screens/night.png) · [Verified goal turn](docs/screens/verified.png)
+[First access](docs/screens/first-run.png) · [Dark theme](docs/screens/night.png) · [Memory, browsing and terminal in one request](docs/screens/tools.png)
+
+In a live stationery shop test, Nubi proposed a team called **Papel & Carinho**. Lili wrote a notebook description and asked Tico to check the facts and word count. [See their exchange in Portuguese](docs/screens/team-handoff.png). The names and product belong to a test profile. Nothing was published to a store.
 
 ---
 

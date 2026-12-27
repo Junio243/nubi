@@ -328,6 +328,8 @@ test("executes a real no-model workflow and reads its output",async ({request})=
 });
 
 test("personal coordinator creates, pauses and removes a daily schedule in chat",async ({page})=>{
+ // Three chat turns, each with a separate approval and database check.
+ test.slow();
  const rpc=client(page.request);
  await page.getByTestId("launcher-quick-input").fill("Todos os dias às 8h, prepare meu relatório");
  await page.getByTestId("ask-nubi").click();

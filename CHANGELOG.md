@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require a successful command result before completing recognized terminal requests. Keep nonzero exits available for recovery and exclude them from successful procedures.
+- Update Linux notifications and Wayland capture dependencies. Remove the three previous RustSec exceptions for the screenshot stack.
 - Give Nubi and four animal companions sculpted muzzles, soft ears and a short fleece coat. Greet Nubi by pointer or keyboard on first access.
 - Add a reading nook, cat cushion and hanging lights to the 3D home. Keep the activity description clear of the scene.
 - Serialize terminal sessions on remount, submit Enter to ConPTY, and limit output to the selected workspace.

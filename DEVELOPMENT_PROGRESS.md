@@ -1,5 +1,17 @@
 # Nubi — diário de engenharia
 
+## 27/12/2026 · validação da candidata após a 1.0.0
+
+O [PR 30](https://github.com/Junio243/nubi/pull/30) permanece em rascunho. Os testes usaram perfis isolados. A tag pública 1.0.0 permanece intacta.
+
+- O Codex CLI respondeu à rotina criada por conversa e aprovada pelo usuário de teste. O disparo das 19h14 de Brasília ocorreu às 19h14min27s e devolveu `ROTINA-NUBI-27-OK`. A rotina foi desativada após o teste.
+- Em um único pedido, o agente recuperou o nome Lia após reinício, consultou a documentação de assert do Node, leu o arquivo e executou soma.cjs com saída 55 e código zero. [Captura](docs/screens/tools.png).
+- A IA propôs a equipe Papel & Carinho. Após revisão com ferramentas restritas, Lili delegou ao Tico a conferência dos fatos e do limite de 18 palavras. Os dois usaram o mesmo provedor. [Conversa](docs/screens/team-handoff.png) e [casa](docs/screens/casa.png).
+- Uma tarefa pausada e retomada com provedor local controlado manteve o identificador no SQLite e não duplicou a mensagem inicial. Falta repetir com provedor externo.
+- Dois pedidos de execução no terminal foram dados como concluídos sem chamada. O commit 2ad46fd exige resultado verificável para pedidos reconhecidos. No ensaio controlado, só texto e comando com erro terminaram como falha. Uma nova tentativa bem-sucedida gerou um comprovante. Com Codex CLI, em uma sala nova, Caju recebeu MODULE_NOT_FOUND de Node, tentou o cálculo direto e verificou 42. Na sala original, o pedido ainda parou sem chamada. Investigar a estimativa de contexto e melhorar a mensagem de limite.
+- Atualizamos o caminho das notificações para zbus 6.9 e o da captura para libwayshot 0.10. A auditoria local passou sem as três exceções históricas. Restam avisos de manutenção de chrono e fxhash. O cenário Playwright com três aprovações chegou ao limite global de 45 segundos no Ubuntu. Recebeu o mesmo prazo estendido dos fluxos longos, sem alterar as asserções.
+- Antes de promover, conferir a CI e os sete pacotes da nova execução, validar instalação e atualização nativas com dados anteriores, assinatura, notificações e captura Wayland em telas com escala, matriz de conectores, permissões e recuperação em conversas extensas. No perfil de testes do Windows, preservar a instalação existente.
+
 ## Depois da 1.0.0 · filhotes de pelúcia e testes de uso real
 
 A [v1.0.0](https://github.com/Junio243/nubi/releases/tag/v1.0.0) já estava publicada ao retomar a branch a partir de 952e8eb. Os nove arquivos da release conferiram com SHA256SUMS.txt. As mudanças abaixo pertencem à branch feat/nubi-cloud-companion, fora desses pacotes. Os registros anteriores descrevem etapas históricas.
