@@ -29,7 +29,9 @@ tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
 tauri = { version = "2", features = ["unstable", "tray-icon"], optional = true }
-tauri-plugin-notification = { version = "2", optional = true }
+# 2.6 through 2.8.1 require zbus 5 on Linux (RUSTSEC-2026-0724).
+# Keep notify-rust on patched zbus 6 until the plugin moves off the old major.
+tauri-plugin-notification = { version = "=2.5.1", optional = true }
 tauri-plugin-shell = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -72,7 +74,7 @@ tempfile = "3"
 
 # `screenshots` 0.8.10 is the last release of a crate its author retired ("Move to XCap"), so the
 # Linux build break below cannot be fixed upstream. `vendor/screenshots` is that exact release
-# (sha256 038df874…1620, Apache-2.0) plus one local change; see vendor/screenshots/NUBI-PATCH.md.
+# (sha256 038df874…1620, Apache-2.0) plus local changes documented in vendor/screenshots/NUBI-PATCH.md.
 [patch.crates-io]
 screenshots = { path = "vendor/screenshots" }
 

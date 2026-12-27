@@ -1,6 +1,6 @@
 # Local patch to `screenshots` 0.8.10
 
-This directory is the crates.io release `screenshots` 0.8.10, unchanged except for the fix
+This directory is the crates.io release `screenshots` 0.8.10, unchanged except for the fixes
 described here. It is wired in with `[patch.crates-io]` in `../../Cargo.toml`.
 
 - **Upstream:** <https://github.com/nashaofu/screenshots-rs> (Apache-2.0). The crate is retired:
@@ -9,7 +9,15 @@ described here. It is wired in with `[patch.crates-io]` in `../../Cargo.toml`.
   `038df8746dbf7d8b70715d638470db956794e0f3d08608e4197f4053c2da1620` (the checksum that
   `Cargo.lock` recorded before the patch). Only `Cargo.toml`, `LICENSE`, `README.md` and `src/`
   are kept.
-- **Changed:** two lines in `src/linux/wayland_screenshot.rs`.
+- **Changed files** include `Cargo.toml`, `src/linux/wayland.rs` and `src/linux/wayland_screenshot.rs`.
+
+## Linux capture dependencies
+
+The wlroots fallback uses libwayshot 0.10 without optional codecs, EGL or screencasting.
+It receives the logical region before scaling. GNOME and the desktop portal still receive
+device pixels. The RGBA buffer moves between image 0.25 and 0.24 without re-encoding.
+This removes the old memmap2 and quick-xml paths and the three associated audit exceptions.
+When testing on Wayland, check a full display and a subregion on a scaled secondary monitor.
 
 ## The build failure
 
