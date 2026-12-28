@@ -122,7 +122,14 @@ export const App: React.FC = () => {
   });
   const [liveRooms, setLiveRooms] = useState<Record<string,string>>({});
   const [editFromHome, setEditFromHome] = useState<AgentProfile>();
-  const [nav, setNav] = useState<NavSection>("overview");
+  const [nav, setNav] = useState<NavSection | "personal">("personal");
+  const pt = locale === "pt-BR";
+  const [advanced, setAdvanced] = useState(false);
+  const [personal, setPersonal] = useState<ChatRoom | null>();
+  const [connectionError, setConnectionError] = useState("");
+  const [opening, setOpening] = useState(false);
+  const [creatorState, setCreatorState] = useState<"describe" | "generating" | "review">("describe");
+  const [personalDraft, setPersonalDraft] = useState<{room: string; text: string}>();
   const [initialCreatorPrompt, setInitialCreatorPrompt] = useState<string>("");
   // Each section starts at its top: a page should not open where the previous one was scrolled.
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -178,7 +185,7 @@ export const App: React.FC = () => {
 
   const refreshCoreState = useCallback(async () => {
     try {
-      const [ag, pr, rm, tk, pm, nf, sn] = await Promise.all([
+      const [ag, pr, rm, tk, pm, nf, sn, home] = await Promise.all([
         nubiRpc<AgentProfile[]>("list_agents"),
         nubiRpc<ProviderConfig[]>("list_providers"),
         nubiRpc<ChatRoom[]>("list_rooms"),
@@ -186,8 +193,11 @@ export const App: React.FC = () => {
         nubiRpc<PermissionRequest[]>("list_permission_requests"),
         nubiRpc<NotificationItem[]>("list_notifications"),
         nubiRpc<SystemSnapshot>("get_system_snapshot"),
+        nubiRpc<ChatRoom | null>("personal_room", { existingOnly: true }),
       ]);
       setNeedsRemoteLogin(false);
+      setPersonal(home);
+      setConnectionError("");
       setAgents(ag);
       setProviders(pr);
       setRooms(rm);
@@ -200,6 +210,7 @@ export const App: React.FC = () => {
       setNotifications(nf);
       setSysSnap(sn);
     } catch (err) {
+      setConnectionError(String(err));
       if (!isTauriDesktop() && (String(err).includes("REMOTE_UNAUTHORIZED") || err instanceof TypeError)) {
         setNeedsRemoteLogin(true);
       }
@@ -319,9 +330,50 @@ export const App: React.FC = () => {
   const navBadges: Partial<Record<NavSection, number>> = {
     rooms: rooms.length,
     agents: agents.length,
-    integrations: providers.length,
+    integrations: providers.filter(p=>p.enabled && p.lastStatus === "ready").length || undefined,
     governance: pendingPerms.length || undefined,
   };
+
+  const openPersonal = async (text = "", sendNow = false) => {
+    if (opening) return;
+    setOpening(true);
+    try {
+      const room = await nubiRpc<ChatRoom>("personal_room");
+      await refreshCoreState();
+      setPersonal(room);
+      setActiveRoomId(room.id);
+      if (text && !sendNow) setFirstMessage({room: room.id, text});
+      setNav("personal");
+      if (text && sendNow) await nubiRpc("send_room_message", {roomId: room.id, content: text});
+    } catch (err) {
+      if (text && personal) setPersonalDraft({room:personal.id, text});
+      pushToast(String(err), "error");
+    } finally {
+      setOpening(false);
+    }
+  };
+  const homeLabel = pt ? "Conversar com Nubi" : "Chat with Nubi";
+  const firstRun = personal === null && !agents.length;
+  function renderItem(item: {id: NavSection}) {
+
+    const badge = navBadges[item.id];
+    return (
+      <button
+        key={item.id}
+        data-testid={`nav-${item.id}`}
+        className={`nav-btn ${nav === item.id ? "active" : ""}`}
+        title={tr.nav[item.id]}
+        aria-current={nav === item.id ? "page" : undefined}
+        onClick={() => {setEditFromHome(undefined); setNav(item.id)}}
+      >
+        <span className="nav-btn-left">
+          <RoomIcon name={item.id}/>
+          <span className="nav-btn-text">{item.id === "integrations" ? (pt ? "Conexão de IA" : "AI connection") : tr.nav[item.id]}</span>
+        </span>
+        {badge !== undefined && <span className="badge badge-lavender">{badge}</span>}
+      </button>
+    );
+  }
 
   const runningTasks = agents.filter((a) => a.status === "thinking" || a.status === "working").length;
 
@@ -366,25 +418,21 @@ export const App: React.FC = () => {
         <SidebarBrand agents={agents} pulse={pulse} typing={typing} tr={tr} />
 
         <nav className="nav-list" aria-label="Nubi Main Navigation">
-          {NAV_ITEMS.map((item) => {
-            const badge = navBadges[item.id];
-            return (
-              <button
-                key={item.id}
-                data-testid={`nav-${item.id}`}
-                className={`nav-btn ${nav === item.id ? "active" : ""}`}
-                title={tr.nav[item.id]}
-                aria-current={nav === item.id ? "page" : undefined}
-                onClick={() => {setEditFromHome(undefined); setNav(item.id)}}
-              >
-                <span className="nav-btn-left">
-                  <RoomIcon name={item.id}/>
-                  <span className="nav-btn-text">{tr.nav[item.id]}</span>
-                </span>
-                {badge !== undefined && <span className="badge badge-lavender">{badge}</span>}
-              </button>
-            );
-          })}
+          <button type="button" className={`nav-btn ${nav === "personal" ? "active" : ""}`}
+            data-testid="nav-personal" aria-current={nav === "personal" ? "page" : undefined}
+            onClick={() => setNav("personal")}>
+            <span className="nav-btn-left"><RoomIcon name="rooms"/><span className="nav-btn-text">{homeLabel}</span></span>
+          </button>
+          {creatorState !== "describe" && nav !== "creator" && <button className="btn btn-soft" data-testid="team-progress" onClick={()=>setNav("creator")}>
+            {creatorState === "generating" ? (pt ? "Preparando equipe…" : "Preparing team…") : (pt ? "Revisar equipe" : "Review team")}
+          </button>}
+          {NAV_ITEMS.filter(item => ["overview","rooms","integrations"].includes(item.id)).map(renderItem)}
+          <button type="button" data-testid="advanced-toggle" className="nav-btn advanced-toggle"
+            aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
+            {pt ? "Avançado" : "Advanced"} <span aria-hidden="true">{advanced ? "−" : "+"}</span>
+          </button>
+          {advanced && NAV_ITEMS.filter(item => !["overview","rooms","integrations"].includes(item.id)).map(renderItem)}
+
         </nav>
 
         <div className="sidebar-foot">
@@ -404,7 +452,7 @@ export const App: React.FC = () => {
       <main className="main-area">
         <header className="topbar">
           <div className="topbar-title-group">
-            <h2 className="topbar-title">{tr.nav[nav] || "Nubi"}</h2>
+            <h2 className="topbar-title">{nav === "personal" ? homeLabel : tr.nav[nav] || "Nubi"}</h2>
             {runningTasks > 0 && (
               <span className="badge badge-lavender badge-status is-busy" role="status">
                 {runningTasks} {locale === "pt-BR" ? "trabalhando" : "working"}
@@ -490,13 +538,45 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {nav === "rooms" ? (
+        <div className="content-scroll creator-host" hidden={nav !== "creator"}>
+              <AgentCreatorPanel
+                onStepChange={setCreatorState}
+                locale={locale}
+                providers={providers}
+                initialPrompt={initialCreatorPrompt}
+                onClearInitialPrompt={() => setInitialCreatorPrompt("")}
+                onTeamActivated={handleTeamActivated}
+                onOpenProviders={() => setNav("integrations")}
+                onNotify={pushToast}
+              />
+        </div>
+        {nav === "creator" ? null : nav === "personal" && personal === undefined ? (
+          <div className="empty-state" role="status">
+            {connectionError || (pt ? "Abrindo conversa…" : "Opening chat…")}
+            {connectionError && <button className="btn btn-soft" onClick={refreshCoreState}>{pt ? "Tentar novamente" : "Retry"}</button>}
+          </div>
+        ) : nav === "personal" && !firstRun && !personal ? (
+          <div className="empty-state" style={{margin:"auto"}}>
+            <NubiMascot size={108} mood="happy" label="Nubi"/>
+            <strong>{pt ? "Vamos abrir sua conversa pessoal?" : "Start your personal chat?"}</strong>
+            <p>{pt ? "Sua equipe e suas salas continuam em Conversas & Salas." : "Your existing rooms stay in Chats & Rooms."}</p>
+            {providers.some(p=>p.enabled && (p.lastStatus==="ready" || p.hasSecret))
+              ? <button className="btn btn-primary" disabled={opening} onClick={()=>openPersonal()}>{homeLabel}</button>
+              : <button className="btn btn-primary" onClick={()=>setNav("integrations")}>{pt ? "Conectar IA" : "Connect AI"}</button>}
+          </div>
+        ) : nav === "rooms" || (nav === "personal" && personal) ? (
           <ChatRoomsPanel
+            key={nav}
+            personal={nav === "personal"}
+            savedDraft={personal && personalDraft?.room === personal.id ? personalDraft.text : ""}
+            onSaveDraft={text=>{ if(personal) setPersonalDraft({room:personal.id,text}); }}
+            onOpenPersonal={()=>setNav("personal")}
+            onOpenRooms={()=>{ if (personal) setActiveRoomId(personal.id); setNav("rooms"); }}
             initialDraft={firstMessage}
             onDraftLoaded={() => setFirstMessage(undefined)}
             locale={locale}
-            rooms={rooms}
-            activeRoomId={activeRoomId}
+            rooms={nav === "personal" && personal ? [personal] : rooms}
+            activeRoomId={nav === "personal" && personal ? personal.id : activeRoomId}
             agents={agents}
             onSelectRoom={setActiveRoomId}
             onRefreshRooms={refreshCoreState}
@@ -506,20 +586,11 @@ export const App: React.FC = () => {
           />
         ) : (
           <div className="content-scroll" ref={scrollRef}>
-            {nav === "overview" && (
+            {(nav === "overview" || nav === "personal") && (
               <LauncherPanel
                 setup={setup}
                 onSetup={setSetup}
-                onFirstChat={async (answer) => {
-                  setSetup(undefined);
-                  try {
-                    const room = await nubiRpc<ChatRoom>("personal_room");
-                    await refreshCoreState();
-                    setFirstMessage({ room: room.id, text: answer });
-                    setActiveRoomId(room.id);
-                    setNav("rooms");
-                  } catch (err) { pushToast(String(err), "error"); }
-                }}
+                onFirstChat={async answer => { setSetup(undefined); await openPersonal(answer); }}
                 liveRooms={liveRooms}
                 onEdit={a=>{setEditFromHome(a); setNav("agents")}}
                 locale={locale}
@@ -538,31 +609,13 @@ export const App: React.FC = () => {
                 onOpenProviders={() => setNav("integrations")}
                 onOpenTasks={() => setNav("tasks")}
                 onOpenAutomations={() => setNav("automation")}
-                onPersonal={async text=>{
-                  try {
-                    const room=await nubiRpc<ChatRoom>("personal_room");
-                    await refreshCoreState();
-                    setActiveRoomId(room.id);
-                    setNav("rooms");
-                    if(text)await nubiRpc("send_room_message",{roomId:room.id,content:text});
-                  } catch(err){pushToast(String(err),"error");}
-                }}
+                onPersonal={text=>openPersonal(text,true)}
                 onOpenCreatorWithPrompt={openCreatorWithPrompt}
                 onOpenChatWithAgent={openChatWith}
               />
             )}
 
-            {nav === "creator" && (
-              <AgentCreatorPanel
-                locale={locale}
-                providers={providers}
-                initialPrompt={initialCreatorPrompt}
-                onClearInitialPrompt={() => setInitialCreatorPrompt("")}
-                onTeamActivated={handleTeamActivated}
-                onOpenProviders={() => setNav("integrations")}
-                onNotify={pushToast}
-              />
-            )}
+
 
             {nav === "agents" && (
               <AgentsPanel

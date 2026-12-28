@@ -17,12 +17,18 @@ import {
   subscribeNubiEvents,
 } from "../api/bridge";
 import { AgentAvatar } from "./MascotWidgets";
+import { actionSummary, chatError } from "./chatFeedback";
 import { GoalControls } from "./GoalControls";
 import { MessageContent } from "./MessageContent";
 import { NubiMascot } from "./NubiMascot";
 import { Brain, MessageCircle, Plug, Plus, Repeat2, Send, Square, Trash2, Users } from "lucide-react";
 
 interface ChatRoomsPanelProps {
+  personal?: boolean;
+  savedDraft?: string;
+  onSaveDraft?: (text: string) => void;
+  onOpenRooms?: () => void;
+  onOpenPersonal?: () => void;
   initialDraft?: { room: string; text: string };
   onDraftLoaded?: () => void;
   locale: Locale;
@@ -73,6 +79,7 @@ function withoutDraft(drafts: Record<string, Draft>, agentId: string): Record<st
 }
 
 export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
+  personal = false, savedDraft, onSaveDraft, onOpenRooms, onOpenPersonal,
   initialDraft,
   onDraftLoaded,
   locale,
@@ -86,6 +93,18 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   onTypingChange,
 }) => {
   const tr = t(locale);
+  const pt = locale === "pt-BR";
+  const [options, setOptions] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [inspector, setInspector] = useState(false);
+  const [deciding, setDeciding] = useState<string[]>([]);
+  const prompt = pt ? "O que você quer fazer?" : "What would you like to do?";
+  const toolLabels: Record<string, string> = pt ? {
+    run_command:"Executar comando", read_file:"Ler arquivo", write_file:"Salvar arquivo", list_files:"Listar arquivos",
+    intelligent_navigate:"Abrir página", intelligent_search:"Pesquisar na internet", create_schedule:"Agendar rotina",
+    manage_schedule:"Alterar rotina", remember_fact:"Guardar na memória", recall:"Consultar memória",
+    create_team:"Criar equipe", delegate_task:"Delegar tarefa", create_pdf:"Criar PDF"
+  } : {};
   const [temporary,setTemporary]=useState(false);
   const [ephemeral,setEphemeral]=useState("");
   const [memoryOff,setMemoryOff]=useState(false);
@@ -102,13 +121,18 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     "delegate_task",
   ]);
   const decide = (id: string, approved: boolean, alwaysTool?: string) => {
-    setPending(ids => ids.filter(x => x !== id));
+    if (deciding.includes(id)) return;
+    setDeciding(ids => [...ids, id]);
+    setFailure("");
     const job = alwaysTool
       ? nubiRpc("set_tool_grant", { tool: alwaysTool, decision: "allow" }).then(() =>
           nubiRpc("resolve_permission_request", { id, approved: true })
         )
       : nubiRpc("resolve_permission_request", { id, approved });
-    job.then(refreshApprovals).catch(err => onNotify(String(err)));
+    job.then(refreshApprovals).catch(err => {
+      setFailure(String(err));
+      void refreshApprovals().catch(err => setFailure(String(err)));
+    }).finally(() => setDeciding(ids => ids.filter(x => x !== id)));
   };
   const labels = locale === "pt-BR"
     ? { running:"Executando", approval:"Revisão", verified:"Verificado", failed:"Falhou" }
@@ -128,9 +152,12 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const [input, setInput] = useState("");
   useEffect(() => {
     // Never carry an unsent personal prompt into another agent's conversation.
-    setInput(initialDraft && initialDraft.room === roomId ? initialDraft.text : "");
+    const draft = initialDraft && initialDraft.room === roomId ? initialDraft.text : personal ? savedDraft ?? "" : "";
+    setInput(draft);
+    if (personal && draft) onSaveDraft?.(draft);
+    setFailure("");
     if (initialDraft?.room === roomId) onDraftLoaded?.();
-  }, [roomId]);
+  }, [roomId, initialDraft?.room]);
   // Locked only until the user's own message comes back as an event.
   const [awaitingEcho, setAwaitingEcho] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -166,9 +193,11 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   // Loading a room: its history plus whatever turns are still running in it.
   useEffect(() => {
     if (!roomId) return;
-    void refreshApprovals().catch(() => {});
+          void refreshApprovals().catch(err => setFailure(String(err)));
     let cancelled = false;
     loadedRoom.current = null;
+    setMessages([]);
+    setDrafts({});
     earlyMessages.current = [];
     stickToBottom.current = true;
     setAwaitingEcho(false);
@@ -192,7 +221,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         setDrafts(restored);
       })
       .catch((err) => {
-        if (!cancelled) onNotify(String(err));
+        if (!cancelled) setFailure(String(err));
       });
     return () => {
       cancelled = true;
@@ -294,11 +323,12 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   };
 
   useEffect(() => {
-    loadMemories();
-  }, [memorySearch]);
+    if (!personal) void loadMemories();
+  }, [memorySearch, personal]);
 
   const send = (text: string) => {
     if (!activeRoom) return;
+    setFailure("");
     setAwaitingEcho(true);
     stickToBottom.current = true;
     if (echoTimer.current) window.clearTimeout(echoTimer.current);
@@ -316,8 +346,9 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         return undefined;
       })
       .catch((err) => {
+        if (roomIdRef.current !== room) return;
         setAwaitingEcho(false);
-        onNotify(String(err));
+        setFailure((pt ? "Não consegui confirmar o envio. Confira o histórico antes de repetir. " : "Could not confirm delivery. Check the conversation before retrying. ") + String(err));
       });
   };
 
@@ -326,6 +357,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     const text = input.trim();
     if (!text || awaitingEcho) return;
     setInput("");
+    if (personal) onSaveDraft?.("");
     onTypingChange(false);
     if(temporary && roomAgents[0]){
       const id=++ephemeralId.current;
@@ -409,9 +441,102 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     streamRef.current?.parentElement?.querySelector<HTMLInputElement>("[data-testid=chat-composer-input]")?.focus();
   };
 
+  const roomDialog = newRoomModal && (
+        <div className="modal-backdrop" onClick={() => setNewRoomModal(false)}>
+          <div className="modal-panel" role="dialog" aria-modal="true" aria-label={tr.actions.newRoom} onClick={(e) => e.stopPropagation()}>
+            <h3>{tr.actions.newRoom}</h3>
+            <form onSubmit={handleCreateRoom}>
+              <div className="form-group">
+                <label className="form-label" htmlFor="room-title">{tr.chat.roomTitle}</label>
+                <input
+                  id="room-title"
+                  className="input"
+                  required
+                  value={roomTitle}
+                  onChange={(e) => setRoomTitle(e.target.value)}
+                  placeholder="e.g. Release Sprint v1.0"
+                />
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" htmlFor="room-kind">{tr.chat.roomMode}</label>
+                <select
+                  id="room-kind"
+                  className="select"
+                  value={roomKind}
+                  onChange={(e) => setRoomKind(e.target.value as "team" | "direct")}
+                >
+                  <option value="team">{tr.labels.groupChat}</option>
+                  <option value="direct">{tr.labels.directChat}</option>
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" htmlFor="room-goal">{tr.chat.roomGoal}</label>
+                <input
+                  id="room-goal"
+                  className="input"
+                  value={roomGoal}
+                  onChange={(e) => setRoomGoal(e.target.value)}
+                />
+              </div>
+
+              <div className="form-group">
+                <span className="form-label">{tr.chat.roomAgents}</span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="group" aria-label={tr.chat.roomAgents}>
+                  {agents.map((ag) => {
+                    const checked = selectedAgents.includes(ag.id);
+                    return (
+                      <button
+                        type="button"
+                        key={ag.id}
+                        aria-pressed={checked}
+                        className={`mention-chip ${checked ? "btn-soft" : ""}`}
+                        style={checked ? { background: "var(--accent-lavender-soft)", color: "var(--accent-lavender-text)", borderColor: "transparent" } : undefined}
+                        onClick={() =>
+                          setSelectedAgents((prev) =>
+                            checked ? prev.filter((x) => x !== ag.id) : [...prev, ag.id]
+                          )
+                        }
+                      >
+                        <NubiMascot
+                          size={20}
+                          variant={ag.avatarVariant}
+                          accessory={ag.avatarAccessory}
+                          eyes={ag.avatarEyes}
+                          accentColor={ag.accentColor}
+                          animated={false}
+                          label=""
+                        />
+                        {ag.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="modal-actions">
+                <button type="button" className="btn" onClick={() => setNewRoomModal(false)}>
+                  {tr.actions.cancel}
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  {tr.actions.save}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+  );
+
   if (!activeRoom) {
+    if (!agents.length) return <div className="empty-state" style={{margin:"auto"}}>
+      <NubiMascot size={96} mood="curious" label="Nubi"/>
+      <p>{pt ? "Comece sua primeira conversa com o Nubi." : "Start your first conversation with Nubi."}</p>
+      <button className="btn btn-primary" onClick={onOpenPersonal}>{pt ? "Começar" : "Get started"}</button>
+    </div>;
     return (
       <div className="chat-layout no-inspector">
+        {roomDialog}
         <div className="chat-pane">
           <div className="empty-state" style={{ margin: "auto" }}>
             <NubiMascot size={96} mood="curious" label={tr.mascot.label} />
@@ -443,9 +568,9 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   };
 
   return (
-    <div className="chat-layout">
+    <div className={`chat-layout ${personal ? "personal-chat no-inspector" : ""} ${inspector ? "show-inspector" : ""}`}>
       <div className="chat-pane">
-        <div className="chat-roombar">
+        {!personal && <div className="chat-roombar">
           <div className="room-tabs" role="tablist" aria-label={tr.nav.rooms}>
             {rooms.map((r) => (
               <button
@@ -471,7 +596,8 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             <Plus size={14} />
             {tr.actions.newRoom}
           </button>
-        </div>
+          <button className="btn btn-sm btn-soft inspector-toggle" type="button" onClick={()=>setInspector(true)}>{pt ? "Memória" : "Memory"}</button>
+        </div>}
 
         {/* A focusable scroll region; only the saved messages inside are announced (the log). */}
         <div
@@ -493,7 +619,20 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             </div>
           )}
 
-          {messages.length === 0 && liveAgentIds.length === 0 && (
+          {personal && messages.length === 0 && liveAgentIds.length === 0 && !awaitingEcho && (
+            <section className="personal-welcome">
+              <NubiMascot size={124} mood="happy" label="Nubi"/>
+              <h2>{pt ? "O que vamos fazer hoje?" : "What shall we do today?"}</h2>
+              <p>{pt ? "Conte o que você precisa. Se uma ação exigir sua aprovação, vou mostrar o pedido aqui." : "Tell me what you need. If an action needs approval, I’ll ask here."}</p>
+              <div>{(pt ? [["Organizar meu dia","Ajude a organizar meu dia. Pergunte sobre meus compromissos."],["Pesquisar","Pesquise sobre "],["Criar uma rotina","Todos os dias às 9h, "]] :
+                [["Plan my day","Help me plan my day. Ask about my commitments."],["Research","Research "],["Create a routine","Every day at 9am, "]]).map(([label,text])=>
+                <button type="button" key={label} className="btn btn-soft btn-sm" disabled={!!input.trim()} onClick={()=>{
+                  setInput(text); onSaveDraft?.(text);
+                  streamRef.current?.parentElement?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+                }}>{label}</button>)}</div>
+            </section>
+          )}
+          {!personal && messages.length === 0 && liveAgentIds.length === 0 && (
             <div className="empty-state">
               <AgentAvatar agent={roomAgents[0] ?? placeholderAgent("Nubi")} size={104} />
               <div>
@@ -505,9 +644,16 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           {messages.map((message) => {
             const meta = parseMessageMeta(message.metadataJson);
             if (message.senderKind === "tool" && meta.phase) {
+              const summary = meta.phase === "approval" ? actionSummary(meta.tool, message.content, pt)
+                : meta.phase === "failed" && /^Permission denied:/i.test(message.content)
+                  ? (pt ? "Ação não autorizada." : "Action not authorized.")
+                  : meta.phase === "verified" && message.content === "OK"
+                    ? (pt ? "Concluído." : "Completed.") : message.content;
               return <div className="goal-step" key={message.id} data-phase={meta.phase}>
-                <small>{message.senderName} · <strong>{labels[meta.phase]}</strong> · {meta.tool}</small>
-                <div dir="auto">{message.content}</div>
+                <small>{message.senderName} · <strong>{labels[meta.phase]}</strong> · {meta.tool && (toolLabels[meta.tool] || meta.tool.replaceAll("_", " "))}</small>
+                <div dir="auto">{summary}</div>
+                {meta.phase === "approval" && summary !== message.content &&
+                  <details><summary>{pt ? "Dados da ação" : "Action details"}</summary><code>{message.content}</code></details>}
                 {meta.phase==="verified" && meta.tool==="create_pdf" && <button type="button" className="btn btn-soft" onClick={async()=>{
                   const file=message.content.split(" · ")[0];
                   try{
@@ -518,15 +664,16 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                   }catch(e){onNotify(String(e));}
                 }}>{locale==="pt-BR"?"Baixar PDF":"Download PDF"}</button>}
                 {meta.approval && pending.includes(meta.approval) && <div className="goal-approval-actions">
-                  <p>{locale === "pt-BR" ? "Uma execução. O provedor de IA poderá receber o resultado." : "One execution. Your AI provider may receive the result."}</p>
+                  <p>{pt ? "Aprovar permite esta ação uma vez. Negar impede a execução. O resultado pode ser enviado à IA conectada." : "Approve allows this action once. Deny blocks it. The result may be shared with your AI provider."}</p>
+                  {meta.tool && ROUTINE_ALLOW_TOOLS.has(meta.tool) && <p>{pt ? "Permitir rotina também autoriza usos futuros desta ferramenta quando a política permitir. Revogue em Avançado → Governança e Memória." : "Allow routine also grants future use of this tool where policy allows. Revoke it under Advanced → Governance & Memory."}</p>}
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
-                    <button type="button" className="btn btn-sm btn-soft" onClick={() => decide(meta.approval!, false)}>{tr.actions.deny}</button>
-                    <button type="button" className="btn btn-sm btn-primary" onClick={() => decide(meta.approval!, true)}>{tr.actions.approve}</button>
+                    <button type="button" className="btn btn-sm btn-soft" disabled={deciding.includes(meta.approval)} onClick={() => decide(meta.approval!, false)}>{tr.actions.deny}</button>
+                    <button type="button" className="btn btn-sm btn-primary" disabled={deciding.includes(meta.approval)} onClick={() => decide(meta.approval!, true)}>{tr.actions.approve}</button>
                     {meta.tool && ROUTINE_ALLOW_TOOLS.has(meta.tool) && (
                       <button
                         type="button"
                         className="btn btn-sm btn-soft"
-                        onClick={() => decide(meta.approval!, true, meta.tool)}
+                        disabled={deciding.includes(meta.approval)} onClick={() => decide(meta.approval!, true, meta.tool)}
                       >
                         {locale === "pt-BR" ? "Aprovar e permitir rotina" : "Approve & allow routine"}
                       </button>
@@ -540,7 +687,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                 <div key={message.id} className="msg-row user" data-testid="chat-message-user">
                   <div className="msg-body">
                     <div className="msg-meta">
-                      <strong>{message.senderName}</strong>
+                      <strong>{pt ? "Você" : "You"}</strong>
                     </div>
                     <div className="msg-bubble">{message.content}</div>
                   </div>
@@ -549,6 +696,9 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             }
             const agent = agents.find((a) => a.id === message.senderId);
             if (message.senderKind === "system" && meta.error) {
+              const raw = meta.reason ?? message.content.replace(/^⚠️\s*/, "");
+              const explanation = chatError(raw, pt);
+              const denied = /^Permission denied:/i.test(raw);
               return (
                 <div key={message.id} className="msg-row system" data-testid="chat-message-error">
                   <div className="msg-avatar">
@@ -566,27 +716,22 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                       <strong>{message.senderName}</strong>
                     </div>
                     <div className="msg-bubble">
-                      <p>
-                        <strong>{message.senderName}</strong> {tr.chat.errorTitle}
-                      </p>
-                      {/* The reason, without the backend's error-type label; replies that failed
-                          before this version only kept their raw text. */}
-                      <MessageContent
-                        content={(meta.reason ?? message.content.replace(/^⚠️\s*/, "")).replace(
-                          /^Provider error:\s*/,
-                          ""
-                        )}
-                      />
-                      <div className="msg-actions">
-                        <button className="btn btn-sm btn-soft" onClick={onOpenProviders} data-testid="btn-open-providers">
+                      {!denied && <p><strong>{message.senderName}</strong> {tr.chat.errorTitle}</p>}
+                      <div role="alert">{explanation}</div>
+                      {raw !== explanation && <details>
+                        <summary>{pt ? "Detalhes técnicos" : "Technical details"}</summary>
+                        <div dir="auto">{raw.replace(/^Provider error:\s*/i, "")}</div>
+                      </details>}
+                      {!denied && <div className="msg-actions">
+                        {/provider|model|modelo|api key|sent nothing back/i.test(raw) && <button className="btn btn-sm btn-soft" onClick={onOpenProviders} data-testid="btn-open-providers">
                           <Plug size={13} />
                           {tr.chat.openProviders}
-                        </button>
+                        </button>}
                         <button className="btn btn-sm" onClick={() => retryAfter(message)} data-testid="btn-retry-reply">
                           <Repeat2 size={13} />
                           {tr.actions.retry}
                         </button>
-                      </div>
+                      </div>}
                     </div>
                   </div>
                 </div>
@@ -630,6 +775,11 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           {liveAgentIds.map((agentId) => {
             const agent = roomAgents.find((a) => a.id === agentId) ?? placeholderAgent(agentId);
             const draft = drafts[agentId];
+            const waiting = pending.length > 0 && messages.some(message => {
+              if (message.senderKind !== "tool" || message.senderId !== agentId) return false;
+              const {approval} = parseMessageMeta(message.metadataJson);
+              return !!approval && pending.includes(approval);
+            });
             const elapsed = Math.max(0, Math.round((now - draft.startedAt) / 1000));
             return (
               <div key={`draft-${agentId}`} className="msg-row agent" data-testid={`typing-${agent.name}`}>
@@ -640,7 +790,8 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                   <div className="msg-meta">
                     <strong>{agent.name}</strong>
                     <span className="activity-text" role="status">
-                      {draft.text ? tr.chat.typing : tr.chat.thinking} {elapsed}s
+                      {waiting ? (pt ? "Aguardando sua aprovação" : "Waiting for your approval")
+                        : draft.text ? tr.chat.typing : tr.chat.thinking} {elapsed}s
                     </span>
                   </div>
                   {draft.text ? (
@@ -663,6 +814,14 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         </div>
 
         <form className="composer-bar" onSubmit={handleSend}>
+          {failure && <div role="alert" className="chat-error">{failure} <button type="button" className="btn btn-sm" onClick={()=>setFailure("")}>{pt ? "Fechar" : "Close"}</button></div>}
+          {awaitingEcho && <div role="status">{pt ? "Enviando…" : "Sending…"}</div>}
+          <div className="chat-options">
+          {personal && <div className="personal-tools">
+            <button className="mention-chip" type="button" aria-expanded={options} onClick={()=>setOptions(!options)}>{pt ? "Opções da conversa" : "Chat options"}</button>
+            {options && <button type="button" className="mention-chip" onClick={onOpenRooms}>{pt ? "Salas e memória" : "Rooms and memory"}</button>}
+          </div>}
+          {(!personal || options || temporary) && <>
           <div className="composer-toggles">
             <label className={`toggle-pill ${temporary ? "is-on" : ""}`}>
               <input type="checkbox" checked={temporary} onChange={e=>{ephemeralId.current++;setTemporary(e.target.checked);setEphemeral("")}}/>
@@ -670,8 +829,9 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             </label>
           </div>
           {temporary && <div role="status" style={{maxHeight:160,overflow:"auto",whiteSpace:"pre-wrap"}}>{ephemeral || (locale==="pt-BR"?"Uma resposta sem histórico local. O provedor recebe a pergunta.":"One response without local history. Your provider receives the question.")}</div>}
-          {roomId && <GoalControls key={roomId} room={roomId} pt={locale==="pt-BR"} onError={onNotify}/>}
-          <div className="composer-mentions">
+          </>}
+          {roomId && <GoalControls compact={personal && !options} key={roomId} room={roomId} pt={locale==="pt-BR"} onError={onNotify}/>}
+          {!personal && <div className="composer-mentions">
             <span className="composer-mentions-label">{tr.chat.mention}</span>
             <button type="button" className="mention-chip" onClick={() => insertMention("team")}>
               @team
@@ -696,6 +856,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                 @{ag.name}
               </button>
             ))}
+          </div>}
           </div>
           <div className="composer-row">
 
@@ -714,10 +875,11 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
               value={input}
               onChange={(e) => {
                 setInput(e.target.value);
+                if (personal) onSaveDraft?.(temporary ? "" : e.target.value);
                 setTyping(e.target.value.trim().length > 0);
               }}
-              placeholder={tr.labels.messagePlaceholder}
-              aria-label={tr.labels.messagePlaceholder}
+              placeholder={personal ? prompt : pt ? "Escreva uma mensagem…" : "Write a message…"}
+              aria-label={personal ? prompt : tr.labels.messagePlaceholder}
               autoComplete="off"
             />
             <button
@@ -735,7 +897,8 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       </div>
 
       {/* Right inspector: who is in the room, and what the team remembers */}
-      <aside className="inspector-pane" aria-label={tr.chat.agentsInRoom}>
+      {!personal && <aside className="inspector-pane" aria-label={tr.chat.agentsInRoom}>
+        <button type="button" className="btn btn-soft inspector-toggle" onClick={()=>setInspector(false)}>{pt ? "Voltar ao chat" : "Back to chat"}</button>
         <div>
           <h4 className="section-title">
             {tr.chat.agentsInRoom} ({roomAgents.length})
@@ -828,94 +991,9 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             ))}
           </div>
         </div>
-      </aside>
+      </aside>}
 
-      {newRoomModal && (
-        <div className="modal-backdrop" onClick={() => setNewRoomModal(false)}>
-          <div className="modal-panel" role="dialog" aria-modal="true" aria-label={tr.actions.newRoom} onClick={(e) => e.stopPropagation()}>
-            <h3>{tr.actions.newRoom}</h3>
-            <form onSubmit={handleCreateRoom}>
-              <div className="form-group">
-                <label className="form-label" htmlFor="room-title">{tr.chat.roomTitle}</label>
-                <input
-                  id="room-title"
-                  className="input"
-                  required
-                  value={roomTitle}
-                  onChange={(e) => setRoomTitle(e.target.value)}
-                  placeholder="e.g. Release Sprint v1.0"
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label" htmlFor="room-kind">{tr.chat.roomMode}</label>
-                <select
-                  id="room-kind"
-                  className="select"
-                  value={roomKind}
-                  onChange={(e) => setRoomKind(e.target.value as "team" | "direct")}
-                >
-                  <option value="team">{tr.labels.groupChat}</option>
-                  <option value="direct">{tr.labels.directChat}</option>
-                </select>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label" htmlFor="room-goal">{tr.chat.roomGoal}</label>
-                <input
-                  id="room-goal"
-                  className="input"
-                  value={roomGoal}
-                  onChange={(e) => setRoomGoal(e.target.value)}
-                />
-              </div>
-
-              <div className="form-group">
-                <span className="form-label">{tr.chat.roomAgents}</span>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="group" aria-label={tr.chat.roomAgents}>
-                  {agents.map((ag) => {
-                    const checked = selectedAgents.includes(ag.id);
-                    return (
-                      <button
-                        type="button"
-                        key={ag.id}
-                        aria-pressed={checked}
-                        className={`mention-chip ${checked ? "btn-soft" : ""}`}
-                        style={checked ? { background: "var(--accent-lavender-soft)", color: "var(--accent-lavender-text)", borderColor: "transparent" } : undefined}
-                        onClick={() =>
-                          setSelectedAgents((prev) =>
-                            checked ? prev.filter((x) => x !== ag.id) : [...prev, ag.id]
-                          )
-                        }
-                      >
-                        <NubiMascot
-                          size={20}
-                          variant={ag.avatarVariant}
-                          accessory={ag.avatarAccessory}
-                          eyes={ag.avatarEyes}
-                          accentColor={ag.accentColor}
-                          animated={false}
-                          label=""
-                        />
-                        {ag.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="modal-actions">
-                <button type="button" className="btn" onClick={() => setNewRoomModal(false)}>
-                  {tr.actions.cancel}
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  {tr.actions.save}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {roomDialog}
     </div>
   );
 };

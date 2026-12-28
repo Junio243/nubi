@@ -80,8 +80,12 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         }
         "generate_team_blueprint" => {
             let req: TeamBlueprintRequest = serde_json::from_value(args)?;
-            let bp = crate::creator::generate_team_blueprint(core, req).await?;
-            Ok(serde_json::to_value(bp)?)
+            let (bp, reason) = crate::creator::generate_team_blueprint(core, req).await?;
+            let mut response = serde_json::to_value(bp)?;
+            if let Some(reason) = reason {
+                response["fallbackReason"] = json!(reason);
+            }
+            Ok(response)
         }
         "activate_team_blueprint" => {
             let req: ActivateBlueprintRequest = serde_json::from_value(args)?;
@@ -200,6 +204,10 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 if let Ok(r)=core.db.get_room(&id){
                     if r.agent_ids.first().is_some_and(|id|core.db.get_agent(id).is_ok()){return Ok(json!(r))}
                 }
+            }
+            // Opening the app must never create an agent or select an unrelated room.
+            if args.get("existingOnly").and_then(Value::as_bool) == Some(true) {
+                return Ok(Value::Null);
             }
             let providers=core.db.list_providers(|k|core.vault.has_secret(k))?;
             // A fresh install must meet Nubi first, not receive a ready-made agent that cannot talk:

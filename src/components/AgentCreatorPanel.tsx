@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 
 interface AgentCreatorPanelProps {
+  onStepChange?: (step: CreatorStep) => void;
   locale: Locale;
   providers: ProviderConfig[];
   initialPrompt?: string;
@@ -41,6 +42,7 @@ type CreatorStep = "describe" | "generating" | "review";
 export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
   locale,
   providers,
+  onStepChange,
   initialPrompt,
   onClearInitialPrompt,
   onTeamActivated,
@@ -49,6 +51,16 @@ export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
 }) => {
   const tr = t(locale);
   const [step, setStep] = useState<CreatorStep>("describe");
+  const [elapsed, setElapsed] = useState(0);
+  const [error, setError] = useState("");
+  const [reason, setReason] = useState("");
+  useEffect(() => {
+    onStepChange?.(step);
+    if (step !== "generating") return;
+    const start = Date.now();
+    const tick = window.setInterval(()=>setElapsed(Math.floor((Date.now()-start)/1000)),1000);
+    return ()=>window.clearInterval(tick);
+  }, [step, onStepChange]);
   const [goal, setGoal] = useState(initialPrompt ?? "");
   const [providerId, setProviderId] = useState<string>("");
   const [blueprint, setBlueprint] = useState<TeamBlueprint | null>(null);
@@ -56,11 +68,11 @@ export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
   const [activating, setActivating] = useState(false);
 
   useEffect(() => {
-    if (initialPrompt && initialPrompt.trim()) {
+    if (step === "describe" && initialPrompt && initialPrompt.trim()) {
       setGoal(initialPrompt);
       onClearInitialPrompt?.();
     }
-  }, [initialPrompt, onClearInitialPrompt]);
+  }, [initialPrompt, onClearInitialPrompt, step]);
 
   const starterChips = [
     tr.launcher.templates.ecommerce,
@@ -72,17 +84,23 @@ export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
   const handleGenerate = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!goal.trim()) return;
+    setError("");
+    setReason("");
+    setElapsed(0);
+    setActivateAutomations(false);
     setStep("generating");
     try {
-      const generated = await nubiRpc<TeamBlueprint>("generate_team_blueprint", {
+      const generated = await nubiRpc<TeamBlueprint & {fallbackReason?: string}>("generate_team_blueprint", {
         goal: goal.trim(),
         locale,
         providerId: providerId || null,
         model: null,
       });
+      setReason(generated.fallbackReason ?? "");
       setBlueprint(generated);
       setStep("review");
     } catch (err) {
+      setError(String(err));
       onNotify(String(err), "error");
       setStep("describe");
     }
@@ -113,6 +131,9 @@ export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
         activateAutomations,
       });
       onNotify(tr.creator.activatedToast(blueprint.teamName, result.agents.length), "success");
+      setStep("describe");
+      setBlueprint(null);
+      setGoal("");
       await onTeamActivated(result);
     } catch (err) {
       onNotify(String(err), "error");
@@ -135,6 +156,7 @@ export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
         </div>
       </div>
 
+      {error && <p className="chat-error" role="alert">{error}</p>}
       <div className="creator-steps" aria-label={tr.creator.title}>
         <span className={`creator-step-pill ${step === "describe" ? "active" : "done"}`}>
           {step !== "describe" && <CheckCircle2 size={13} aria-hidden="true" />}
@@ -244,7 +266,9 @@ export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
           <NubiMascot size={116} mood="thinking" activity="thinking" label={tr.creator.generatingTitle} />
           <h3 style={{ margin: 0 }}>{tr.creator.generatingTitle}</h3>
           <p style={{ margin: 0, color: "var(--text-secondary)", maxWidth: "46ch" }}>
-            {tr.creator.generatingHint}
+            {locale === "pt-BR" ? "Você pode mudar de tela e voltar aqui. A equipe só será ativada após sua revisão." : "You can switch panels and return here. The team needs your review before activation."}
+            <br/><span role="timer" aria-live="off">{elapsed}s</span>
+            {elapsed >= 15 && (locale === "pt-BR" ? " · Ainda aguardando a proposta." : " · Still waiting for the proposal.")}
           </p>
         </div>
       )}
@@ -252,6 +276,18 @@ export const AgentCreatorPanel: React.FC<AgentCreatorPanelProps> = ({
       {step === "review" && blueprint && (
         <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
           <section className="card card-static">
+            {reason && <p className="chat-error" role="status">
+              {locale === "pt-BR" ? ({
+                no_provider:"Não encontrei uma conexão de IA disponível.",
+                invalid_response:"A IA respondeu sem uma proposta válida.",
+                provider_error:"A consulta ao provedor falhou.",
+                timeout:"O provedor não concluiu a proposta em dois minutos."
+              } as Record<string,string>)[reason] : ({
+                no_provider:"No AI provider is available.", invalid_response:"The provider did not return a valid proposal.",
+                provider_error:"The provider request failed.", timeout:"The provider did not finish within two minutes."
+              } as Record<string,string>)[reason]}
+              {locale === "pt-BR" ? " Esta sugestão foi montada localmente. Nenhum agente foi ativado." : " This draft was prepared locally. No agents were activated."}
+            </p>}
             <div className="blueprint-header">
               <div style={{ flex: 1, minWidth: 240, display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

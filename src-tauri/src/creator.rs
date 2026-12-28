@@ -64,7 +64,7 @@ const PALETTE: &[&str] = &[
 pub async fn generate_team_blueprint(
     core: &NubiCore,
     req: TeamBlueprintRequest,
-) -> NubiResult<TeamBlueprint> {
+) -> NubiResult<(TeamBlueprint, Option<&'static str>)> {
     let goal = req.goal.trim();
     if goal.is_empty() {
         return Err(NubiError::Validation(
@@ -83,6 +83,7 @@ pub async fn generate_team_blueprint(
         selected => pick_provider(&providers, selected),
     };
 
+    let mut fallback = (req.provider_id.as_deref() != Some("local-template")).then_some("no_provider");
     if let Some(provider) = chosen_provider {
         let model = req
             .model
@@ -98,7 +99,7 @@ pub async fn generate_team_blueprint(
         let turns = build_creator_prompt(goal, is_pt, &provider, &model, &skill_slugs, &mcp_names);
 
         let cancel = CancelToken::default();
-        if let Ok(output) = execute_provider_turn(
+        let request = execute_provider_turn(
             provider,
             &model,
             &turns,
@@ -106,15 +107,23 @@ pub async fn generate_team_blueprint(
             &core.vault,
             &cancel,
             &|_| {},
-        )
-        .await
-        {
-            if let Some(mut bp) = parse_blueprint_json(&output.content, goal, &provider.id, &model) {
-                sanitize_blueprint(&mut bp, &provider.id, &model, &skill_slugs);
-                bp.generated_by = "ai".into();
-                bp.provider_used = Some(provider.id.clone());
-                bp.model_used = Some(model);
-                return Ok(bp);
+        );
+        // Report a bounded, non-sensitive reason. Never expose raw provider output.
+        match tokio::time::timeout(std::time::Duration::from_secs(120), request).await {
+            Ok(Ok(output)) => {
+                fallback = Some("invalid_response");
+                if let Some(mut bp) = parse_blueprint_json(&output.content, goal, &provider.id, &model) {
+                    sanitize_blueprint(&mut bp, &provider.id, &model, &skill_slugs);
+                    bp.generated_by = "ai".into();
+                    bp.provider_used = Some(provider.id.clone());
+                    bp.model_used = Some(model);
+                    return Ok((bp, None));
+                }
+            }
+            Ok(Err(_)) => fallback = Some("provider_error"),
+            Err(_) => {
+                cancel.cancel();
+                fallback = Some("timeout");
             }
         }
     }
@@ -138,7 +147,7 @@ pub async fn generate_team_blueprint(
         &fallback_model,
         &skills.iter().map(|s| s.slug.clone()).collect::<Vec<_>>(),
     );
-    Ok(bp)
+    Ok((bp, fallback))
 }
 
 /// Persists an approved team blueprint as real agents (with isolated workspaces), a dedicated

@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import React, { useEffect, useState } from "react";
 import { AgentProfile, CreateAgentInput, Notify, ProviderConfig } from "../types/nubi";
 import {
@@ -391,10 +392,10 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
         ))}
       </div>
 
-      {modalOpen && (
+      {modalOpen && createPortal(
         <div className="modal-backdrop" onClick={() => setModalOpen(false)}>
           <div
-            className="modal-panel modal-wide"
+            className="modal-panel modal-wide agent-dialog"
             role="dialog"
             aria-modal="true"
             aria-label={editingId ? tr.agents.configure : tr.actions.newAgent}
@@ -402,6 +403,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
           >
             <h3>{editingId ? tr.agents.configure : tr.actions.newAgent}</h3>
             <form onSubmit={handleSubmit}>
+              <div className="agent-fields">
               <div className="avatar-picker">
                 <div className="avatar-preview">
                   <NubiMascot
@@ -706,6 +708,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                 </div>
               </div>
 
+              </div>
               <div className="modal-actions">
                 <button type="button" className="btn" onClick={() => setModalOpen(false)}>
                   {tr.actions.cancel}
@@ -722,7 +725,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
               </div>
             </form>
           </div>
-        </div>
+        </div>, document.body
       )}
     </div>
   );
