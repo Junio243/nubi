@@ -634,9 +634,11 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 "scroll" => json!({"op":op,"deltaY": args.get("deltaY").and_then(Value::as_f64).unwrap_or(600.0)}),
                 _ => return Err(NubiError::Validation("Unsupported browser session action".into())),
             };
-            let result = crate::browser::run(
+            let result = crate::browser::run_observed(
                 std::path::Path::new(&agent.workspace_path),
                 request,
+                &agent.id,
+                None,
             )
             .await?;
             core.db.record_audit(
@@ -1251,6 +1253,8 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 PathBuf::from(&agent.workspace_path).as_path(),
                 &query,
                 &engines,
+                &agent.id,
+                None,
             )
             .await
         }
@@ -1262,6 +1266,8 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             crate::intelligent_browser::intelligent_navigate(
                 PathBuf::from(&agent.workspace_path).as_path(),
                 &req_str(&args, "url")?,
+                &agent.id,
+                None,
             )
             .await
         }

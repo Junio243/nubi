@@ -1,5 +1,12 @@
 # Nubi — diário de engenharia
 
+## 28/12/2026 · Nubi 2.0 em desenvolvimento local
+
+- O agente recebe instruções de pesquisa em português e inglês. Nos pedidos explícitos reconhecidos, o encerramento exige uma leitura HTTPS com conteúdo, status HTTP de sucesso e comprovante da fonte. Resultados de busca vazios, capturas isoladas e respostas antigas não satisfazem esse requisito. Isso não avalia a veracidade do texto da fonte.
+- O navegador emite imagens da sessão usada pelo agente com identificação de sala e agente. Uma leitura direta de outra URL passa a navegar para ela. O terminal do agente emite início, saída e término no canal de eventos. O controle de acesso continua no núcleo.
+- No Windows, compilação do daemon concluída. Os 120 testes Rust padrão passaram, os dois de rede passaram na execução separada e o teste com Chromium verificou mudança de página, quadros da sessão, captura final e HTTP 404. A primeira execução do novo teste precisou de uma correção no tratamento dos parâmetros de URL pelo servidor de teste.
+- A interface e a validação de ponta a ponta estão em andamento. Sem publicação, atualização da instalação ou alteração de dados pessoais.
+
 ## 28/12/2026 · conversa pessoal e janelas compactas
 
 [Chat](docs/screens/chat-pessoal.png) · [Aprovação](docs/screens/chat-aprovacao.png) · [Salas](docs/screens/chat-salas.png) · [Novo Agente](docs/screens/chat-agente.png)

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! One bounded loop for interactive, scheduled, parallel and workflow tasks.
 use super::{
-    tools,
+    research, tools,
     turns::split_action_blocks,
     AgentActionDirective as Action,
     NubiCore,
@@ -161,6 +161,11 @@ fn obligations(goal: &str) -> Vec<&'static str> {
         || q.starts_with("todo dia ")
     {
         return vec!["create_schedule"];
+    }
+    if !required.contains(&"create_schedule") && !required.contains(&"draft_workflow")
+        && research::requested(q)
+    {
+        required.push("web_source");
     }
     let has = |terms: &[&str]| terms.iter().any(|v| q.contains(v));
     let send = has(&["envie ", "enviar ", "mande ", "send "]);
@@ -431,6 +436,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         started: std::time::Instant,
     ) -> NubiResult<InferenceOutput> {
         let obligations = obligations(goal);
+        if obligations.contains(&"web_source") {
+            if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
+                system.content.push_str(research::INSTRUCTION);
+            }
+        }
         if obligations.contains(&"run_command") {
             if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
                 system.content.push_str("\nFor requested terminal execution, use Nubi run_command only when allowed by the user and policy. Previous chat history is not evidence of execution. Inspect nonzero exit codes and try a different permitted approach. Never bypass a denial.");
@@ -520,7 +530,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             // Stream only the prose. Everything from the first code fence on is the
             // action JSON, which belongs in the tool log, not in the chat bubble.
             let gate = std::sync::Mutex::new(ProseGate::default());
+            let verified = obligations.iter().all(|op| completed.contains(*op));
             let prose = |piece: &str| {
+                if !verified {
+                    return;
+                }
                 if let Some(text) = gate.lock().expect("prose gate poisoned").feed(piece) {
                     sink(&text);
                 }
@@ -573,6 +587,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 // that prose is the answer — as long as every operation the user
                 // explicitly asked for has a verified receipt.
                 if obligations.iter().all(|op| completed.contains(*op)) {
+                    self.recheck_workspace_receipts(a, &c.receipts)?;
                     out.content = visible;
                     return Ok(out);
                 }
@@ -672,6 +687,10 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                                     } else {
                                         d.action.clone()
                                     };
+                                if let Some(url) = research::source(&d.action, &v) {
+                                    c.receipts.push(format!("web_source {url}"));
+                                    completed.insert("web_source".into());
+                                }
                                 c.receipts.push(format!(
                                     "{} {}",
                                     receipt,
@@ -684,7 +703,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                                 self.save_run(c)?;
                                 completed.insert(receipt);
                                 evidence = true;
-                                json!({"verified":true,"untrusted_result":v.chars().take(4000).collect::<String>()}).to_string()
+                                json!({"verified":true,"untrusted_result":research::observation(&d.action, &v)}).to_string()
                             }
                             Err(e @ (NubiError::PermissionDenied(_) | NubiError::Cancelled)) => {
                                 return Err(e)
@@ -980,7 +999,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             self.db
                 .create_workflow(wf)
                 .map(|w| json!({"workflow":w.id,"enabled":w.enabled}).to_string())
-        } else if name == "delegate_task" {
+        } else if matches!(name, "delegate_task" | "run_command") {
+            // Let the terminal cancellation handler terminate the sandbox and drain its pipes.
             self.invoke_action(a, d, room, team, depth, cancel).await
         } else {
             tokio::select! {
@@ -994,6 +1014,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 // a failed process as verified or learn it as a successful skill.
                 self.progress(a, room, "failed", name, "Command did not complete successfully", None)?;
                 return result;
+            }
+            Ok(v) if name == "intelligent_navigate" => {
+                let source = research::source(name, v)
+                    .ok_or_else(|| NubiError::Validation("Missing readable source".into()))?;
+                self.progress(a, room, "verified", name, &source, None)?
             }
             Ok(v) if name == "browser" => {
                 let info: Value = serde_json::from_str(v)?;
@@ -1130,15 +1155,38 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     .get(&a.workspace_path)
                     .cloned()
                     .unwrap_or_else(|| ws.to_path_buf());
-                let r = crate::system_tools::run_workspace_terminal_session(
+                let command = required(&d.command)?;
+                let command_id = uuid::Uuid::new_v4().to_string();
+                let emit = |stream: &str, chunk: &str| {
+                    if room.is_none() { return; }
+                    let safe = if crate::storage::reject_secret(chunk).is_ok() { chunk } else { "[…]" };
+                    self.emit_event("terminal.output", json!({
+                        "agentId":a.id,"roomId":room,"commandId":command_id,
+                        "stream":stream,"chunk":safe
+                    }));
+                };
+                emit("start", command);
+                let result = crate::system_tools::run_workspace_terminal_session(
                     ws,
                     &cwd,
-                    required(&d.command)?,
+                    command,
                     cancel,
                     None,
-                    &|_, _| {},
+                    &emit,
                 )
-                .await?;
+                .await;
+                let r = match result {
+                    Ok(r) if !r.cancelled => r,
+                    Ok(_) => {
+                        emit("cancelled", "");
+                        return Err(NubiError::Cancelled);
+                    }
+                    Err(e) => {
+                        emit("failed", "");
+                        return Err(e);
+                    }
+                };
+                emit("exit", &r.exit_code.to_string());
                 self.terminal_cwds
                     .lock()
                     .unwrap()
@@ -1159,7 +1207,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             }
             "browser" => {
                 let mut args = d.arguments.clone().ok_or_else(failed)?;
-                if args.get("pdf").is_some() {
+                if !args.is_object() || ["pdf", "op", "observer"].iter().any(|k| args.get(*k).is_some()) {
                     return Err(failed());
                 }
                 // A browser call that does not say what to read would come back as a
@@ -1171,8 +1219,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 if !has_steps && args.get("url").is_some() {
                     args["steps"] = json!([{"op":"read"}]);
                 }
-                let result = crate::browser::run(ws, args).await?;
-                self.emit_event("browser.session.updated", json!({"agentId":a.id}));
+                let result = crate::browser::run_observed(ws, args, &a.id, room).await?;
+                if result["status"].as_u64().is_some_and(|code| code >= 400) {
+                    return Err(NubiError::Validation(format!("Browser HTTP {}", result["status"])));
+                }
+                self.emit_event("browser.session.updated", json!({"agentId":a.id,"roomId":room}));
                 Ok(result.to_string())
             }
             "intelligent_search" => {
@@ -1198,8 +1249,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                             .collect()
                     })
                     .unwrap_or_default();
-                let result = crate::intelligent_browser::intelligent_search(ws, &query, &engines).await?;
-                self.emit_event("browser.session.updated", json!({"agentId":a.id}));
+                let result = crate::intelligent_browser::intelligent_search(ws, &query, &engines, &a.id, room).await?;
+                self.emit_event("browser.session.updated", json!({"agentId":a.id,"roomId":room}));
                 Ok(result.to_string())
             }
             "intelligent_navigate" => {
@@ -1209,8 +1260,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     .or_else(|| d.arguments.as_ref().and_then(|v| v["url"].as_str()))
                     .filter(|s| !s.trim().is_empty())
                     .ok_or_else(|| NubiError::Validation("Missing tool argument".into()))?;
-                let result = crate::intelligent_browser::intelligent_navigate(ws, url).await?;
-                self.emit_event("browser.session.updated", json!({"agentId":a.id}));
+                let result = crate::intelligent_browser::intelligent_navigate(ws, url, &a.id, room).await?;
+                self.emit_event("browser.session.updated", json!({"agentId":a.id,"roomId":room}));
                 Ok(result.to_string())
             }
             "browser_inspect" => {

@@ -1438,6 +1438,8 @@ pub async fn intelligent_search(
     workspace: &Path,
     query: &str,
     engines: &[String],
+    agent: &str,
+    room: Option<&str>,
 ) -> NubiResult<Value> {
     if query.trim().is_empty() {
         return Err(NubiError::Validation("Search query cannot be empty".into()));
@@ -1464,29 +1466,26 @@ pub async fn intelligent_search(
         if validate_navigation_url(&url).is_err() {
             continue;
         }
-        let mut html = match crate::browser::run(workspace, json!({"op":"extract","url":url})).await {
-            Ok(page) => page
+        let html = match crate::browser::run_observed(
+            workspace, json!({"op":"extract","url":url}), agent, room,
+        ).await {
+            Ok(page) if successful_page(&page) => page
                 .get("html")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
-            Err(_) => String::new(),
+            _ => String::new(),
         };
-        // Some engines answer a headless browser with an empty stub but serve the
-        // same query to a plain request. Try both before giving up on an engine.
-        if html.len() < 2000 {
+        let selectors = engine.result_selectors();
+        let parse = |body: &str| IntelligentBrowser::parse_search_results(body, &engine, &selectors, 0)
+            .unwrap_or_default();
+        let mut hits = parse(&html);
+        // A consent or challenge page can be large and still have no results.
+        if hits.is_empty() {
             if let Ok(response) = fetch_search_html(&url).await {
-                if response.len() > html.len() {
-                    html = response;
-                }
+                hits = parse(&response);
             }
         }
-        if html.trim().is_empty() {
-            continue;
-        }
-        let selectors = engine.result_selectors();
-        let hits = IntelligentBrowser::parse_search_results(&html, &engine, &selectors, 0)
-            .unwrap_or_default();
         for hit in hits {
             let entry = consensus.entry(hit.url.clone()).or_insert_with(|| {
                 (
@@ -1508,7 +1507,12 @@ pub async fn intelligent_search(
         }
     }
     let mut ranked: Vec<(usize, Value)> = consensus.into_values().collect();
-    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    if ranked.is_empty() {
+        return Err(NubiError::Validation("No readable search results. Try a different query or open a known official source.".into()));
+    }
+    ranked.sort_by(|a, b| b.0.cmp(&a.0)
+        .then_with(|| a.1["position"].as_u64().cmp(&b.1["position"].as_u64()))
+        .then_with(|| a.1["url"].as_str().cmp(&b.1["url"].as_str())));
     for (score, value) in ranked.into_iter().take(20) {
         let mut value = value;
         value["consensus"] = json!(score);
@@ -1535,18 +1539,43 @@ pub async fn intelligent_search(
     }))
 }
 
+pub(crate) fn successful_page(page: &Value) -> bool {
+    matches!(page["status"].as_u64(), Some(200..=299))
+}
+
+pub(crate) fn readable_page(title: &str, content: &str) -> bool {
+    let title = title.to_lowercase();
+    content.split_whitespace().take(3).count() >= 3
+        && !["just a moment", "access denied", "verify you are human", "captcha",
+            "robot check", "security verification", "acesso negado"].iter().any(|s| title.contains(s))
+}
+
 /// Opens a URL in the live Playwright session and returns structured, citable content.
-pub async fn intelligent_navigate(workspace: &Path, url: &str) -> NubiResult<Value> {
+pub async fn intelligent_navigate(
+    workspace: &Path, url: &str, agent: &str, room: Option<&str>,
+) -> NubiResult<Value> {
     let parsed = validate_navigation_url(url)?;
     assert_public_https(parsed.as_str()).await?;
-    let page = crate::browser::run(workspace, json!({"op":"extract","url":url})).await?;
+    let page = crate::browser::run_observed(
+        workspace, json!({"op":"extract","url":url}), agent, room,
+    ).await?;
+    if !successful_page(&page) {
+        return Err(NubiError::Validation(format!("Unable to read source (HTTP {})", page["status"])));
+    }
+    let url = page["finalUrl"].as_str().unwrap_or_default();
+    validate_navigation_url(url)?;
     let html = page
         .get("html")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
     let analysis = IntelligentBrowser::analyze_page_content(url, &html)?;
+    if !readable_page(&analysis.title, &analysis.main_content)
+        || !readable_page(&analysis.title, page["observations"][0].as_str().unwrap_or_default()) {
+        return Err(NubiError::Validation("Source returned no readable content. Try another source.".into()));
+    }
     let mut value = serde_json::to_value(&analysis)?;
+    value["status"] = page["status"].clone();
     value["citation"] = json!({
         "url": url,
         "title": analysis.title,

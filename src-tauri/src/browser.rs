@@ -23,6 +23,7 @@ struct BrowserWorker {
     child: Child,
     input: ChildStdin,
     replies: mpsc::Receiver<NubiResult<Value>>,
+    pending: bool,
 }
 
 pub fn frame_bus() -> broadcast::Sender<Value> {
@@ -143,6 +144,7 @@ async fn start_worker(root: &Path) -> NubiResult<BrowserWorker> {
         child,
         input,
         replies: spawn_reader(output),
+        pending: false,
     })
 }
 
@@ -189,6 +191,18 @@ pub async fn shutdown_workers() {
     }
 }
 
+pub async fn run_observed(
+    root: &Path,
+    mut input: Value,
+    agent: &str,
+    room: Option<&str>,
+) -> NubiResult<Value> {
+    let object = input.as_object_mut()
+        .ok_or_else(|| NubiError::Validation("Expected browser operation".into()))?;
+    object.insert("observer".into(), serde_json::json!({"agentId":agent,"roomId":room}));
+    run(root, input).await
+}
+
 pub async fn run(root: &Path, input: Value) -> NubiResult<Value> {
     let data = serde_json::to_vec(&input)?;
     if data.len() > MAX_REQUEST {
@@ -208,16 +222,25 @@ pub async fn run(root: &Path, input: Value) -> NubiResult<Value> {
     };
 
     let mut worker = worker.lock().await;
-    if worker.child.try_wait()?.is_some() {
+    // A cancelled caller may have dropped request() mid-write or before
+    // receiving the reply. Never associate that reply with another request.
+    if worker.pending {
+        kill_worker_tree(&mut worker.child).await;
+        *worker = start_worker(&root).await?;
+    } else if worker.child.try_wait()?.is_some() {
         *worker = start_worker(&root).await?;
     }
+    worker.pending = true;
     match tokio::time::timeout(
         std::time::Duration::from_secs(180),
         worker.request(&data),
     )
     .await
     {
-        Ok(result) => result,
+        Ok(result) => {
+            worker.pending = false;
+            result
+        },
         Err(_) => {
             kill_worker_tree(&mut worker.child).await;
             Err(NubiError::Validation(

@@ -131,3 +131,48 @@ test("follow, paginate and scroll stay on authorized pages",async t=>{
  await assert.rejects(runPersistent({op:"paginate",selector:"a;alert(1)"},root,true),/Invalid selector/);
  await assert.rejects(runPersistent({op:"follow",url:"https://127.0.0.1/"},root,false),/Only HTTPS|private|HTTPS/);
 });
+
+test("each room sees its own live read, final screenshot and HTTP status", {timeout:60000}, async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"nubi-live-read-"));
+ const server=http.createServer((req,res)=>{
+  res.setHeader("Content-Type","text/html");
+  if(req.url.split("?")[0]==="/missing")res.statusCode=404;
+  res.end("<main>This is page "+req.url.split("?")[0]+"</main>");
+ });
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+ t.after(()=>server.close());
+ const worker=path.resolve(__dirname,"../src-tauri/browser/worker.cjs");
+ const child=spawn(process.execPath,[worker,root],{stdio:["pipe","pipe","inherit"]});
+ t.after(()=>{if(!child.killed)child.stdin.end();});
+ const lines=require("node:readline").createInterface({input:child.stdout})[Symbol.asyncIterator]();
+ const origin="http://127.0.0.1:"+server.address().port;
+ for(const [name,code] of [["one",200],["two",200],["missing",404]]){
+  const observer={agentId:"same-agent",roomId:name};
+  const url=origin+"/"+name;
+  const payload=name==="one"?{op:"extract"}:{steps:[{op:"read"}]};
+  child.stdin.write(JSON.stringify({...payload,observer,url:url+"?key=private#section"})+"\n");
+  let frames=0, final=false;
+  for(;;){
+   const line=await lines.next();
+   assert.equal(line.done,false);
+   const value=JSON.parse(line.value);
+   assert.equal(value.error,undefined);
+   if(value.event!=="screencast"){
+    assert.equal(value.status,code);
+    assert.equal(value.source,url);
+    assert.equal(value.observations[0],"This is page /"+name);
+    if(name!=="one")assert.equal(value.read,true);
+    assert.equal(final,true);
+    if(name==="one")assert.ok(frames>1,"live frame before final capture");
+    break;
+   }
+   assert.equal(value.agentId,observer.agentId);
+   assert.equal(value.roomId,observer.roomId);
+   assert.equal(value.url,url);
+   assert.deepEqual(value.tabs,[url]);
+   assert.ok(value.data.startsWith("/9j/"));
+   frames++;
+   final=value.final;
+  }
+ }
+});

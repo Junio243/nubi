@@ -70,7 +70,12 @@ mod desktop_shell {
                 let mut rx = core.event_tx.subscribe();
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    while let Ok(ev) = rx.recv().await {
+                    loop {
+                        let ev = match rx.recv().await {
+                            Ok(value) => value,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        };
                         let _ = handle.emit("nubi-event", ev);
                     }
                 });

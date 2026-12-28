@@ -16,6 +16,7 @@ use tokio::sync::{broadcast, RwLock};
 use tokio::task::JoinSet;
 
 mod goals;
+mod research;
 pub(crate) use goals::browser_url_allowed;
 mod recurrence;
 pub mod session;
@@ -643,7 +644,12 @@ impl NubiCore {
         let frames = self.event_tx.clone();
         tokio::spawn(async move {
             let mut rx = crate::browser::frame_bus().subscribe();
-            while let Ok(frame) = rx.recv().await {
+            loop {
+                let frame = match rx.recv().await {
+                    Ok(value) => value,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
                 let _ = frames.send(json!({"topic":"browser.frame","payload": frame}));
             }
         });
