@@ -2118,7 +2118,8 @@ mod tests {
         let original: String = db.with_conn(|conn| Ok(conn.query_row(
             "SELECT content FROM cognitive_memories WHERE id=?1", params![saved.id], |row| row.get(0),
         )?)).unwrap();
-        assert_eq!(original, legacy);
+        // store_memory trims surrounding whitespace at insertion time.
+        assert!(original == saved.content && original == legacy.trim_end());
         let failed = manager.learn_from_execution(
             "ler página", &["browser".into()], Some(&NubiError::Provider("private payload".into())),
             None, None,
