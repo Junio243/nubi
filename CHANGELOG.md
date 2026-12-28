@@ -8,6 +8,14 @@
 - Add a reading nook, cat cushion and hanging lights to the 3D home. Keep the activity description clear of the scene.
 - Serialize terminal sessions on remount, submit Enter to ConPTY, and limit output to the selected workspace.
 
+## 2.0.0
+
+- **Nubi Home (Cozy 3D Room & Minimal Single-Chat Entry):** full-bleed WebGL 2 cozy room (`cloud-room`, `wood-studio`, and `star-garden`) with dynamic time-of-day sky (`auto`, `morning`, `day`, `sunset`, `night`), round wooden porthole window, arched bookshelf, desk props, hanging stars, `Personalizar` popover (room, sky, species, coat color, accessory, eyes), single rounded composer (`Me conta sua ideia...`), and 3 quick actions (`Pesquisar | Organizar arquivos | Criar rotina`).
+- **Nubi Workspace (Live Browser, Terminal, Files & Approvals):** unified 2-column workspace (`NubiWorkspacePanel`) displaying the reactive 3D companion + collaborating helper, vertical step progress timeline, inline permission approval card (with normalized `Permitir rotina` standing grants), pastel live browser chrome (tabs, URL bar, comparison tables, citations, live status indicator, fullscreen toggle), streaming workspace terminal output, file viewer/editor, and bottom guidance bar.
+- **9-State 3D Companions & Interactive Showcase:** real-state companion behaviors (`idle`, `researching`, `coding`, `thinking`, `approval`, `done`, `error`, `sleeping`, `collaborating`) with pink paw pads/toe beans, golden magnifier, cloud laptop, thought bubbles, golden keyhole shield, mint checkmark hop + confetti, worried sweatdrop, cushion sleep, and pink bunny collaborator — previewable in `Ajustes -> Personagem & Ambiente 3D`.
+- **Automatic Preference Memory & Proactive Routines:** expanded automatic preference extraction (output format such as tables/summaries, work area, and routine start time), enriched `sanctuary_summary` RPC (`browserActivity`, `terminalLines`, `recentMemories`, `pendingApprovals`), and dedicated streamlined `Memória` and `Rotinas` views.
+- **Zero-Config Auto-Coordinator & Nubi by Alxia Shell:** slim pastel left sidebar (`Início`, `Tarefas`, `Memória`, `Rotinas`, `Ajustes`), live `coordinator.plan` / `browser.activity` / `terminal.output` / `workspace.step` events, Dark Mode, responsive compact layouts, and full preservation of all power-user panels under `Avançado`.
+
 ## 1.0.0
 
 - **Cozy 3D Living House & Collectible Companions:** rebuilt the enclosed 3D house (`room3d.ts`) with hardwood plank floor, baseboard, arched day/night window (clouds in Light mode, stars and moon in Dark mode), soft PCF shadows, ACES Filmic tone mapping, desk workstations with active screen textures, bookshelf, plant, glowing floor lamp, cushions, and interactive raycasting (hover, click to select, double-click to chat). Upgraded all walking 3D companion species (`companion3d.ts`) with plush feet and fixed a WebGL2 context leak in `NubiMascot.tsx` that caused blank sidebar/chat portraits.
