@@ -1033,25 +1033,12 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         if self.db.get_setting("memory_off")?.as_deref() == Some("true") {
             return result;
         }
-        if let Ok(ref v) = result {
-            let tools_used = vec![name.to_string()];
+        // A lookup must never become a new memory containing previous memories.
+        if name != "recall" && !matches!(result, Err(NubiError::Cancelled)) {
             let _ = self.memory.learn_from_execution(
-                &d.plan.as_deref().unwrap_or(name),
-                &tools_used,
-                v,
-                true,
-                None,
-                Some(&a.id),
-                room,
-            );
-        } else if let Err(ref e) = result {
-            let tools_used = vec![name.to_string()];
-            let _ = self.memory.learn_from_execution(
-                &d.plan.as_deref().unwrap_or(name),
-                &tools_used,
-                &e.to_string(),
-                false,
-                Some(&e.to_string()),
+                d.plan.as_deref().unwrap_or(name),
+                &[name.to_string()],
+                result.as_ref().err(),
                 Some(&a.id),
                 room,
             );

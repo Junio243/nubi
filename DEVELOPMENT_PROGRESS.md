@@ -1,5 +1,11 @@
 # Nubi — diário de engenharia
 
+## 28/12/2026 · memória e empacotamento
+
+Três lições do perfil de teste somavam 280 mil caracteres com páginas inteiras e resultados de recall. Isso esgotava o contexto antes da primeira ação. A recuperação agora remove as antigas saídas da cópia enviada ao modelo e limita cada registro cognitivo a 1.200 caracteres. O SQLite original é preservado. Novas lições guardam o plano resumido, a ferramenta e o estado, sem saída bruta. Consultar a memória deixou de criar outra lição.
+
+A CI de c1eb605 passou nos três sistemas e na auditoria. O empacotamento 13 parou por divergência entre JS e Rust nas notificações. As duas dependências agora usam 2.5.1. Build web e auditoria npm de produção passaram. Revalidar os pacotes antes de qualquer publicação. Não substituir a versão pública 1.0.0.
+
 ## 27/12/2026 · validação da candidata após a 1.0.0
 
 O [PR 30](https://github.com/Junio243/nubi/pull/30) permanece em rascunho. Os testes usaram perfis isolados. A tag pública 1.0.0 permanece intacta.
