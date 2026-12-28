@@ -268,10 +268,10 @@ export function CompanionRoom({
     <section className="companion-room" aria-label={tr.overview.teamTitle}>
       <div className="room-stage">
         <div ref={sceneHost} className="room-scene" aria-hidden="true" />
-        <p className="room-live" data-testid="room-live" aria-live="polite">
-          {headlineText()}
-        </p>
       </div>
+      <p className="room-live" data-testid="room-live" aria-live="polite">
+        {headlineText()}
+      </p>
       <div
         className={
           "room-floor living-world" +

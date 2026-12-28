@@ -393,7 +393,10 @@ export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = (
   const [busy, setBusy] = useState(false);
   const [cwd, setCwd] = useState("");
   const [terminalError, setTerminalError] = useState("");
-  const [ptyReady, setPtyReady] = useState(false);
+  const [ptyState, setPtyState] = useState<"opening" | "ready" | "fallback">("opening");
+  // A rapid switch (including a StrictMode remount) must close the previous
+  // session before opening a new PTY with the same agent id.
+  const lifecycle = useRef(Promise.resolve());
   const hostRef = useRef<HTMLDivElement | null>(null);
   const transcriptRef = useRef<HTMLPreElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -408,6 +411,11 @@ export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = (
 
   useEffect(() => {
     if (!hostRef.current || !agentId) return;
+    let active = true;
+    let opened = false;
+    setPtyState("opening");
+    setTerminalError("");
+    if (transcriptRef.current) transcriptRef.current.textContent = "";
     const term = new Terminal({
       convertEol: true,
       cursorBlink: true,
@@ -422,6 +430,7 @@ export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = (
     termRef.current = term;
     fitRef.current = fit;
     const write = term.onData((data) => {
+      if (!opened || !active) return;
       void nubiRpc("pty_write", { agentId, data }).catch((error) =>
         setTerminalError(error instanceof Error ? error.message : String(error))
       );
@@ -431,18 +440,29 @@ export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = (
       void nubiRpc("pty_resize", { agentId, cols: term.cols, rows: term.rows }).catch(() => undefined);
     };
     window.addEventListener("resize", resize);
-    void nubiRpc("pty_open", { agentId, cols: term.cols, rows: term.rows })
-      .then(() => {
-        setPtyReady(true);
+    lifecycle.current = lifecycle.current.then(async () => {
+      if (!active) return;
+      try {
+        await nubiRpc("pty_open", { agentId, cols: term.cols, rows: term.rows });
+        opened = true;
+        if (!active) return;
+        setPtyState("ready");
         term.writeln(locale === "pt-BR" ? "PTY interativo pronto." : "Interactive PTY ready.");
-      })
-      .catch((error) => setTerminalError(error instanceof Error ? error.message : String(error)));
+      } catch (error) {
+        if (!active) return;
+        setPtyState("fallback");
+        setTerminalError(error instanceof Error ? error.message : String(error));
+      }
+    });
     return () => {
+      active = false;
       write.dispose();
       window.removeEventListener("resize", resize);
       term.dispose();
       termRef.current = null;
-      void nubiRpc("pty_close", { agentId }).catch(() => undefined);
+      lifecycle.current = lifecycle.current.then(async () => {
+        if (opened) await nubiRpc("pty_close", { agentId }).catch(() => undefined);
+      });
     };
   }, [agentId, locale]);
 
@@ -457,8 +477,8 @@ export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = (
           }
         }
         if (event.topic === "terminal.output") {
-          const payload = event.payload as { chunk?: string };
-          if (payload.chunk) {
+          const payload = event.payload as { agentId?: string; chunk?: string };
+          if (payload.agentId === agentId && payload.chunk) {
             termRef.current?.write(payload.chunk);
             if (transcriptRef.current) transcriptRef.current.textContent += payload.chunk;
           }
@@ -469,12 +489,13 @@ export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = (
 
   const handleExec = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cmd.trim() || !agentId) return;
+    if (!cmd.trim() || !agentId || ptyState === "opening" || busy) return;
     setTerminalError("");
     setBusy(true);
     try {
-      if (ptyReady) {
-        await nubiRpc("pty_write", { agentId, data: `${cmd.trim()}\n` });
+      if (ptyState === "ready") {
+        // Match xterm's Enter key. A bare LF doesn't submit a line in ConPTY.
+        await nubiRpc("pty_write", { agentId, data: `${cmd.trim()}\r` });
       } else {
         const res = await nubiRpc<TerminalExecResult>("exec_workspace_terminal", {
           agentId,
@@ -544,7 +565,7 @@ export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = (
           onChange={(e) => setCmd(e.target.value)}
           placeholder="echo 'Hello from Nubi workspace'"
         />
-        <button type="submit" className="btn btn-primary" disabled={busy} data-testid="terminal-run-btn">
+        <button type="submit" className="btn btn-primary" disabled={busy || !agentId || ptyState === "opening"} data-testid="terminal-run-btn" data-pty={ptyState}>
           {busy ? "..." : tr.actions.execute}
         </button>
         <button type="button" className="btn" onClick={handleCancel}>

@@ -29,7 +29,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-> **Release notice:** Nubi `v1.0.0` is prepared by Alxia after full desktop, E2E, browser, memory, and real-provider validation. **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release. A chatbot subscription does not include API or CLI access.
+> **Release notice:** [Nubi v1.0.0](https://github.com/Junio243/nubi/releases/tag/v1.0.0) is the published version. The plush companions below are a preview of the next update. **Desktop installers are not yet digitally signed** — Windows SmartScreen and macOS Gatekeeper may show a warning, and macOS builds are not notarized. Always verify downloads with `SHA256SUMS.txt` attached to the release. A chatbot subscription does not include API or CLI access.
 
 ---
 
@@ -39,6 +39,14 @@ A brand-new installation starts completely empty — no fake agents, rooms, or p
 
 Try *"Create the file report.md with the text Ready"* or ask for real web research, a software script, or a schedule. In **balanced** autonomy mode (default), routine reads, new workspace writes, sandboxed commands, and public web reads run smoothly without nagging; **sensitive, outbound, external write, overwrite, schedule, and destructive actions always require confirmation**. Chat approvals apply once, while **Governance & Memory** lets you manage persistent, revocable standing grants for routine tools. See [tool permissions and limitations](docs/goal-execution.md).
 
+### Meet the new companions · development preview
+
+Click Nubi or press Enter while the portrait has focus. The puppy lifts its paws and reacts to your greeting. This works locally before connecting a model. The screenshots show the development build. The four companions in the house were created for testing. A new profile starts empty.
+
+![First meeting with Nubi](docs/screens/first-run.png)
+
+[Pet Nubi](docs/screens/greeting.png) · [Compare the 3D models](docs/screens/companions.png)
+
 ## Cozy 3D Living House & Collectible Companions
 
 WebGL 2 renders an enclosed cozy 3D house with hardwood planks, an arched day/night window (drifting clouds in Light mode, twinkling stars and moon in Dark mode), soft shadows, rounded wooden desks with glowing activity monitors, a bookshelf, plant, glowing floor lamp, and plush cushions — alongside ten collectible articulated companion species with walking feet and distinct personalities.
@@ -47,7 +55,9 @@ WebGL 2 renders an enclosed cozy 3D house with hardwood planks, an arched day/ni
 
 Hover, click, or double-click any companion directly inside the 3D house to select it or open chat. Drag seats below (or press Alt + Left/Right) to rearrange. Companions walk to desks while working, celebrate finished tasks, alert on issues, and sleep on cushions when idle. A clean **Professional mode** toggle is available for distraction-free workflows, and hardware without WebGL gracefully keeps the vector portraits.
 
-[First access](docs/screens/first-run.png) · [Dark theme](docs/screens/night.png) · [Verified goal turn](docs/screens/verified.png)
+[First access](docs/screens/first-run.png) · [Dark theme](docs/screens/night.png) · [Memory, browsing and terminal in one request](docs/screens/tools.png)
+
+In a live stationery shop test, Nubi proposed a team called **Papel & Carinho**. Lili wrote a notebook description and asked Tico to check the facts and word count. [See their exchange in Portuguese](docs/screens/team-handoff.png). The names and product belong to a test profile. Nothing was published to a store.
 
 ---
 

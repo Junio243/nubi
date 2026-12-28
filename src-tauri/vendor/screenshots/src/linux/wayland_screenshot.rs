@@ -6,7 +6,10 @@ use dbus::{
     message::{MatchRule, SignalArgs},
 };
 use image::RgbaImage;
-use libwayshot::{CaptureRegion, WayshotConnection};
+use libwayshot::{
+    region::{Position, Region},
+    LogicalRegion, Size, WayshotConnection,
+};
 use percent_encoding::percent_decode;
 use std::{
     collections::HashMap,
@@ -170,30 +173,41 @@ fn org_freedesktop_portal_screenshot(
     Ok(rgba_image)
 }
 
-fn wlr_screenshot(
-    x_coordinate: i32,
-    y_coordinate: i32,
-    width: i32,
-    height: i32,
-) -> Result<RgbaImage> {
+fn wlr_screenshot(region: LogicalRegion) -> Result<RgbaImage> {
     let wayshot_connection = WayshotConnection::new()?;
-    let capture_region = CaptureRegion {
-        x_coordinate,
-        y_coordinate,
-        width,
-        height,
-    };
-    let rgba_image = wayshot_connection.screenshot(capture_region, false)?;
-
-    Ok(rgba_image)
+    // libwayshot uses image 0.25, while screenshots exposes image 0.24.
+    let pixels = wayshot_connection.screenshot(region, false)?.into_rgba8();
+    RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.into_raw())
+        .ok_or_else(|| anyhow::anyhow!("invalid Wayland RGBA frame"))
 }
 
 // TODO: 失败后尝试删除文件
-pub fn wayland_screenshot(x: i32, y: i32, width: i32, height: i32) -> Result<RgbaImage> {
+pub fn wayland_screenshot(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> Result<RgbaImage> {
+    anyhow::ensure!(
+        width > 0 && height > 0 && scale.is_finite() && scale > 0.0,
+        "invalid capture area"
+    );
+    // wlroots accepts compositor coordinates. GNOME and the portal use device pixels.
+    let logical = LogicalRegion {
+        inner: Region {
+            position: Position { x, y },
+            size: Size { width, height },
+        },
+    };
+    let x = (x as f32 * scale) as i32;
+    let y = (y as f32 * scale) as i32;
+    let width = (width as f32 * scale) as i32;
+    let height = (height as f32 * scale) as i32;
     let conn = Connection::new_session()?;
 
     // TODO: work out if compositor is wlroots before attempting anything else
     org_gnome_shell_screenshot(&conn, x, y, width, height)
         .or_else(|_| org_freedesktop_portal_screenshot(&conn, x, y, width, height))
-        .or_else(|_| wlr_screenshot(x, y, width, height))
+        .or_else(|_| wlr_screenshot(logical))
 }

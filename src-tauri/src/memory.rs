@@ -1249,11 +1249,23 @@ impl CognitiveMemoryManager {
     ) -> NubiResult<Vec<CognitiveMemory>> {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
-        let mut push = |out: &mut Vec<CognitiveMemory>, memory: CognitiveMemory| {
+        let mut push = |out: &mut Vec<CognitiveMemory>, mut memory: CognitiveMemory| {
             if memory.supersedes.is_some() {
                 return;
             }
             if seen.insert(memory.id.clone()) {
+                // Work on a prompt-only copy. Older versions saved complete web
+                // responses and even nested recall results after this delimiter.
+                if matches!(memory.category.as_str(), "execution.success" | "execution.failure") {
+                    if let Some(end) = memory.content.find(" | Outcome: ") {
+                        memory.content.truncate(end);
+                    }
+                }
+                memory.content = memory.content.chars().take(1200).collect();
+                // recall serializes the entire row. Do not echo old error logs,
+                // task metadata or additional copies of text back to the model.
+                memory.metadata = Value::Null;
+                memory.summary = None;
                 out.push(memory);
             }
         };
@@ -1427,22 +1439,34 @@ impl CognitiveMemoryManager {
         &self,
         task_description: &str,
         tools_used: &[String],
-        outcome: &str,
-        success: bool,
-        error: Option<&str>,
+        failure: Option<&NubiError>,
         agent_id: Option<&str>,
         room_id: Option<&str>,
     ) -> NubiResult<CognitiveMemory> {
+        // The caller verifies tool results. Never infer success from words on
+        // a web page, or save stdout, credentials or provider error bodies.
+        crate::storage::reject_secret(task_description)?;
+        let task_description: String = task_description.chars().take(320).collect();
+        let success = failure.is_none();
+        let error = failure.map(|e| match e {
+            NubiError::Network(_) => "network unavailable",
+            NubiError::PermissionDenied(_) | NubiError::Security(_) => "access denied",
+            NubiError::NotFound(_) => "resource missing",
+            NubiError::Validation(_) => "validation failed",
+            NubiError::Provider(_) => "provider failure",
+            NubiError::Cancelled => "cancelled",
+            _ => "tool failure",
+        });
         let pattern_type = if success { "success" } else { "failure" };
         let content = format!(
-            "{} pattern: {} | Tools: {} | Outcome: {}",
+            "{} pattern: {} | Tools: {} | Status: {}",
             pattern_type,
             task_description,
             tools_used.join(", "),
-            outcome
+            error.unwrap_or("verified")
         );
         
-        let verified = success && outcome_looks_verified(outcome);
+        let verified = success;
         let tags = vec![
             "learned-pattern".to_string(),
             pattern_type.to_string(),
@@ -1880,16 +1904,6 @@ impl CognitiveMemoryManager {
     }
 }
 
-fn outcome_looks_verified(outcome: &str) -> bool {
-    let lower = outcome.to_lowercase();
-    lower.contains("verified")
-        || lower.contains("✓")
-        || lower.contains("\"exit\":0")
-        || lower.contains("exit 0")
-        || lower.contains("ok")
-        || !outcome.trim().is_empty() && !lower.contains("failed") && !lower.contains("denied")
-}
-
 fn normalize_memory_text(value: &str) -> String {
     value
         .to_lowercase()
@@ -2083,6 +2097,35 @@ mod tests {
         assert_eq!(MemoryType::from_str("semantic"), Some(MemoryType::Semantic));
         assert_eq!(MemoryType::from_str("procedural"), Some(MemoryType::Procedural));
         assert_eq!(MemoryType::from_str("invalid"), None);
+    }
+
+    #[test]
+    fn tool_lessons_preserve_legacy_rows_without_replaying_payloads() {
+        let tmp = tempdir().unwrap();
+        let workspaces = crate::workspace::WorkspaceManager::new(tmp.path()).unwrap();
+        let db = std::sync::Arc::new(crate::storage::Database::open(&tmp.path().join("nubi.sqlite"), &workspaces).unwrap());
+        let manager = CognitiveMemoryManager::new(db.clone(), None);
+        let legacy = format!("success pattern: localizar | Tools: browser | Outcome: {}", "nuvem ".repeat(16000));
+        let saved = manager.store_memory(
+            MemoryType::Procedural, "execution.success", &legacy, vec!["verified".into()],
+            6, MemorySource::Learned, None, None, None, None, 0.8, vec![],
+            json!({"old_result":"private payload"}),
+        ).unwrap();
+        let prompt = manager.memories_for_prompt("localizar", None, 8).unwrap();
+        let lesson = prompt.iter().find(|m| m.id == saved.id).unwrap();
+        assert_eq!(lesson.content, "success pattern: localizar | Tools: browser");
+        assert!(lesson.metadata.is_null());
+        let original: String = db.with_conn(|conn| Ok(conn.query_row(
+            "SELECT content FROM cognitive_memories WHERE id=?1", params![saved.id], |row| row.get(0),
+        )?)).unwrap();
+        // store_memory trims surrounding whitespace at insertion time.
+        assert!(original == saved.content && original == legacy.trim_end());
+        let failed = manager.learn_from_execution(
+            "ler página", &["browser".into()], Some(&NubiError::Provider("private payload".into())),
+            None, None,
+        ).unwrap();
+        assert!(!serde_json::to_string(&failed).unwrap().contains("private payload"));
+        assert!(failed.tags.iter().any(|t| t == "avoid"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import * as T from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { furnishRoom } from "./roomDecor";
 import { sculptCompanion, type CompanionRig, type Look3D } from "./companion3d";
 import type { RoomMood, RoomMoodState } from "../hooks/useRoomLife";
 
@@ -324,7 +325,8 @@ export function mountRoomEnvironment(
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(40, 1, 0.1, 45);
   camera.position.set(0, 1.85, 5.45);
-  camera.lookAt(0, 0.62, -0.8);
+  camera.lookAt(0, 0.81, -0.8);
+  const setDecorLighting = furnishRoom(scene);
 
   // Subtle soft studio reflection environment (safe fallback if unsupported).
   let envRT: T.WebGLRenderTarget | null = null;
@@ -649,6 +651,7 @@ export function mountRoomEnvironment(
     const dark = document.documentElement.dataset.theme === "dark";
     if (dark === appliedDark) return;
     appliedDark = dark;
+    setDecorLighting(dark);
     scene.background = new T.Color(dark ? "#221b38" : "#e8dcf7");
     wallMat.color.set(dark ? "#352c54" : "#ebe0fa");
     baseboardMat.color.set(dark ? "#4b3831" : "#cca67e");
@@ -679,6 +682,7 @@ export function mountRoomEnvironment(
     height = nextHeight;
     renderer.setSize(width, height, false);
     camera.aspect = width / Math.max(height, 1);
+    camera.fov = T.MathUtils.clamp(46 - camera.aspect * 3.2, 33, 44);
     camera.updateProjectionMatrix();
   };
 

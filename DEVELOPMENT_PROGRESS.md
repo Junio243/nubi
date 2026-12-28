@@ -1,5 +1,43 @@
 # Nubi — diário de engenharia
 
+## 28/12/2026 · memória e empacotamento
+
+Três lições do perfil de teste somavam 280 mil caracteres com páginas inteiras e resultados de recall. Isso esgotava o contexto antes da primeira ação. A recuperação agora remove as antigas saídas da cópia enviada ao modelo e limita cada registro cognitivo a 1.200 caracteres. O SQLite original é preservado. Novas lições guardam o plano resumido, a ferramenta e o estado, sem saída bruta. Consultar a memória deixou de criar outra lição.
+
+A CI de c1eb605 passou nos três sistemas e na auditoria. O empacotamento 13 parou por divergência entre JS e Rust nas notificações. As duas dependências agora usam 2.5.1. Build web e auditoria npm de produção passaram. Revalidar os pacotes antes de qualquer publicação. Não substituir a versão pública 1.0.0.
+
+## 27/12/2026 · validação da candidata após a 1.0.0
+
+O [PR 30](https://github.com/Junio243/nubi/pull/30) permanece em rascunho. Os testes usaram perfis isolados. A tag pública 1.0.0 permanece intacta.
+
+- O Codex CLI respondeu à rotina criada por conversa e aprovada pelo usuário de teste. O disparo das 19h14 de Brasília ocorreu às 19h14min27s e devolveu `ROTINA-NUBI-27-OK`. A rotina foi desativada após o teste.
+- Em um único pedido, o agente recuperou o nome Lia após reinício, consultou a documentação de assert do Node, leu o arquivo e executou soma.cjs com saída 55 e código zero. [Captura](docs/screens/tools.png).
+- A IA propôs a equipe Papel & Carinho. Após revisão com ferramentas restritas, Lili delegou ao Tico a conferência dos fatos e do limite de 18 palavras. Os dois usaram o mesmo provedor. [Conversa](docs/screens/team-handoff.png) e [casa](docs/screens/casa.png).
+- Uma tarefa pausada e retomada com provedor local controlado manteve o identificador no SQLite e não duplicou a mensagem inicial. Falta repetir com provedor externo.
+- Dois pedidos de execução no terminal foram dados como concluídos sem chamada. O commit 2ad46fd exige resultado verificável para pedidos reconhecidos. No ensaio controlado, só texto e comando com erro terminaram como falha. Uma nova tentativa bem-sucedida gerou um comprovante. Com Codex CLI, em uma sala nova, Caju recebeu MODULE_NOT_FOUND de Node, tentou o cálculo direto e verificou 42. Na sala original, o pedido ainda parou sem chamada. Investigar a estimativa de contexto e melhorar a mensagem de limite.
+- Atualizamos o caminho das notificações para zbus 6.9 e o da captura para libwayshot 0.10. A auditoria local passou sem as três exceções históricas. Restam avisos de manutenção de chrono e fxhash. O cenário Playwright com três aprovações chegou ao limite global de 45 segundos no Ubuntu. Recebeu o mesmo prazo estendido dos fluxos longos, sem alterar as asserções.
+- Antes de promover, conferir a CI e os sete pacotes da nova execução, validar instalação e atualização nativas com dados anteriores, assinatura, notificações e captura Wayland em telas com escala, matriz de conectores, permissões e recuperação em conversas extensas. No perfil de testes do Windows, preservar a instalação existente.
+
+## Depois da 1.0.0 · filhotes de pelúcia e testes de uso real
+
+A [v1.0.0](https://github.com/Junio243/nubi/releases/tag/v1.0.0) já estava publicada ao retomar a branch a partir de 952e8eb. Os nove arquivos da release conferiram com SHA256SUMS.txt. As mudanças abaixo pertencem à branch feat/nubi-cloud-companion, fora desses pacotes. Os registros anteriores descrevem etapas históricas.
+
+- O primeiro estudo de volume em 755a50a foi substituído após a avaliação visual. A nova família tem focinhos, orelhas próprias, patinhas, pelo tridimensional nos retratos maiores e reações ao carinho por toque ou teclado. A nuvem mantém a antena em forma de coração. O cenário usa móveis e luminárias modelados em Three.js.
+- No Windows, um perfil isolado do daemon respondeu ao teste de conversa via Codex CLI. Lia foi reconhecida em nova sala após reinício. O agente criou soma.cjs com uma asserção e rodou o arquivo. Uma segunda execução independente retornou 55 e Lia. A ação intelligent_navigate foi verificada na consulta a https://nodejs.org/api/assert.html. Eram turnos separados.
+- No dia 25/12/2026 a rotina criada no chat com aprovação única para 21h disparou às 21h00min11s de Brasília. O provedor indicou limite de uso. A rotina de teste foi desativada. Ainda falta observar a resposta completa após um disparo automático.
+- O pacote Linux foi extraído no Ubuntu 24.04 via WSL. Após disponibilizar as bibliotecas de indicador no perfil de teste, abriu o banco e executou a consolidação. O primeiro banco estava vazio nas tabelas de agentes, salas, rotinas e fluxos. Isso não comprova uma instalação do sistema. Faltam instalação nativa do MSI, teste de macOS e atualização com dados anteriores.
+- O primeiro teste Windows detectou que o botão do terminal usava LF no ConPTY. Agora envia Enter e espera a sessão ficar pronta. O teste exige o resultado calculado por um processo Node. O ensaio seguinte passou nesse ponto e falhou ao esperar a criação de equipe com provedor automático.
+- Pendências de aceitação incluem colaboração real com vários agentes, interrupção e retomada de uma tarefa em execução, recuperação após erro de ferramenta, uso de memória, navegador e terminal no mesmo pedido, matriz de provedores e conectores, revisão de permissões e teste dos pacotes assinados. Uma execução manual não substitui um disparo agendado. Não promover os novos binários enquanto houver lacunas críticas.
+
+### Evidências de 26/12/2026
+
+- [PR 30](https://github.com/Junio243/nubi/pull/30) em revisão. Commits 18e1bb0 e 3119633 para filhotes, Enter no terminal, saída por agente e prévia local de equipes. A correção e21219a passou no [CI das três plataformas e auditoria](https://github.com/Junio243/nubi/actions/runs/51887327637).
+- Build local de produção e compilação do daemon aprovados. No Windows, 55 testes Vitest em 14 arquivos e três testes do navegador Chromium passaram. Duas execuções completas do Playwright com o daemon recompilado passaram em oito de oito cenários, a última após o ajuste dos fones. O limite local por cenário foi 100 segundos. A configuração de provedor no teste usa um catálogo local controlado. A equipe de loja usa a opção explícita de proposta local. Nenhum desses dois casos comprova uma resposta de modelo externo.
+- No Chrome com movimento reduzido, o modo profissional persistiu após recarga. Os 13 painéis abriram em português a 1360 × 820 sem erro de página nem rolagem horizontal do documento. A conferência não cobre cada ação de cada integração.
+- As capturas em docs/screens mostram a interface conectada ao daemon, com perfis descartáveis. A imagem companions.png compara os modelos renderizados isoladamente. A v1.0.0 pública permanece intacta. As compilações de teste da branch ficam nos artefatos do Actions com versão separada.
+- No CI de push 51887323224 a verificação de vários painéis atingiu 45 segundos após conferir o arquivo no disco e antes da negativa de sobrescrita. O CI do PR passou no mesmo commit. O teste longo agora usa test.slow() para cobrir todo o fluxo sem mudar as asserções. A [candidata 10](https://github.com/Junio243/nubi/actions/runs/51888207445) usa e601734. Os ajustes posteriores de teste e documentação não alteram o binário.
+- Na próxima etapa, verificar a opção de idioma nas mensagens de ativação de equipe, conferir instalação e atualização no Windows e no macOS, e repetir a rotina com cota disponível. Não atribuir à prévia local uma colaboração entre modelos externos.
+
 ## 1.0.0 · 25/12/2026 · em validação de CI para release estável
 
 Branch `feat/nubi-beta9-living-room`, [PR 29](https://github.com/Junio243/nubi/pull/29), base `430f7d8`. Última release pública: `v0.1.0-beta.6`.

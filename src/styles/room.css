@@ -68,22 +68,13 @@
   z-index: 0;
 }
 .room-live {
-  position: absolute;
-  z-index: 2;
-  left: 16px;
-  top: 14px;
   margin: 0;
-  max-width: calc(100% - 32px);
-  padding: 5px 13px;
-  border-radius: 16px;
-  background: var(--bg-surface);
+  padding: 7px 12px 0;
+  text-align: center;
   color: var(--text-secondary);
   font-size: 0.76rem;
   font-weight: 600;
-  box-shadow: 0 3px 10px #5a36661f;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .home-mode-bar {
   display: flex;

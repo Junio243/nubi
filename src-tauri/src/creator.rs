@@ -77,7 +77,11 @@ pub async fn generate_team_blueprint(
     let mcp_servers = core.db.list_mcp_servers()?;
     let is_pt = req.locale.to_lowercase().starts_with("pt");
 
-    let chosen_provider = pick_provider(&providers, req.provider_id.as_deref());
+    // An explicit local preview must never use the automatic provider fallback.
+    let chosen_provider = match req.provider_id.as_deref() {
+        Some("local-template") => None,
+        selected => pick_provider(&providers, selected),
+    };
 
     if let Some(provider) = chosen_provider {
         let model = req

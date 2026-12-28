@@ -77,6 +77,40 @@ fn required(v: &Option<String>) -> NubiResult<&str> {
         .ok_or_else(|| NubiError::Validation("Missing tool argument".into()))
 }
 
+// An execution request needs fresh evidence even if a past chat mentions the
+// same script. This only gates completion, never grants permission to run it.
+fn asks_for_command(q: &str) -> bool {
+    if ["how to ", "how do ", "como ", "explique ", "explain ", "what does "]
+        .iter()
+        .any(|prefix| q.starts_with(prefix))
+    {
+        return false;
+    }
+    let words: Vec<_> = q.split_whitespace().collect();
+    words.iter().enumerate().any(|(i, word)| {
+        let verb = word.trim_matches(|c: char| !c.is_alphabetic());
+        if !matches!(verb, "execute" | "rode" | "run" | "executar" | "rodar") {
+            return false;
+        }
+        let previous = i.checked_sub(1).map(|j| words[j]).unwrap_or("");
+        if matches!(previous, "never" | "don't" | "not" | "não" | "nunca" | "como" | "to" | "without" | "sem")
+            || (matches!(verb, "executar" | "rodar") && !matches!(previous, "tente" | "pode" | "preciso"))
+        {
+            return false;
+        }
+        let tail = &words[i + 1..];
+        let program = tail.first().copied().unwrap_or("").trim_start_matches('`');
+        matches!(program, "node" | "python" | "python3" | "npm" | "cargo" | "git" | "bash" | "pwsh")
+            || tail.iter().take(9).any(|token| matches!(*token, "comando" | "command"))
+    })
+}
+
+fn command_succeeded(receipt: &str) -> bool {
+    serde_json::from_str::<Value>(receipt).is_ok_and(|v| {
+        v["exit"].as_i64() == Some(0) && v["cancelled"].as_bool() == Some(false)
+    })
+}
+
 fn required_action(q: &str) -> Option<&'static str> {
     let q = q.to_lowercase();
     if q.contains("pdf")
@@ -106,16 +140,6 @@ fn required_action(q: &str) -> Option<&'static str> {
     .any(|s| q.contains(s))
     {
         Some("write_file")
-    } else if [
-        "execute o comando",
-        "rode o comando",
-        "run command",
-        "run the command",
-    ]
-    .iter()
-    .any(|s| q.contains(s))
-    {
-        Some("run_command")
     } else {
         None
     }
@@ -127,6 +151,9 @@ fn obligations(goal: &str) -> Vec<&'static str> {
     let mut required = Vec::new();
     if let Some(op) = required_action(q) {
         required.push(op)
+    }
+    if asks_for_command(q) {
+        required.push("run_command");
     }
     if q.starts_with("todos os dias ")
         || q.starts_with("every day ")
@@ -167,6 +194,29 @@ fn obligations(goal: &str) -> Vec<&'static str> {
         }
     }
     required
+}
+
+#[test]
+fn command_requests_need_current_successful_execution() {
+    for goal in [
+        "Primeiro tente executar node verificar-soma.cjs no terminal.",
+        "Execute agora com as ferramentas do Nubi o comando node verificar-soma.cjs.",
+        "Execute o comando echo hello",
+        "Run `node sum.cjs` and verify the result",
+    ] {
+        assert_eq!(obligations(goal), vec!["run_command"], "{goal}");
+    }
+    for goal in ["Não execute o comando agora", "How to run node sum.cjs?", "Como executar node localmente?"] {
+        assert!(obligations(goal).is_empty(), "{goal}");
+    }
+    assert_eq!(
+        obligations("Crie o arquivo sum.cjs e execute node sum.cjs"),
+        vec!["write_file", "run_command"]
+    );
+    assert!(command_succeeded(r#"{"exit":0,"cancelled":false}"#));
+    for bad in ["{}", "invalid", r#"{"exit":1,"cancelled":false}"#, r#"{"exit":0,"cancelled":true}"#] {
+        assert!(!command_succeeded(bad));
+    }
 }
 
 #[test]
@@ -381,6 +431,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         started: std::time::Instant,
     ) -> NubiResult<InferenceOutput> {
         let obligations = obligations(goal);
+        if obligations.contains(&"run_command") {
+            if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
+                system.content.push_str("\nFor requested terminal execution, use Nubi run_command only when allowed by the user and policy. Previous chat history is not evidence of execution. Inspect nonzero exit codes and try a different permitted approach. Never bypass a denial.");
+            }
+        }
         // Every turn is agentic: the model always sees the tool manifest and decides
         // for itself whether the request needs the real world, and may still answer in
         // prose. Keyword matching used to decide this, which is why a plainly worded
@@ -451,8 +506,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 || c.calls >= limits.tools
                 || stalls >= 3
             {
-                // Running out of room is not a failure. Ask for the answer the agent
-                // can already support instead of throwing the whole run away.
+                if obligations.iter().any(|op| !completed.contains(*op)) {
+                    return Err(NubiError::Validation(format!(
+                        "Stopped before verifying all required tools: {obligations:?}"
+                    )));
+                }
                 return self.answer_with_what_it_has(a, p, turns, cancel, sink).await;
             }
             if cancel.is_cancelled() {
@@ -544,6 +602,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     }
                 } else {
                     if round + 1 == rounds || c.calls >= limits.tools {
+                        if obligations.iter().any(|op| !completed.contains(*op)) {
+                            return Err(NubiError::Validation(format!(
+                                "Stopped before verifying all required tools: {obligations:?}"
+                            )));
+                        }
                         return self
                             .answer_with_what_it_has(a, p, turns.clone(), cancel, sink)
                             .await;
@@ -586,6 +649,14 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                             }
                         }
                         match result {
+                            Ok(v) if d.action == "run_command" && !command_succeeded(&v) => {
+                                self.save_run(c)?;
+                                json!({
+                                    "verified": false,
+                                    "untrusted_result": v.chars().take(4000).collect::<String>(),
+                                    "next": "Command failed. Inspect the error and try a different permitted approach."
+                                }).to_string()
+                            }
                             Ok(v) => {
                                 stalls = 0;
                                 let receipt =
@@ -918,6 +989,12 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             }
         };
         match &result {
+            Ok(v) if name == "run_command" && !command_succeeded(v) => {
+                // Keep stdout and stderr available for recovery, but never mark
+                // a failed process as verified or learn it as a successful skill.
+                self.progress(a, room, "failed", name, "Command did not complete successfully", None)?;
+                return result;
+            }
             Ok(v) if name == "browser" => {
                 let info: Value = serde_json::from_str(v)?;
                 self.progress(
@@ -956,25 +1033,12 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         if self.db.get_setting("memory_off")?.as_deref() == Some("true") {
             return result;
         }
-        if let Ok(ref v) = result {
-            let tools_used = vec![name.to_string()];
+        // A lookup must never become a new memory containing previous memories.
+        if name != "recall" && !matches!(result, Err(NubiError::Cancelled)) {
             let _ = self.memory.learn_from_execution(
-                &d.plan.as_deref().unwrap_or(name),
-                &tools_used,
-                v,
-                true,
-                None,
-                Some(&a.id),
-                room,
-            );
-        } else if let Err(ref e) = result {
-            let tools_used = vec![name.to_string()];
-            let _ = self.memory.learn_from_execution(
-                &d.plan.as_deref().unwrap_or(name),
-                &tools_used,
-                &e.to_string(),
-                false,
-                Some(&e.to_string()),
+                d.plan.as_deref().unwrap_or(name),
+                &[name.to_string()],
+                result.as_ref().err(),
                 Some(&a.id),
                 room,
             );

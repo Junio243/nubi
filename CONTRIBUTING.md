@@ -66,6 +66,10 @@ Provider calls have a few rules that keep slow models usable and failures unders
 - Protocol behaviour is tested in `providers/tests.rs` against local mock servers; add a test for any new wire behaviour.
 - Messages from the backend are written in English. The UI wraps them in translated text and adds translated actions.
 
+## Testing the companions
+
+Use an empty disposable profile and a loopback gateway. Capture first access before creating any agents. Check both languages, keyboard greeting, reduced motion, the light and dark room, and professional mode. Label test teams in screenshots. Keep live provider checks separate from local template tests.
+
 ## Pull Request Checklist
 
 - [ ] `cargo test` passes with zero warnings or errors.

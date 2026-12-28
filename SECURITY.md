@@ -76,6 +76,10 @@ Desktop installers produced during the `0.1.0-beta.x` experimental beta are **no
 - **Windows (PowerShell):** `Get-FileHash -Algorithm SHA256 .\Nubi_*.msi`
 - **macOS / Linux:** `shasum -a 256 -c SHA256SUMS.txt` (or `sha256sum -c SHA256SUMS.txt`)
 
+## Test profiles
+
+Keep gateway tokens and provider credentials out of screenshots, traces, issue reports and test fixtures. A local test profile may still detect a signed-in CLI. Select the local template when a team preview must stay on the device.
+
 ## Reporting a Vulnerability
 
 Please **do not** open a public issue for a security problem. Use GitHub's private vulnerability reporting instead: open the repository, go to **Security → Report a vulnerability** (or https://github.com/Junio243/nubi/security/advisories/new), and include steps to reproduce and impact. As a secondary private channel, you can email **[contato@alxia.me](mailto:contato@alxia.me)**. Reports reach the maintainers directly and are not visible to anyone else. We aim to acknowledge reports within 48 hours.

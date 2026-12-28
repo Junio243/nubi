@@ -29,7 +29,7 @@
   <a href="CONTRIBUTING.md">Contribuir</a>
 </p>
 
-> **Aviso de lançamento:** O Nubi `v1.0.0` é mantido pela Alxia e validado com testes desktop, E2E, navegador, memória e provedor real. **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
+> **Aviso de lançamento:** A versão publicada é o [Nubi v1.0.0](https://github.com/Junio243/nubi/releases/tag/v1.0.0). Os filhotes de pelúcia abaixo são uma prévia da próxima atualização. **Os instaladores desktop ainda não possuem assinatura digital** — o Windows SmartScreen e o macOS Gatekeeper podem exibir alertas, e os builds de macOS não são notarizados. Sempre verifique os arquivos baixados com o `SHA256SUMS.txt` anexado à release.
 
 ---
 
@@ -39,15 +39,25 @@ Uma instalação nova começa completamente vazia — sem agentes fictícios, sa
 
 No modo **equilibrado** (padrão), leituras locais, novos arquivos no workspace, comandos no sandbox e leitura de páginas públicas rodam sem interrupções; **ações sensíveis, envios externos, sobrescritas, agendamentos e comandos destrutivos sempre pedem confirmação**. Aprovações no chat valem uma vez; em **Governança & Memória** você gerencia permissões persistentes e revogáveis para ferramentas rotineiras. Veja [permissões e limites](docs/goal-execution.md).
 
+### Conheça os filhotes · prévia em desenvolvimento
+
+Clique no Nubi ou pressione Enter com o retrato em foco. Ele aproxima as patinhas e reage ao carinho. Isso funciona localmente antes de conectar um provedor. As capturas mostram a versão em desenvolvimento. Os moradores da casa foram criados para os testes. Um perfil novo começa vazio.
+
+![Primeiro encontro com o Nubi](docs/screens/first-run-pt.png)
+
+[Carinho no Nubi](docs/screens/greeting.png) · [Veja os modelos 3D](docs/screens/companions.png)
+
 ## Casa 3D Viva e Companheiros Colecionáveis
 
 O WebGL 2 renderiza uma casa 3D fechada e aconchegante com piso de madeira, janela em arco com céu dinâmico (nuvens no modo Claro, estrelas e lua no modo Escuro), sombras suaves, mesas com monitores que acendem durante o trabalho, estante, planta, abajur e almofadas — junto de dez espécies colecionáveis articuladas com patinhas e personalidades próprias.
 
-![Casa 3D aconchegante — tema claro](docs/screens/room.png)
+![Nubi comemora uma tarefa concluída ao lado de Lili e Tico](docs/screens/casa.png)
 
 Passe o mouse, clique ou dê duplo clique em um personagem diretamente dentro da casa 3D para selecionar ou abrir o chat. Arraste os retratos abaixo (ou use Alt + Esquerda/Direita) para reorganizar. O **Modo profissional** oferece uma visão minimalista sem o ambiente virtual, e computadores sem WebGL mantêm retratos vetoriais.
 
-[Primeiro acesso](docs/screens/first-run.png) · [Tema escuro](docs/screens/night.png) · [Ação verificada no chat](docs/screens/verified.png)
+[Primeiro acesso](docs/screens/first-run-pt.png) · [Tema escuro](docs/screens/night.png) · [Memória, pesquisa e terminal no mesmo pedido](docs/screens/tools.png)
+
+No teste de uma loja de papelaria, o Nubi propôs a equipe **Papel & Carinho**. A Lili escreveu a descrição de um caderno e pediu ao Tico para conferir os dados e o limite de palavras. [Veja a revisão real no chat](docs/screens/team-handoff.png). Os nomes e o produto são de um perfil de teste. Nada foi publicado na loja.
 
 ---
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Require a successful command result before completing recognized terminal requests. Keep nonzero exits available for recovery and exclude them from successful procedures.
+- Update Linux notifications and Wayland capture dependencies. Remove the three previous RustSec exceptions for the screenshot stack.
+- Give Nubi and four animal companions sculpted muzzles, soft ears and a short fleece coat. Greet Nubi by pointer or keyboard on first access.
+- Add a reading nook, cat cushion and hanging lights to the 3D home. Keep the activity description clear of the scene.
+- Serialize terminal sessions on remount, submit Enter to ConPTY, and limit output to the selected workspace.
+
 ## 1.0.0
 
 - **Cozy 3D Living House & Collectible Companions:** rebuilt the enclosed 3D house (`room3d.ts`) with hardwood plank floor, baseboard, arched day/night window (clouds in Light mode, stars and moon in Dark mode), soft PCF shadows, ACES Filmic tone mapping, desk workstations with active screen textures, bookshelf, plant, glowing floor lamp, cushions, and interactive raycasting (hover, click to select, double-click to chat). Upgraded all walking 3D companion species (`companion3d.ts`) with plush feet and fixed a WebGL2 context leak in `NubiMascot.tsx` that caused blank sidebar/chat portraits.

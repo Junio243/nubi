@@ -189,6 +189,8 @@ const ptBR = {
     intro:
       "Vamos começar com uma tarefa sua. Você pode revisar tudo antes de enviar a primeira mensagem.",
     nickname: "Como posso chamar você?",
+    greet: "Faça um carinho no Nubi",
+    greeted: (name: string) => name ? `Oi, ${name}! Que bom te conhecer.` : "Adorei o carinho!",
     optional: "Opcional · salvo se a memória estiver ligada",
     tools: "Ferramentas disponíveis incluem memória, arquivos, navegador, terminal, rotinas e equipe. Você pode ajustar as permissões em Agentes.",
     question: "Com o que posso ajudar primeiro?",
@@ -226,6 +228,7 @@ const ptBR = {
       "Ex: Quero uma equipe de IAs para administrar minha loja virtual, responder clientes com carinho, escrever descrições de produtos e sugerir promoções toda semana.",
     providerLabel: "Usar provedor de IA (opcional)",
     autoProvider: "Automático (melhor provedor disponível)",
+    localTemplate: "Usar modelo local de equipe, sem enviar o objetivo a uma IA",
     generate: "Gerar equipe com IA",
     generatingTitle: "Imaginando sua nova equipe...",
     generatingHint: "Escolhendo nomes, avatares, personalidades, memórias iniciais e rotinas colaborativas.",
@@ -659,6 +662,8 @@ const en: typeof ptBR = {
     intro:
       "Let's start with something you want to get done. You can review everything before sending your first message.",
     nickname: "What should I call you?",
+    greet: "Give Nubi a little pat",
+    greeted: (name: string) => name ? `Hi, ${name}! Lovely to meet you.` : "That tickles!",
     optional: "Optional · saved if memory is on",
     tools: "Tools include memory, files, browser, terminal, schedules and team management. You can adjust permissions in Agents.",
     question: "What can I help with first?",
@@ -696,6 +701,7 @@ const en: typeof ptBR = {
       "E.g. I want an AI team to run my online store, reply kindly to customers, write product descriptions, and suggest weekly promotions.",
     providerLabel: "Use AI provider (optional)",
     autoProvider: "Automatic (best available provider)",
+    localTemplate: "Use a local team template without sending the goal to AI",
     generate: "Generate team with AI",
     generatingTitle: "Imagining your new team...",
     generatingHint: "Picking names, avatars, personalities, starter memories, and collaborative routines.",

@@ -47,7 +47,15 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
+          # Keep preview bundles distinct from already published stable installers.
           args=()
+          if [[ $(node -p 'require("./package.json").version') =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            base="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+            patch="${BASH_REMATCH[3]}"
+            preview="$base.$((patch + 1))-rc.$GITHUB_RUN_NUMBER"
+            wix="$base.$patch.$GITHUB_RUN_NUMBER"
+            args+=(--config "$(printf '{"version":"%s","bundle":{"windows":{"wix":{"version":"%s"}}}}' "$preview" "$wix")")
+          fi
           if [[ -n "$TARGET" ]]; then args+=(--target "$TARGET"); fi
           npm run tauri -- build "${args[@]}"
       - uses: actions/upload-artifact@v4
