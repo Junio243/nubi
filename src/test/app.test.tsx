@@ -67,6 +67,8 @@ vi.mock("../api/bridge", () => {
           return starterProviders;
         case "list_rooms":
           return starterRooms;
+        case "personal_room":
+          return { ...starterRooms[0], id:"personal", title:"Nubi", kind:"direct", goal:"" };
         case "get_token_usage":
           return {
             totalPromptTokens: 120,

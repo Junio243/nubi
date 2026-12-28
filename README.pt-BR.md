@@ -37,9 +37,15 @@
 
 Uma instalação nova começa completamente vazia — sem agentes fictícios, salas falsas ou automações predefinidas. O **Nubi** se apresenta, pergunta como pode chamar você (opcional) e o que deseja alcançar primeiro, guia a conexão com um provedor de IA e permite revisar seu primeiro companheiro antes de enviar qualquer mensagem.
 
-No modo **equilibrado** (padrão), leituras locais, novos arquivos no workspace, comandos no sandbox e leitura de páginas públicas rodam sem interrupções; **ações sensíveis, envios externos, sobrescritas, agendamentos e comandos destrutivos sempre pedem confirmação**. Aprovações no chat valem uma vez; em **Governança & Memória** você gerencia permissões persistentes e revogáveis para ferramentas rotineiras. Veja [permissões e limites](docs/goal-execution.md).
+Na versão em desenvolvimento, **Conversar com Nubi** abre a conversa pessoal após a configuração inicial. Escreva seu pedido, por exemplo *“Todos os dias às 8h, prepare meu relatório”*. Confira a ação e o horário antes de aprovar. A execução depende do aplicativo em funcionamento e de uma conexão de IA disponível. Você também pode negar o pedido.
+
+A aprovação simples vale uma vez. Quando disponível, **Aprovar e permitir rotina** também concede acesso futuro àquela ferramenta dentro da política vigente. Revise e revogue em **Avançado → Governança & Memória**. [Consulte as permissões e limitações](docs/goal-execution.md).
+
+A casa fica na **Central Nubi**. Em **Conversas & Salas** você pode trocar de sala e revisar a memória. Em **Avançado**, o criador de equipes mantém a proposta ao mudar de painel durante a mesma sessão. Se a geração usar uma sugestão local, a tela informa a origem antes da ativação.
 
 ### Conheça os filhotes · prévia em desenvolvimento
+
+[Conversa pessoal](docs/screens/chat-pessoal.png) · [Aprovação de uma rotina](docs/screens/chat-aprovacao.png)
 
 Clique no Nubi ou pressione Enter com o retrato em foco. Ele aproxima as patinhas e reage ao carinho. Isso funciona localmente antes de conectar um provedor. As capturas mostram a versão em desenvolvimento. Os moradores da casa foram criados para os testes. Um perfil novo começa vazio.
 

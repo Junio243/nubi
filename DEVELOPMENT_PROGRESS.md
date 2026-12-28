@@ -1,5 +1,27 @@
 # Nubi — diário de engenharia
 
+## 28/12/2026 · conversa pessoal e janelas compactas
+
+[Chat](docs/screens/chat-pessoal.png) · [Aprovação](docs/screens/chat-aprovacao.png) · [Salas](docs/screens/chat-salas.png) · [Novo Agente](docs/screens/chat-agente.png)
+
+Na verificação final em português, o chat exibiu “Aguardando sua aprovação”. A recusa deixou a lista de agendamentos vazia. Nenhum erro JavaScript foi registrado nessa passagem.
+
+Trabalho local na main, sem publicar ou atualizar a instalação do usuário. Perfis de teste isolados, SQLite do usuário intacto. A interface em teste usa o bundle de produção com o daemon Rust no Windows.
+
+| Área | Diagnóstico e resultado |
+| --- | --- |
+| Conversa de entrada | A sala pessoal já existia. A interface agora consulta o vínculo salvo sem criar dados, abre a conversa após o primeiro acesso e reutiliza o agente, modelo e ferramentas dessa sala. Perfis antigos sem vínculo recebem uma opção explícita de abertura. |
+| Rascunhos | Texto do chat pessoal mantido em memória durante a navegação e separado das demais salas. O primeiro pedido precisa de envio explícito. Não há garantia de salvar rascunhos ao fechar o aplicativo. |
+| Chat e aprovações | Revisão de rotinas em linguagem comum, com dados originais expansíveis. Negar um pedido não recomenda reconfigurar a IA. Autorização persistente só aparece nos casos de rotina já suportados. Nenhuma regra de acesso alterada. |
+| Salas | O botão de criar sala sem sala ativa não renderizava o diálogo. O diálogo agora é compartilhado e o perfil sem agentes é direcionado ao primeiro acesso. Memória acessível por botão em larguras menores. |
+| Tela de 1024 × 574 | Antes, a segunda linha do texto de orientação era cortada. O botão de envio não sumiu no ensaio web. O modal ia de y=356 até 862. Após a correção, o compositor termina em y=562 e o modal vai de 18 a 556, com rolagem nos campos e ações fixas. Teste adicional do compositor com três linhas em 800 × 500, 960 × 540 e 1280 × 720. |
+| Agentes | Busca de Zephyr e criação e exclusão de um perfil descartável confirmadas. |
+| Criação de equipe | A saída do painel descartava o estado e o resultado da proposta. O criador agora permanece montado na sessão, mede tempo e identifica a origem da proposta. Em um teste com resposta inválida após 18,5 s, a proposta local ficou disponível para revisão sem ativação. Isso não identifica a causa da espera observada na instalação original. O limite de 120 s no Rust não foi exercitado até o fim. |
+| Integrações | Provedor de teste local, sem depender de contas externas. A conexão a serviço pago, CLIs externas, GitHub autenticado, MCP/ACP, envio a terceiros, acesso remoto pela internet e matriz completa de ferramentas não foram validados nesta rodada. |
+| Limites | Sem instalação ou atualização nativa. O ensaio responsivo usou Chromium e a API real do daemon. Repetir no WebView instalado, com a escala do usuário, antes de considerar o relato nativo encerrado. |
+
+Validação local concluída no bundle web com o daemon. Build Rust e build web passaram. Vitest passou em 58 testes. Playwright passou nos 10 cenários em uma única execução, incluindo primeiro acesso, conversa com provedor controlado, recarga, arquivo e terminal reais, recusa de sobrescrita, criação e ativação de uma equipe local, fluxo local, rotina por conversa, janela compacta e retorno à proposta demorada. Depois dessa execução, foi refinado o rótulo da aprovação pendente e repetido o build web.
+
 ## 28/12/2026 · memória e empacotamento
 
 Três lições do perfil de teste somavam 280 mil caracteres com páginas inteiras e resultados de recall. Isso esgotava o contexto antes da primeira ação. A recuperação agora remove as antigas saídas da cópia enviada ao modelo e limita cada registro cognitivo a 1.200 caracteres. O SQLite original é preservado. Novas lições guardam o plano resumido, a ferramenta e o estado, sem saída bruta. Consultar a memória deixou de criar outra lição.

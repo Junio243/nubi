@@ -37,9 +37,15 @@
 
 A brand-new installation starts completely empty — no fake agents, rooms, or pre-made automations. **Nubi** introduces itself, asks what it can call you (optional) and what you want to achieve first, guides you through connecting an AI provider, and lets you review your first companion before sending a single message.
 
-Try *"Create the file report.md with the text Ready"* or ask for real web research, a software script, or a schedule. In **balanced** autonomy mode (default), routine reads, new workspace writes, sandboxed commands, and public web reads run smoothly without nagging; **sensitive, outbound, external write, overwrite, schedule, and destructive actions always require confirmation**. Chat approvals apply once, while **Governance & Memory** lets you manage persistent, revocable standing grants for routine tools. See [tool permissions and limitations](docs/goal-execution.md).
+In the development build, **Chat with Nubi** opens your personal conversation after setup. Try *“Every day at 8am, prepare my report”*. Check the action and time before approving. A scheduled response requires a running app and an available AI connection. You can also deny the request.
+
+An ordinary approval applies once. Where available, **Approve & allow routine** also grants future access to the tool within the active policy. Review or revoke grants in **Advanced → Governance & Memory**. [Read about tool permissions and limitations](docs/goal-execution.md).
+
+The home and rooms remain accessible from the sidebar. Under **Advanced**, the team creator keeps a proposal when you switch panels in the same session. Local suggestions are identified before activation.
 
 ### Meet the new companions · development preview
+
+[Personal chat](docs/screens/chat-pessoal.png) · [Approving a routine](docs/screens/chat-aprovacao.png) (screenshots in Brazilian Portuguese)
 
 Click Nubi or press Enter while the portrait has focus. The puppy lifts its paws and reacts to your greeting. This works locally before connecting a model. The screenshots show the development build. The four companions in the house were created for testing. A new profile starts empty.
 
