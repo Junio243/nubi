@@ -61,9 +61,17 @@ export async function nubiRpc<T>(
     throw new Error("REMOTE_UNAUTHORIZED");
   }
 
-  const body = await resp.json();
-  if (!resp.ok || !body.ok) {
-    throw new Error(body.error || `Gateway RPC error (${resp.status})`);
+  const raw = await resp.text();
+  let body: { ok?: boolean; data?: T; error?: string } | null = null;
+  if (raw) {
+    try {
+      body = JSON.parse(raw) as { ok?: boolean; data?: T; error?: string };
+    } catch {
+      body = null;
+    }
+  }
+  if (!resp.ok || !body?.ok) {
+    throw new Error(body?.error || `Gateway RPC error (${resp.status})`);
   }
   return body.data as T;
 }
@@ -96,6 +104,9 @@ export interface AgentTurnPayload {
   agentId: string;
   phase: "started" | "completed" | "failed" | "stopped";
 }
+
+/** `coordinator.plan`: live automatic intent routing & mini-helper selection. */
+export type { CoordinatorPlanEvent as CoordinatorPlanPayload } from "../types/nubi";
 
 /** Narrow helpers so panels can match on an event without casting by hand. */
 export function isEvent<T>(ev: NubiRealtimeEvent, topic: string): T | null {

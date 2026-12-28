@@ -605,11 +605,11 @@ let renderer: T.WebGLRenderer | undefined;
 const scene = new T.Scene();
 const camera = new T.PerspectiveCamera(28, 1, 0.1, 20);
 camera.position.set(0, 0.15, 4.4);
-const key = new T.DirectionalLight("#fff3ea", 2.4);
+const key = new T.DirectionalLight("#fff4e8", 2.3);
 key.position.set(-2.4, 3.6, 3.2);
-const rim = new T.DirectionalLight("#d7c4ff", 1.8);
+const rim = new T.DirectionalLight("#cce4ff", 1.45);
 rim.position.set(2.6, 1.4, -2);
-scene.add(key, rim, new T.HemisphereLight("#fff8ff", "#e7c8f2", 1.5));
+scene.add(key, rim, new T.HemisphereLight("#fffaf8", "#e6d4f2", 1.45));
 const thumbnails = new Map<string, HTMLCanvasElement>();
 const frames = new Set<(time: number) => void>();
 let timer: number | undefined;
@@ -662,6 +662,8 @@ export function mountPortrait(canvas: HTMLCanvasElement, look: Look3D) {
     }
     if (!gl) return;
     renderer = new T.WebGLRenderer({ canvas: surface, context: gl, alpha: true, antialias: true });
+    renderer.toneMapping = T.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.04;
     renderer.setSize(384, 384, false);
   }
   const engine = renderer;

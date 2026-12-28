@@ -199,30 +199,17 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 }),
             })
         }
-        "personal_room"=>{
-            if let Some(id)=core.db.get_setting("personal_room")?{
-                if let Ok(r)=core.db.get_room(&id){
-                    if r.agent_ids.first().is_some_and(|id|core.db.get_agent(id).is_ok()){return Ok(json!(r))}
-                }
+        "personal_room" => {
+            if let Some(room) = existing_personal_room(core)? {
+                return Ok(json!(room));
             }
             // Opening the app must never create an agent or select an unrelated room.
             if args.get("existingOnly").and_then(Value::as_bool) == Some(true) {
                 return Ok(Value::Null);
             }
-            let providers=core.db.list_providers(|k|core.vault.has_secret(k))?;
-            // A fresh install must meet Nubi first, not receive a ready-made agent that cannot talk:
-            // the personal room only exists once a provider is actually usable.
-            let p=providers.iter().filter(|p|p.enabled).find(|p|p.last_status=="ready"||p.has_secret)
-                .ok_or_else(||NubiError::Validation("Connect a provider".into()))?;
-            let a=core.db.create_agent(serde_json::from_value(json!({
-                "name":"Nubi","role":"Personal assistant","personality":"Warm, precise, proactive. Ask for clarification when details are missing.",
-                "avatarVariant":"nubi-core","accentColor":"#8B76F6","providerId":p.id,"model":p.default_model,
-                "autonomyLevel":"balanced","allowedTools":["remember_fact","read_file","write_file","terminal_exec","browser_inspect","github_action","github_api","automation","create_team","delegate_task"]
-            }))?,&core.workspaces)?;
-            let r=core.db.create_room(CreateRoomInput{title:"Nubi".into(),kind:"direct".into(),goal:String::new(),agent_ids:vec![a.id]})?;
-            core.db.set_setting("personal_room",&r.id)?;
-            core.emit_event("agents.changed",json!({}));
-            Ok(json!(r))
+            let allow_pending = args.get("allowPending").and_then(Value::as_bool) == Some(true);
+            let room = ensure_personal_room(core, allow_pending)?;
+            Ok(json!(room))
         }
         "temporary_message"=>{
             let agent=core.db.get_agent(&req_str(&args,"agentId")?)?;
@@ -1371,10 +1358,192 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let citations = core.intelligent_browser.generate_citations(&results, max_citations);
             Ok(serde_json::to_value(citations)?)
         }
+        "quick_connect_provider" => {
+            let id = req_str(&args, "id")?;
+            let api_secret = opt_str(&args, "apiSecret").filter(|s| !s.trim().is_empty());
+            let base_url_override = opt_str(&args, "baseUrl").filter(|s| !s.trim().is_empty());
+            let model_override = opt_str(&args, "defaultModel").filter(|s| !s.trim().is_empty());
+            let existing = core.db.get_provider(&id, |k| core.vault.has_secret(k))?;
+            if let Some(ref secret) = api_secret {
+                core.vault
+                    .set_secret(&format!("provider:{id}"), secret.trim())?;
+            }
+            let update = UpdateProviderInput {
+                id: existing.id.clone(),
+                auth_mode: existing.auth_mode.clone(),
+                base_url: base_url_override.unwrap_or_else(|| existing.base_url.clone()),
+                binary_command: existing.binary_command.clone(),
+                default_model: model_override.unwrap_or_else(|| existing.default_model.clone()),
+                enabled: true,
+                api_secret: api_secret.clone(),
+                idle_timeout_secs: None,
+            };
+            core.db.update_provider(&update)?;
+            core.db.record_audit(
+                "user",
+                "provider.quick_connect",
+                &id,
+                "Connected provider via single-chat quick connect",
+                "security",
+            )?;
+            let updated_before_probe = core.db.get_provider(&id, |k| core.vault.has_secret(k))?;
+            let report = probe_provider_health(&updated_before_probe, &core.vault).await;
+            let status_tag = if report.reachable && report.auth_ready {
+                "ready"
+            } else if report.auth_ready {
+                "offline"
+            } else {
+                "needs_auth"
+            };
+            core.db.update_provider_health(&id, status_tag)?;
+            let provider = core.db.get_provider(&id, |k| core.vault.has_secret(k))?;
+            let room = if provider.last_status == "ready" || provider.has_secret || report.reachable {
+                ensure_personal_room(core, false).ok()
+            } else {
+                existing_personal_room(core)?
+            };
+            core.emit_event("agents.changed", json!({}));
+            Ok(json!({
+                "provider": provider,
+                "report": report,
+                "room": room,
+            }))
+        }
+        "sanctuary_summary" => {
+            let room_opt = match opt_str(&args, "roomId") {
+                Some(id) => core.db.get_room(&id).ok(),
+                None => existing_personal_room(core)?,
+            };
+            let providers = core.db.list_providers(|k| core.vault.has_secret(k))?;
+            let ready_providers: Vec<_> = providers
+                .iter()
+                .filter(|p| p.enabled && (p.last_status == "ready" || p.has_secret))
+                .collect();
+            let ready_providers_count = ready_providers.len();
+            let active_provider_name = room_opt
+                .as_ref()
+                .and_then(|r| r.agent_ids.first())
+                .and_then(|aid| core.db.get_agent(aid).ok())
+                .and_then(|ag| {
+                    providers
+                        .iter()
+                        .find(|p| p.id == ag.provider_id && p.enabled && p.last_status != "offline")
+                        .map(|p| p.display_name.clone())
+                })
+                .or_else(|| ready_providers.first().map(|p| p.display_name.clone()));
+            let Some(room) = room_opt else {
+                return Ok(json!({
+                    "room": Value::Null,
+                    "agent": Value::Null,
+                    "readyProvidersCount": ready_providers_count,
+                    "activeProviderName": active_provider_name,
+                    "schedules": [],
+                    "recentFiles": [],
+                    "memoryCount": 0,
+                }));
+            };
+            let agent = room
+                .agent_ids
+                .first()
+                .and_then(|aid| core.db.get_agent(aid).ok());
+            let schedules: Vec<ScheduledJob> = core
+                .db
+                .list_schedules()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|j| {
+                    j.room_id.as_deref() == Some(room.id.as_str())
+                        || agent.as_ref().is_some_and(|a| j.agent_id == a.id)
+                })
+                .take(12)
+                .collect();
+            let recent_files: Vec<WorkspaceFileEntry> = agent
+                .as_ref()
+                .and_then(|a| {
+                    core.workspaces
+                        .list_files(&PathBuf::from(&a.workspace_path), "")
+                        .ok()
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|f| !f.is_dir)
+                .take(12)
+                .collect();
+            let memory_count = core
+                .db
+                .query_memories(agent.as_ref().map(|a| a.id.as_str()), None, 200)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            Ok(json!({
+                "room": room,
+                "agent": agent,
+                "readyProvidersCount": ready_providers_count,
+                "activeProviderName": active_provider_name,
+                "schedules": schedules,
+                "recentFiles": recent_files,
+                "memoryCount": memory_count,
+            }))
+        }
         other => Err(NubiError::Validation(format!(
             "Unknown RPC command: {other}"
         ))),
     }
+}
+
+fn existing_personal_room(core: &NubiCore) -> NubiResult<Option<ChatRoom>> {
+    if let Some(id) = core.db.get_setting("personal_room")? {
+        if let Ok(r) = core.db.get_room(&id) {
+            if r.agent_ids.first().is_some_and(|aid| core.db.get_agent(aid).is_ok()) {
+                return Ok(Some(r));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn ensure_personal_room(core: &NubiCore, allow_pending: bool) -> NubiResult<ChatRoom> {
+    if let Some(room) = existing_personal_room(core)? {
+        return Ok(room);
+    }
+    let providers = core.db.list_providers(|k| core.vault.has_secret(k))?;
+    let ready = providers
+        .iter()
+        .filter(|p| p.enabled)
+        .find(|p| p.last_status == "ready" || p.has_secret);
+    let (provider_id, model) = match ready {
+        Some(p) => (p.id.clone(), p.default_model.clone()),
+        None if allow_pending => ("auto".to_string(), String::new()),
+        None => return Err(NubiError::Validation("Connect a provider".into())),
+    };
+    let allowed_tools: Vec<String> = crate::orchestrator::coordinator::ALL_PERSONAL_CAPABILITIES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let agent = core.db.create_agent(
+        CreateAgentInput {
+            name: "Nubi".into(),
+            role: "Personal assistant".into(),
+            personality: "Warm, clear, proactive coordinator. Never ask the user to manually configure agents, models, or tools. Ask for clarification only when details are missing.".into(),
+            avatar_variant: "nubi-core".into(),
+            accent_color: "#8B76F6".into(),
+            provider_id,
+            model,
+            autonomy_level: "balanced".into(),
+            allowed_tools,
+            avatar_accessory: "antenna".into(),
+            avatar_eyes: "round".into(),
+        },
+        &core.workspaces,
+    )?;
+    let room = core.db.create_room(CreateRoomInput {
+        title: "Nubi".into(),
+        kind: "direct".into(),
+        goal: String::new(),
+        agent_ids: vec![agent.id],
+    })?;
+    core.db.set_setting("personal_room", &room.id)?;
+    core.emit_event("agents.changed", json!({}));
+    Ok(room)
 }
 
 fn req_str(args: &Value, key: &str) -> NubiResult<String> {
@@ -1788,5 +1957,100 @@ mod tests {
         let payload: Value = auth.json().await.unwrap();
         assert_eq!(payload["ok"], true);
         assert!(payload["data"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn quick_connect_auto_coordinates_and_updates_sanctuary_summary() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        use std::sync::Arc;
+
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_route = calls.clone();
+        let mock_app = Router::new()
+            .route(
+                "/models",
+                get(|| async { Json(json!({ "data": [{ "id": "local-model" }] })) }),
+            )
+            .route(
+                "/chat/completions",
+                post(move || {
+                    let calls = calls_for_route.clone();
+                    async move {
+                        let step = calls.fetch_add(1, AtomicOrdering::SeqCst);
+                        let content = if step == 0 {
+                            "Vou salvar o arquivo agora!\n\n```nubi-action\n{\"action\":\"write_file\",\"plan\":\"Salvar plano-semana.md\",\"path\":\"plano-semana.md\",\"content\":\"Segunda: foco criativo\\n\"}\n```"
+                        } else {
+                            "Salvei plano-semana.md com sucesso!"
+                        };
+                        Json(json!({
+                            "id": "chatcmpl-test",
+                            "object": "chat.completion",
+                            "choices": [{
+                                "index": 0,
+                                "message": { "role": "assistant", "content": content },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": { "prompt_tokens": 12, "completion_tokens": 14, "total_tokens": 26 }
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = listener.local_addr().unwrap();
+        let mock_server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
+        let connected = dispatch_rpc_command(
+            &core,
+            "quick_connect_provider",
+            json!({ "id": "lm-studio", "baseUrl": format!("http://{mock_addr}") }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(connected["provider"]["lastStatus"], "ready");
+        let room_id = connected["room"]["id"].as_str().unwrap().to_string();
+        assert!(!room_id.is_empty());
+
+        let mut rx = core.event_tx.subscribe();
+        dispatch_rpc_command(
+            &core,
+            "send_room_message",
+            json!({
+                "roomId": room_id,
+                "content": "Crie o arquivo plano-semana.md com o texto Segunda: foco criativo"
+            }),
+        )
+        .await
+        .unwrap();
+
+        let mut saw_plan = false;
+        while let Ok(ev) = rx.try_recv() {
+            if ev["topic"] == "coordinator.plan" {
+                saw_plan = true;
+                break;
+            }
+        }
+        assert!(saw_plan, "expected coordinator.plan event during personal turn");
+
+        let summary = dispatch_rpc_command(
+            &core,
+            "sanctuary_summary",
+            json!({ "roomId": room_id }),
+        )
+        .await
+        .unwrap();
+        assert!(summary["readyProvidersCount"].as_u64().unwrap_or(0) >= 1);
+        assert_eq!(summary["activeProviderName"], "LM Studio (Local)");
+        let files = summary["recentFiles"].as_array().unwrap();
+        assert!(
+            files.iter().any(|f| f["name"] == "plano-semana.md"),
+            "expected plano-semana.md in recentFiles, got {files:?}"
+        );
+
+        mock_server.abort();
     }
 }

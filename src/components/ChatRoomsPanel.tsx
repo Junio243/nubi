@@ -3,9 +3,12 @@ import {
   ActiveTurn,
   AgentProfile,
   ChatRoom,
+  CoordinatorPlanEvent,
   MemoryEntry,
   PermissionRequest,
+  ProviderConfig,
   RoomMessage,
+  SanctuarySummary,
   parseMessageMeta,
 } from "../types/nubi";
 import { Locale, t } from "../i18n/translations";
@@ -20,11 +23,39 @@ import { AgentAvatar } from "./MascotWidgets";
 import { actionSummary, chatError } from "./chatFeedback";
 import { GoalControls } from "./GoalControls";
 import { MessageContent } from "./MessageContent";
-import { NubiMascot } from "./NubiMascot";
-import { Brain, MessageCircle, Plug, Plus, Repeat2, Send, Square, Trash2, Users } from "lucide-react";
+import { NubiMascot, describeAvatar, type AccessoryKind, type Species } from "./NubiMascot";
+import { NubiStage3D } from "./NubiStage3D";
+import type { SanctuaryDomain, SanctuaryHelper, SanctuaryMood } from "./sanctuary3d";
+import { ActivityCapsule } from "./ActivityCapsule";
+import { QuickConnectCard } from "./QuickConnectCard";
+import { detectIntentWhispers } from "./intentWhisper";
+import { greeting } from "../hooks/useAppMood";
+import {
+  Brain,
+  Clock,
+  Download,
+  FileText,
+  MessageCircle,
+  Plug,
+  Plus,
+  RefreshCw,
+  Repeat2,
+  Send,
+  Square,
+  Trash2,
+  Users,
+} from "lucide-react";
 
 interface ChatRoomsPanelProps {
   personal?: boolean;
+  pendingSetup?: boolean;
+  hasReadyProvider?: boolean;
+  providers?: ProviderConfig[];
+  activePlan?: CoordinatorPlanEvent | null;
+  dark?: boolean;
+  accentColor?: string;
+  onConnected?: () => Promise<void>;
+  onWakeSend?: (text: string) => Promise<void>;
   savedDraft?: string;
   onSaveDraft?: (text: string) => void;
   onOpenRooms?: () => void;
@@ -79,7 +110,19 @@ function withoutDraft(drafts: Record<string, Draft>, agentId: string): Record<st
 }
 
 export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
-  personal = false, savedDraft, onSaveDraft, onOpenRooms, onOpenPersonal,
+  personal = false,
+  pendingSetup = false,
+  hasReadyProvider = true,
+  providers = [],
+  activePlan = null,
+  dark = false,
+  accentColor = "#8B76F6",
+  onConnected,
+  onWakeSend,
+  savedDraft,
+  onSaveDraft,
+  onOpenRooms,
+  onOpenPersonal,
   initialDraft,
   onDraftLoaded,
   locale,
@@ -98,6 +141,10 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const [failure, setFailure] = useState("");
   const [inspector, setInspector] = useState(false);
   const [deciding, setDeciding] = useState<string[]>([]);
+  const [highlightConnect, setHighlightConnect] = useState(false);
+  const [summary, setSummary] = useState<SanctuarySummary | null>(null);
+  const [loadingSummary, setLoadingSummary] = useState(false);
+  const [petFeedback, setPetFeedback] = useState(false);
   const prompt = pt ? "O que você quer fazer?" : "What would you like to do?";
   const toolLabels: Record<string, string> = pt ? {
     run_command:"Executar comando", read_file:"Ler arquivo", write_file:"Salvar arquivo", list_files:"Listar arquivos",
@@ -352,10 +399,69 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       });
   };
 
+  const loadSummary = () => {
+    if (!personal || pendingSetup || !roomId) return;
+    setLoadingSummary(true);
+    nubiRpc<SanctuarySummary>("sanctuary_summary", { roomId })
+      .then((res) => {
+        if (res && typeof res === "object") setSummary(res);
+      })
+      .catch(() => {
+        // Keep chat resilient if summary RPC is unavailable in isolated tests
+      })
+      .finally(() => setLoadingSummary(false));
+  };
+
+  useEffect(() => {
+    if (personal && roomId && !pendingSetup) loadSummary();
+  }, [personal, roomId, pendingSetup, messages.length, liveAgentIds.length]);
+
+  useEffect(() => {
+    if (!petFeedback) return;
+    const timer = window.setTimeout(() => setPetFeedback(false), 2400);
+    return () => window.clearTimeout(timer);
+  }, [petFeedback]);
+
+  const downloadPdf = async (agentId: string | null | undefined, content: string) => {
+    const file = content.split(" · ")[0];
+    try {
+      const bytes = await nubiRpc<string>("download_pdf", { agentId, file });
+      const url = URL.createObjectURL(
+        new Blob([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))], {
+          type: "application/pdf",
+        }),
+      );
+      const link = document.createElement("a");
+      link.download = file;
+      link.href = url;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (e) {
+      onNotify(String(e));
+    }
+  };
+
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
     const text = input.trim();
     if (!text || awaitingEcho) return;
+    if (personal && (pendingSetup || !activeRoom)) {
+      if (hasReadyProvider && onWakeSend) {
+        setInput("");
+        onSaveDraft?.("");
+        onTypingChange(false);
+        void onWakeSend(text).catch((err) => setFailure(String(err)));
+        return;
+      }
+      setHighlightConnect(true);
+      setFailure(tr.sanctuary.sendPendingHint);
+      window.setTimeout(() => setHighlightConnect(false), 2400);
+      streamRef.current?.querySelector<HTMLElement>("[data-testid=quick-connect-card]")?.scrollIntoView({
+        block: "nearest",
+        behavior: "smooth",
+      });
+      return;
+    }
     setInput("");
     if (personal) onSaveDraft?.("");
     onTypingChange(false);
@@ -528,7 +634,8 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         </div>
   );
 
-  if (!activeRoom) {
+  const isPendingSanctuary = personal && (pendingSetup || !activeRoom);
+  if (!activeRoom && !personal) {
     if (!agents.length) return <div className="empty-state" style={{margin:"auto"}}>
       <NubiMascot size={96} mood="curious" label="Nubi"/>
       <p>{pt ? "Comece sua primeira conversa com o Nubi." : "Start your first conversation with Nubi."}</p>
@@ -562,15 +669,126 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     );
   }
 
+  const whispers = personal ? detectIntentWhispers(input) : [];
+  const hasMessages = messages.length > 0 || liveAgentIds.length > 0 || awaitingEcho;
+  const hasPendingApproval = pending.length > 0;
+  const lastMsg = messages[messages.length - 1];
+  const lastIsError = Boolean(lastMsg && lastMsg.senderKind === "system" && parseMessageMeta(lastMsg.metadataJson).error);
+
+  const sanctuaryMood: SanctuaryMood = (() => {
+    if (petFeedback) return "celebrating";
+    if (hasPendingApproval) return "approval";
+    if (liveAgentIds.length > 0) {
+      const hasText = liveAgentIds.some((id) => Boolean(drafts[id]?.text));
+      return hasText ? "working" : "thinking";
+    }
+    if (input.trim().length > 0) return "listening";
+    if (lastIsError) return "alert";
+    if (!hasReadyProvider) return "sleeping";
+    return "idle";
+  })();
+
+  const sanctuaryDomain: SanctuaryDomain = (() => {
+    if (whispers.length > 0) return whispers[0].domain;
+    if (activePlan && activePlan.roomId === roomId) {
+      return activePlan.plan.domain as SanctuaryDomain;
+    }
+    return "general";
+  })();
+
+  const sanctuaryHelpers: SanctuaryHelper[] = (() => {
+    if (!activePlan || (roomId && activePlan.roomId !== roomId)) return [];
+    return activePlan.plan.helpers.map((h) => {
+      const desc = describeAvatar(h.species, h.accessory, "sparkle");
+      return {
+        id: h.id,
+        name: h.name,
+        species: desc.species as Species,
+        accessory: desc.accessory as AccessoryKind,
+        accentColor: h.accentColor,
+      };
+    });
+  })();
+
+  const statusCaption = (() => {
+    if (petFeedback) return tr.sanctuary.petDone;
+    if (hasPendingApproval) return tr.sanctuary.approvalCaption;
+    if (liveAgentIds.length > 0 && activePlan && activePlan.roomId === roomId) {
+      return pt ? activePlan.plan.headlinePt : activePlan.plan.headlineEn;
+    }
+    if (liveAgentIds.length > 0) {
+      return sanctuaryMood === "working" ? tr.chat.typing : tr.chat.thinking;
+    }
+    if (input.trim().length > 0) return tr.sanctuary.listeningCaption;
+    if (lastIsError) return tr.sanctuary.alertCaption;
+    if (!hasReadyProvider) return tr.sanctuary.pendingCaption;
+    return tr.sanctuary.readyCaption;
+  })();
+
+  const activeCaps = new Set<string>();
+  if (activePlan && (!roomId || activePlan.roomId === roomId)) {
+    activePlan.plan.capabilities.forEach((c) => activeCaps.add(c));
+  }
+  for (const w of whispers) {
+    if (w.domain === "research") activeCaps.add("web");
+    if (w.domain === "files" || w.domain === "writing") activeCaps.add("files");
+    if (w.domain === "routines") activeCaps.add("routines");
+    if (w.domain === "coding") activeCaps.add("code");
+  }
+  if ((summary?.memoryCount ?? 0) > 0) activeCaps.add("memory");
+  if ((summary?.schedules?.length ?? 0) > 0) activeCaps.add("routines");
+  if ((summary?.recentFiles?.length ?? 0) > 0) activeCaps.add("files");
+
+  // Group consecutive tool messages in personal sanctuary into sleek ActivityCapsules
+  type StreamEntry =
+    | { kind: "message"; message: RoomMessage }
+    | { kind: "capsule"; id: string; messages: RoomMessage[] };
+  const streamEntries: StreamEntry[] = [];
+  if (personal) {
+    for (const msg of messages) {
+      const meta = parseMessageMeta(msg.metadataJson);
+      if (msg.senderKind === "tool" && meta.phase) {
+        const last = streamEntries[streamEntries.length - 1];
+        if (last && last.kind === "capsule") {
+          last.messages.push(msg);
+        } else {
+          streamEntries.push({ kind: "capsule", id: `cap-${msg.id}`, messages: [msg] });
+        }
+      } else {
+        streamEntries.push({ kind: "message", message: msg });
+      }
+    }
+  } else {
+    for (const msg of messages) streamEntries.push({ kind: "message", message: msg });
+  }
+
   const tokenLabel = (m: RoomMessage) => {
     const total = m.promptTokens + m.completionTokens;
     return total > 0 ? `${total} tok` : null;
   };
 
+  const showDock = personal && hasMessages && !isPendingSanctuary;
+
   return (
-    <div className={`chat-layout ${personal ? "personal-chat no-inspector" : ""} ${inspector ? "show-inspector" : ""}`}>
+    <div
+      className={`chat-layout ${personal ? "personal-chat personal-sanctuary no-inspector" : ""} ${showDock ? "has-dock has-messages" : ""} ${inspector ? "show-inspector" : ""}`}
+    >
       <div className="chat-pane">
-        {!personal && <div className="chat-roombar">
+        {personal && hasMessages && (
+          <NubiStage3D
+            variant="strip"
+            mood={sanctuaryMood}
+            domain={sanctuaryDomain}
+            accentColor={accentColor}
+            dark={dark}
+            helpers={sanctuaryHelpers}
+            statusCaption={statusCaption}
+            pt={pt}
+            onPet={() => setPetFeedback(true)}
+          />
+        )}
+
+        {!personal && activeRoom && <div className="chat-roombar">
           <div className="room-tabs" role="tablist" aria-label={tr.nav.rooms}>
             {rooms.map((r) => (
               <button
@@ -606,11 +824,11 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           onScroll={handleStreamScroll}
           tabIndex={0}
           data-testid="messages-stream"
-          aria-label={activeRoom.title}
+          aria-label={activeRoom?.title || "Nubi"}
         >
           {/* Only saved messages are announced; streamed text would be too chatty. */}
           <div role="log" aria-live="polite" style={{ display: "contents" }}>
-          {activeRoom.goal && (
+          {activeRoom?.goal && (
             <div className="room-goal">
               <Brain size={15} aria-hidden="true" />
               <span>
@@ -619,19 +837,52 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             </div>
           )}
 
-          {personal && messages.length === 0 && liveAgentIds.length === 0 && !awaitingEcho && (
-            <section className="personal-welcome">
-              <NubiMascot size={124} mood="happy" label="Nubi"/>
-              <h2>{pt ? "O que vamos fazer hoje?" : "What shall we do today?"}</h2>
-              <p>{pt ? "Conte o que você precisa. Se uma ação exigir sua aprovação, vou mostrar o pedido aqui." : "Tell me what you need. If an action needs approval, I’ll ask here."}</p>
-              <div>{(pt ? [["Organizar meu dia","Ajude a organizar meu dia. Pergunte sobre meus compromissos."],["Pesquisar","Pesquise sobre "],["Criar uma rotina","Todos os dias às 9h, "]] :
-                [["Plan my day","Help me plan my day. Ask about my commitments."],["Research","Research "],["Create a routine","Every day at 9am, "]]).map(([label,text])=>
-                <button type="button" key={label} className="btn btn-soft btn-sm" disabled={!!input.trim()} onClick={()=>{
-                  setInput(text); onSaveDraft?.(text);
-                  streamRef.current?.parentElement?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
-                }}>{label}</button>)}</div>
+          {personal && (!hasMessages || isPendingSanctuary) && (
+            <section className="sanctuary-welcome" data-testid="sanctuary-welcome">
+              <NubiStage3D
+                variant="hero"
+                mood={sanctuaryMood}
+                domain={sanctuaryDomain}
+                accentColor={accentColor}
+                dark={dark}
+                helpers={sanctuaryHelpers}
+                statusCaption={statusCaption}
+                pt={pt}
+                onPet={() => setPetFeedback(true)}
+              />
+              <h2>{greeting(locale)}! {pt ? "O que vamos fazer hoje?" : "What shall we make today?"}</h2>
+              <p className="sanctuary-welcome-sub">{tr.sanctuary.welcomeSub}</p>
+              <div className="intent-sparks" role="group" aria-label={pt ? "Sugestões rápidas" : "Quick suggestions"}>
+                {tr.sanctuary.sparks.map((spark) => (
+                  <button
+                    type="button"
+                    key={spark.label}
+                    className="spark-pill"
+                    onClick={() => {
+                      setInput(spark.text);
+                      if (personal) onSaveDraft?.(spark.text);
+                      streamRef.current?.parentElement?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+                    }}
+                  >
+                    {spark.label}
+                  </button>
+                ))}
+              </div>
+              {!hasReadyProvider && (
+                <QuickConnectCard
+                  pt={pt}
+                  providers={providers}
+                  highlighted={highlightConnect}
+                  onConnected={async () => {
+                    if (onConnected) await onConnected();
+                    else await onRefreshRooms();
+                  }}
+                  onOpenAdvancedProviders={onOpenProviders}
+                />
+              )}
             </section>
           )}
+
           {!personal && messages.length === 0 && liveAgentIds.length === 0 && (
             <div className="empty-state">
               <AgentAvatar agent={roomAgents[0] ?? placeholderAgent("Nubi")} size={104} />
@@ -641,28 +892,38 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             </div>
           )}
 
-          {messages.map((message) => {
+          {streamEntries.map((entry) => {
+            if (entry.kind === "capsule") {
+              return (
+                <ActivityCapsule
+                  key={entry.id}
+                  messages={entry.messages}
+                  pt={pt}
+                  toolLabels={toolLabels}
+                  pendingApprovals={pending}
+                  deciding={deciding}
+                  routineAllowTools={ROUTINE_ALLOW_TOOLS}
+                  approveLabel={tr.actions.approve}
+                  denyLabel={tr.actions.deny}
+                  onDecide={decide}
+                  onDownloadPdf={(agentId, content) => void downloadPdf(agentId, content)}
+                />
+              );
+            }
+            const message = entry.message;
             const meta = parseMessageMeta(message.metadataJson);
             if (message.senderKind === "tool" && meta.phase) {
-              const summary = meta.phase === "approval" ? actionSummary(meta.tool, message.content, pt)
+              const summaryText = meta.phase === "approval" ? actionSummary(meta.tool, message.content, pt)
                 : meta.phase === "failed" && /^Permission denied:/i.test(message.content)
                   ? (pt ? "Ação não autorizada." : "Action not authorized.")
                   : meta.phase === "verified" && message.content === "OK"
                     ? (pt ? "Concluído." : "Completed.") : message.content;
               return <div className="goal-step" key={message.id} data-phase={meta.phase}>
                 <small>{message.senderName} · <strong>{labels[meta.phase]}</strong> · {meta.tool && (toolLabels[meta.tool] || meta.tool.replaceAll("_", " "))}</small>
-                <div dir="auto">{summary}</div>
-                {meta.phase === "approval" && summary !== message.content &&
+                <div dir="auto">{summaryText}</div>
+                {meta.phase === "approval" && summaryText !== message.content &&
                   <details><summary>{pt ? "Dados da ação" : "Action details"}</summary><code>{message.content}</code></details>}
-                {meta.phase==="verified" && meta.tool==="create_pdf" && <button type="button" className="btn btn-soft" onClick={async()=>{
-                  const file=message.content.split(" · ")[0];
-                  try{
-                    const bytes=await nubiRpc<string>("download_pdf",{agentId:message.senderId,file});
-                    const url=URL.createObjectURL(new Blob([Uint8Array.from(atob(bytes),c=>c.charCodeAt(0))],{type:"application/pdf"}));
-                    const link=document.createElement("a"); link.download=file;link.href=url;link.click();
-                    setTimeout(()=>URL.revokeObjectURL(url),30000);
-                  }catch(e){onNotify(String(e));}
-                }}>{locale==="pt-BR"?"Baixar PDF":"Download PDF"}</button>}
+                {meta.phase==="verified" && meta.tool==="create_pdf" && <button type="button" className="btn btn-soft" onClick={() => void downloadPdf(message.senderId, message.content)}>{locale==="pt-BR"?"Baixar PDF":"Download PDF"}</button>}
                 {meta.approval && pending.includes(meta.approval) && <div className="goal-approval-actions">
                   <p>{pt ? "Aprovar permite esta ação uma vez. Negar impede a execução. O resultado pode ser enviado à IA conectada." : "Approve allows this action once. Deny blocks it. The result may be shared with your AI provider."}</p>
                   {meta.tool && ROUTINE_ALLOW_TOOLS.has(meta.tool) && <p>{pt ? "Permitir rotina também autoriza usos futuros desta ferramenta quando a política permitir. Revogue em Avançado → Governança e Memória." : "Allow routine also grants future use of this tool where policy allows. Revoke it under Advanced → Governance & Memory."}</p>}
@@ -746,8 +1007,8 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                 <div className="msg-body">
                   <div className="msg-meta">
                     <strong>{message.senderName}</strong>
-                    {agent && <span>· {agent.role}</span>}
-                    {tokens && <span className="badge">{tokens}</span>}
+                    {agent && !personal && <span>· {agent.role}</span>}
+                    {tokens && !personal && <span className="badge">{tokens}</span>}
                   </div>
                   <div className="msg-bubble">
                     <MessageContent content={message.content} />
@@ -816,12 +1077,26 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         <form className="composer-bar" onSubmit={handleSend}>
           {failure && <div role="alert" className="chat-error">{failure} <button type="button" className="btn btn-sm" onClick={()=>setFailure("")}>{pt ? "Fechar" : "Close"}</button></div>}
           {awaitingEcho && <div role="status">{pt ? "Enviando…" : "Sending…"}</div>}
+          {whispers.length > 0 && (
+            <div className="intent-whisper-row" aria-live="polite" data-testid="intent-whispers">
+              {whispers.map((w) => (
+                <span
+                  key={w.id}
+                  className="intent-whisper-chip"
+                  style={{ ["--whisper-accent" as string]: w.accent }}
+                >
+                  <span className="whisper-dot" aria-hidden="true" />
+                  {pt ? w.labelPt : w.labelEn}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="chat-options">
-          {personal && <div className="personal-tools">
+          {personal && !isPendingSanctuary && <div className="personal-tools">
             <button className="mention-chip" type="button" aria-expanded={options} onClick={()=>setOptions(!options)}>{pt ? "Opções da conversa" : "Chat options"}</button>
             {options && <button type="button" className="mention-chip" onClick={onOpenRooms}>{pt ? "Salas e memória" : "Rooms and memory"}</button>}
           </div>}
-          {(!personal || options || temporary) && <>
+          {(!personal || options || temporary) && !isPendingSanctuary && <>
           <div className="composer-toggles">
             <label className={`toggle-pill ${temporary ? "is-on" : ""}`}>
               <input type="checkbox" checked={temporary} onChange={e=>{ephemeralId.current++;setTemporary(e.target.checked);setEphemeral("")}}/>
@@ -895,6 +1170,96 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           </div>
         </form>
       </div>
+
+      {/* Desktop Living 3D Companion Dock for active personal chat */}
+      {showDock && (
+        <aside className="sanctuary-dock" aria-label="Nubi Sanctuary" data-testid="sanctuary-dock">
+          <NubiStage3D
+            variant="dock"
+            mood={sanctuaryMood}
+            domain={sanctuaryDomain}
+            accentColor={accentColor}
+            dark={dark}
+            helpers={sanctuaryHelpers}
+            statusCaption={statusCaption}
+            pt={pt}
+            onPet={() => setPetFeedback(true)}
+          />
+
+          <div className="dock-section">
+            <div className="dock-section-head">
+              <span>{tr.sanctuary.capabilitiesTitle}</span>
+              {(activePlan?.providerName || summary?.activeProviderName) && (
+                <span className="dock-provider-note">
+                  {activePlan && activePlan.roomId === roomId
+                    ? activePlan.providerName
+                    : summary?.activeProviderName}
+                </span>
+              )}
+            </div>
+            <div className="capabilities-pulse">
+              {(["web", "files", "routines", "code", "memory"] as const).map((cap) => (
+                <span
+                  key={cap}
+                  className={`cap-chip ${activeCaps.has(cap) ? "is-active" : ""}`}
+                >
+                  {tr.sanctuary.capabilities[cap]}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="dock-section">
+            <div className="dock-section-head">
+              <span>{tr.sanctuary.shelfTitle}</span>
+              <button
+                type="button"
+                className="btn btn-sm btn-icon btn-plain"
+                onClick={loadSummary}
+                aria-label={tr.actions.refresh}
+                title={tr.actions.refresh}
+              >
+                <RefreshCw size={13} className={loadingSummary ? "spin-soft" : undefined} aria-hidden="true" />
+              </button>
+            </div>
+            {(!summary || (summary.recentFiles.length === 0 && summary.schedules.length === 0)) ? (
+              <p className="shelf-empty">{tr.sanctuary.shelfEmpty}</p>
+            ) : (
+              <div className="shelf-list">
+                {summary.schedules.slice(0, 4).map((job) => (
+                  <div key={job.id} className="shelf-item">
+                    <div className="shelf-item-main">
+                      <Clock size={13} aria-hidden="true" />
+                      <span>{job.name}</span>
+                    </div>
+                    <span className={`badge ${job.enabled ? "badge-mint" : "badge-lavender"}`}>
+                      {job.enabled ? (pt ? "Ativa" : "On") : (pt ? "Pausa" : "Paused")}
+                    </span>
+                  </div>
+                ))}
+                {summary.recentFiles.slice(0, 5).map((file) => (
+                  <div key={file.relativePath} className="shelf-item">
+                    <div className="shelf-item-main">
+                      <FileText size={13} aria-hidden="true" />
+                      <span title={file.relativePath}>{file.name}</span>
+                    </div>
+                    {file.name.toLowerCase().endsWith(".pdf") && roomAgents[0] && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-icon btn-plain"
+                        onClick={() => void downloadPdf(roomAgents[0].id, file.relativePath)}
+                        aria-label={pt ? `Baixar ${file.name}` : `Download ${file.name}`}
+                      >
+                        <Download size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </aside>
+      )}
 
       {/* Right inspector: who is in the room, and what the team remembers */}
       {!personal && <aside className="inspector-pane" aria-label={tr.chat.agentsInRoom}>

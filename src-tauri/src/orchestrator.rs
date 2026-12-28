@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, RwLock};
 use tokio::task::JoinSet;
 
+pub mod coordinator;
 mod goals;
 pub(crate) use goals::browser_url_allowed;
 mod recurrence;

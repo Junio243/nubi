@@ -624,3 +624,44 @@ export interface SystemDiagnosticReport {
   issues: DiagnosticIssue[];
   checkedAt: string;
 }
+
+// --- Unified Single-Chat Auto-Coordinator & Sanctuary ---
+
+export interface HelperSpec {
+  id: string;
+  name: string;
+  species: AvatarVariant;
+  accessory: AccessoryKind;
+  accentColor: string;
+  rolePt: string;
+  roleEn: string;
+}
+
+export interface CoordinationPlan {
+  domain: "general" | "research" | "files" | "writing" | "coding" | "routines" | "planning" | "communication" | string;
+  purpose: "daily_fast" | "creative" | "coding_tools" | string;
+  headlinePt: string;
+  headlineEn: string;
+  capabilities: string[];
+  helpers: HelperSpec[];
+}
+
+export interface CoordinatorPlanEvent {
+  roomId: string;
+  agentId: string;
+  plan: CoordinationPlan;
+  providerId: string;
+  providerName: string;
+  model: string;
+}
+
+export interface SanctuarySummary {
+  room: ChatRoom | null;
+  agent: AgentProfile | null;
+  readyProvidersCount: number;
+  activeProviderName?: string | null;
+  schedules: ScheduledJob[];
+  recentFiles: WorkspaceFileEntry[];
+  memoryCount: number;
+}
+

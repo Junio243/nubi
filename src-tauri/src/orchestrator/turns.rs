@@ -247,9 +247,60 @@ impl NubiCore {
             json!({ "roomId": room_id, "agentId": agent.id, "phase": "started" }),
         );
 
+        let plan = super::coordinator::plan_request(trigger_query);
+        let mut effective_agent = self.ensure_personal_capabilities(agent, room_id);
+        let (provider, effective_model) =
+            match self.resolve_turn_provider(&effective_agent, &plan) {
+                Ok(resolved) => resolved,
+                Err(err) => {
+                    let reason = err.to_string();
+                    let meta = json!({
+                        "error": true,
+                        "providerId": effective_agent.provider_id,
+                        "model": effective_agent.model,
+                        "reason": reason,
+                        "durationMs": turn.started.elapsed().as_millis() as u64
+                    });
+                    let message = self.db.append_message(
+                        room_id,
+                        "system",
+                        Some(&agent.id),
+                        &agent.name,
+                        &reason,
+                        &meta.to_string(),
+                        0,
+                        0,
+                    )?;
+                    self.emit_event("room.message", serde_json::to_value(&message)?);
+                    self.set_phase(agent, Some(room_id), "idle", "alert");
+                    self.emit_event(
+                        "agent.turn",
+                        json!({ "roomId": room_id, "agentId": agent.id, "phase": "failed" }),
+                    );
+                    return Ok(vec![message]);
+                }
+            };
+        effective_agent.provider_id = provider.id.clone();
+        effective_agent.model = effective_model;
+        self.emit_event(
+            "coordinator.plan",
+            json!({
+                "roomId": room_id,
+                "agentId": agent.id,
+                "plan": plan,
+                "providerId": provider.id,
+                "providerName": provider.display_name,
+                "model": effective_agent.model,
+            }),
+        );
+
         let history = self.db.list_messages(room_id)?;
-        let system_prompt =
-            self.build_agent_system_prompt(agent, teammates, trigger_query, Some(room_id))?;
+        let system_prompt = self.build_agent_system_prompt(
+            &effective_agent,
+            teammates,
+            trigger_query,
+            Some(room_id),
+        )?;
         let mut turns = vec![ChatTurn {
             role: "system".into(),
             content: system_prompt,
@@ -272,9 +323,6 @@ impl NubiCore {
             });
         }
 
-        let provider = self
-            .db
-            .get_provider(&agent.provider_id, |key| self.vault.has_secret(key))?;
         if depth > 0 {
             turns.push(ChatTurn {role:"user".into(),content:trigger_query.into()});
         }
@@ -302,7 +350,7 @@ impl NubiCore {
             }
         };
 
-        let outcome = self.execute_goal(agent, &provider, turns, trigger_query, Some(room_id), teammates, depth, &turn.cancel, &on_delta).await;
+        let outcome = self.execute_goal(&effective_agent, &provider, turns, trigger_query, Some(room_id), teammates, depth, &turn.cancel, &on_delta).await;
         match outcome {
             Ok(out) => {
                 let mut content = out.content;
@@ -318,7 +366,7 @@ impl NubiCore {
                 }
                 let meta = json!({
                     "providerId": provider.id,
-                    "model": agent.model,
+                    "model": effective_agent.model,
                     "transport": out.transport_used,
                     "durationMs": elapsed_ms(),
                     "firstTokenMs": out.first_token_ms,
@@ -354,12 +402,12 @@ impl NubiCore {
                 let reason = err.to_string();
                 let diagnostic = if matches!(err, NubiError::Provider(_)) {format!(
                     "**{}** could not answer just now.\n\n{reason}\n\nOpen **AI Providers** to check **{}** (`{}`), then use **Test Conversation**.",
-                    agent.name, provider.display_name, agent.model
+                    agent.name, provider.display_name, effective_agent.model
                 )}else{reason.clone()};
                 let meta = json!({
                     "error": true,
                     "providerId": provider.id,
-                    "model": agent.model,
+                    "model": effective_agent.model,
                     "reason": reason,
                     "durationMs": elapsed_ms()
                 });

@@ -30,6 +30,15 @@ export default defineConfig({
     watch: {
       ignored: ["**/src-tauri/**"],
     },
+    proxy: {
+      "/api": {
+        target: process.env.NUBI_DEV_GATEWAY || "http://127.0.0.1:1425",
+      },
+      "/ws": {
+        target: process.env.NUBI_DEV_GATEWAY || "http://127.0.0.1:1425",
+        ws: true,
+      },
+    },
   },
   test: {
     globals: true,
