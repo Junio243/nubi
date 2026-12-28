@@ -5,6 +5,7 @@ import "./styles/theme.css";
 import "./styles/mascot.css";
 import "./styles/chat.css";
 import "./styles/sanctuary.css";
+import "./styles/nubi2.css";
 
 document.documentElement.lang =
   localStorage.getItem("nubi_locale") === "pt-BR"

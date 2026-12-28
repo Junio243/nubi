@@ -69,6 +69,46 @@ impl NubiCore {
         }
         Ok(())
     }
+
+    pub(crate) fn record_browser_activity(&self, agent_id: &str, payload: Value) {
+        if let Ok(mut map) = self.browser_activities.lock() {
+            map.insert(agent_id.to_string(), payload.clone());
+        }
+        if let Ok(serialized) = serde_json::to_string(&payload) {
+            let _ = self
+                .db
+                .set_setting(&format!("browser_activity:{agent_id}"), &serialized);
+        }
+        self.emit_event("browser.activity", payload);
+    }
+
+    pub(crate) fn record_terminal_line(&self, agent_id: &str, room_id: Option<&str>, command: &str, chunk: &str, stream: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        if let Ok(mut map) = self.terminal_logs.lock() {
+            let entry = map.entry(agent_id.to_string()).or_default();
+            for line in chunk.replace("\r\n", "\n").split('\n') {
+                if !line.is_empty() {
+                    entry.push(line.to_string());
+                }
+            }
+            if entry.len() > 80 {
+                let drain = entry.len() - 80;
+                entry.drain(0..drain);
+            }
+        }
+        self.emit_event(
+            "terminal.output",
+            json!({
+                "agentId": agent_id,
+                "roomId": room_id,
+                "command": command,
+                "chunk": chunk,
+                "stream": stream,
+            }),
+        );
+    }
 }
 
 fn required(v: &Option<String>) -> NubiResult<&str> {
@@ -353,8 +393,10 @@ user in prose for permission a tool call would request. Only ask a question when
 guessing would waste real work.
 
 Pick the tool that matches the intent:
-- facts, prices, docs, comparisons, news -> intelligent_search, then intelligent_navigate on the official sources,
-  compare what you read and cite the URLs. Never answer a research request from memory alone.
+- facts, prices, docs, comparisons, API limits, news -> ALWAYS start immediately with intelligent_search,
+  then open the top official sources with intelligent_navigate so the user watches the live browser work.
+  Compare what you read, cite the URLs, and offer a clear table when comparing plans/options. Never answer
+  a research request from memory alone.
 - code, projects, files, scripts -> write_file to create, run_command to build, test or fix, then read the result.
   Install only the dependencies the user authorized; if an install is refused, find another way.
 - the user's own data or preferences -> recall before asking again, remember_fact to keep what matters.
@@ -384,6 +426,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn progress(
         &self,
         a: &AgentProfile,
@@ -392,6 +435,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         name: &str,
         detail: &str,
         approval: Option<&str>,
+        plan: Option<&str>,
     ) -> NubiResult<()> {
         self.db.record_audit(
             &a.name,
@@ -400,8 +444,20 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             phase,
             if phase == "failed" { "warning" } else { "info" },
         )?;
+        self.emit_event(
+            "workspace.step",
+            json!({
+                "roomId": room,
+                "agentId": a.id,
+                "phase": phase,
+                "tool": name,
+                "label": plan.unwrap_or(name),
+                "detail": detail,
+                "approval": approval,
+            }),
+        );
         if let Some(r) = room {
-            let meta = json!({"phase":phase,"tool":name,"approval":approval});
+            let meta = json!({"phase":phase,"tool":name,"approval":approval,"plan":plan});
             let m = self.db.append_message(
                 r,
                 "tool",
@@ -782,7 +838,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         if !current.allowed_tools.iter().any(|t| t == permission)
             || !a.allowed_tools.iter().any(|t| t == permission)
         {
-            self.progress(a, room, "failed", name, "Permission denied", None)?;
+            self.progress(a, room, "failed", name, "Permission denied", None, d.plan.as_deref())?;
             return Err(NubiError::PermissionDenied(name.into()));
         }
         if cancel.is_cancelled() {
@@ -888,7 +944,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             overwrite,
         );
         if decision == crate::policy::Decision::Deny {
-            self.progress(a, room, "failed", name, "Blocked by your policy", None)?;
+            self.progress(a, room, "failed", name, "Blocked by your policy", None, d.plan.as_deref())?;
             return Err(NubiError::PermissionDenied(format!(
                 "{name} is blocked by your policy"
             )));
@@ -909,7 +965,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 },
             )?;
             self.set_phase(a, room, "waiting_approval", "curious");
-            self.progress(a, room, "approval", name, &target, Some(&req.id))?;
+            self.progress(a, room, "approval", name, &target, Some(&req.id), d.plan.as_deref())?;
             let answer = tokio::time::timeout(Duration::from_secs(900), async {
                 loop {
                     if cancel.is_cancelled() {
@@ -932,7 +988,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             });
             if let Err(e) = answer {
                 if self.db.approval_state(&req.id)? != "pending" {
-                    self.progress(a, room, "failed", name, &e.to_string(), None)?;
+                    self.progress(a, room, "failed", name, &e.to_string(), None, d.plan.as_deref())?;
                 }
                 return Err(e);
             }
@@ -976,6 +1032,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 .take(180)
                 .collect::<String>(),
             None,
+            d.plan.as_deref(),
         )?;
         let result = if let Some(blueprint) = blueprint {
             crate::creator::activate_team_blueprint(self,ActivateBlueprintRequest{blueprint,activate_automations:false}).map(|r|json!({"room":r.room.id,"agents":r.agents.iter().map(|a|&a.name).collect::<Vec<_>>()}).to_string())
@@ -995,7 +1052,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             Ok(v) if name == "run_command" && !command_succeeded(v) => {
                 // Keep stdout and stderr available for recovery, but never mark
                 // a failed process as verified or learn it as a successful skill.
-                self.progress(a, room, "failed", name, "Command did not complete successfully", None)?;
+                self.progress(a, room, "failed", name, "Command did not complete successfully", None, d.plan.as_deref())?;
                 return result;
             }
             Ok(v) if name == "browser" => {
@@ -1007,6 +1064,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     name,
                     &json!({"source":info["source"],"files":info["files"]}).to_string(),
                     None,
+                    d.plan.as_deref(),
                 )?
             }
             Ok(v) => self.progress(
@@ -1029,8 +1087,9 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     "OK"
                 },
                 None,
+                d.plan.as_deref(),
             )?,
-            Err(_) => self.progress(a, room, "failed", name, "No verified result", None)?,
+            Err(_) => self.progress(a, room, "failed", name, "No verified result", None, d.plan.as_deref())?,
         }
         // Re-check after the call: privacy may have changed while awaiting approval.
         if self.db.get_setting("memory_off")?.as_deref() == Some("true") {
@@ -1126,6 +1185,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 Ok(json!({"proposalId": proposal.id, "status": "pending_user_review"}).to_string())
             }
             "run_command" => {
+                let cmd_str = required(&d.command)?;
                 let cwd = self
                     .terminal_cwds
                     .lock()
@@ -1133,15 +1193,25 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     .get(&a.workspace_path)
                     .cloned()
                     .unwrap_or_else(|| ws.to_path_buf());
+                self.record_terminal_line(&a.id, room, cmd_str, &format!("$ {cmd_str}\n"), "stdout");
                 let r = crate::system_tools::run_workspace_terminal_session(
                     ws,
                     &cwd,
-                    required(&d.command)?,
+                    cmd_str,
                     cancel,
                     None,
-                    &|_, _| {},
+                    &|stream, chunk| {
+                        self.record_terminal_line(&a.id, room, cmd_str, chunk, stream);
+                    },
                 )
                 .await?;
+                self.record_terminal_line(
+                    &a.id,
+                    room,
+                    cmd_str,
+                    &format!("\n[exit {}]\n", r.exit_code),
+                    if r.exit_code == 0 { "stdout" } else { "stderr" },
+                );
                 self.terminal_cwds
                     .lock()
                     .unwrap()
@@ -1174,7 +1244,44 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 if !has_steps && args.get("url").is_some() {
                     args["steps"] = json!([{"op":"read"}]);
                 }
+                let target_url = args.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+                self.record_browser_activity(
+                    &a.id,
+                    json!({
+                        "agentId": a.id,
+                        "roomId": room,
+                        "action": "browser",
+                        "status": "loading",
+                        "url": target_url,
+                        "title": d.plan.as_deref().unwrap_or(&target_url),
+                        "tabs": if target_url.is_empty() { json!([]) } else { json!([{ "title": d.plan.as_deref().unwrap_or(&target_url), "url": target_url }]) },
+                        "summary": "",
+                        "results": [],
+                        "tables": [],
+                        "headings": [],
+                        "citations": [],
+                        "updatedAt": chrono::Utc::now().to_rfc3339(),
+                    }),
+                );
                 let result = crate::browser::run(ws, args).await?;
+                self.record_browser_activity(
+                    &a.id,
+                    json!({
+                        "agentId": a.id,
+                        "roomId": room,
+                        "action": "browser",
+                        "status": "ready",
+                        "url": result["source"].as_str().unwrap_or(&target_url),
+                        "title": result["title"].as_str().or(d.plan.as_deref()).unwrap_or(&target_url),
+                        "tabs": if target_url.is_empty() { json!([]) } else { json!([{ "title": result["title"].as_str().unwrap_or(&target_url), "url": result["source"].as_str().unwrap_or(&target_url) }]) },
+                        "summary": result["text"].as_str().or_else(|| result["content"].as_str()).unwrap_or("").chars().take(1200).collect::<String>(),
+                        "results": [],
+                        "tables": [],
+                        "headings": [],
+                        "citations": [],
+                        "updatedAt": chrono::Utc::now().to_rfc3339(),
+                    }),
+                );
                 self.emit_event("browser.session.updated", json!({"agentId":a.id}));
                 Ok(result.to_string())
             }
@@ -1201,7 +1308,57 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                             .collect()
                     })
                     .unwrap_or_default();
+                self.record_browser_activity(
+                    &a.id,
+                    json!({
+                        "agentId": a.id,
+                        "roomId": room,
+                        "action": "search",
+                        "status": "loading",
+                        "query": query,
+                        "url": format!("search://{query}"),
+                        "title": query,
+                        "tabs": [{ "title": query, "url": format!("search://{query}") }],
+                        "summary": "",
+                        "results": [],
+                        "tables": [],
+                        "headings": [],
+                        "citations": [],
+                        "updatedAt": chrono::Utc::now().to_rfc3339(),
+                    }),
+                );
                 let result = crate::intelligent_browser::intelligent_search(ws, &query, &engines).await?;
+                let top_tabs: Vec<Value> = result["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(3)
+                    .map(|item| {
+                        json!({
+                            "title": item["title"].as_str().unwrap_or("Fonte"),
+                            "url": item["url"].as_str().unwrap_or(""),
+                        })
+                    })
+                    .collect();
+                self.record_browser_activity(
+                    &a.id,
+                    json!({
+                        "agentId": a.id,
+                        "roomId": room,
+                        "action": "search",
+                        "status": "ready",
+                        "query": query,
+                        "url": top_tabs.first().and_then(|t| t["url"].as_str()).unwrap_or(""),
+                        "title": format!("Pesquisa: {query}"),
+                        "tabs": top_tabs,
+                        "summary": format!("{} fonte(s) encontrada(s).", result["results"].as_array().map(|r| r.len()).unwrap_or(0)),
+                        "results": result["results"].as_array().cloned().unwrap_or_default().into_iter().take(6).collect::<Vec<_>>(),
+                        "tables": [],
+                        "headings": [],
+                        "citations": result["citations"].as_array().cloned().unwrap_or_default().into_iter().take(6).collect::<Vec<_>>(),
+                        "updatedAt": chrono::Utc::now().to_rfc3339(),
+                    }),
+                );
                 self.emit_event("browser.session.updated", json!({"agentId":a.id}));
                 Ok(result.to_string())
             }
@@ -1212,7 +1369,55 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     .or_else(|| d.arguments.as_ref().and_then(|v| v["url"].as_str()))
                     .filter(|s| !s.trim().is_empty())
                     .ok_or_else(|| NubiError::Validation("Missing tool argument".into()))?;
+                self.record_browser_activity(
+                    &a.id,
+                    json!({
+                        "agentId": a.id,
+                        "roomId": room,
+                        "action": "navigate",
+                        "status": "loading",
+                        "url": url,
+                        "title": d.plan.as_deref().unwrap_or(url),
+                        "tabs": [{ "title": d.plan.as_deref().unwrap_or(url), "url": url }],
+                        "summary": "",
+                        "results": [],
+                        "tables": [],
+                        "headings": [],
+                        "citations": [],
+                        "updatedAt": chrono::Utc::now().to_rfc3339(),
+                    }),
+                );
                 let result = crate::intelligent_browser::intelligent_navigate(ws, url).await?;
+                let page_title = result["title"].as_str().unwrap_or(url).to_string();
+                let mut tabs = self
+                    .browser_activities
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&a.id).cloned())
+                    .and_then(|v| v["tabs"].as_array().cloned())
+                    .unwrap_or_default();
+                if !tabs.iter().any(|t| t["url"].as_str() == Some(url)) {
+                    tabs.insert(0, json!({ "title": page_title, "url": url }));
+                    tabs.truncate(4);
+                }
+                self.record_browser_activity(
+                    &a.id,
+                    json!({
+                        "agentId": a.id,
+                        "roomId": room,
+                        "action": "navigate",
+                        "status": "ready",
+                        "url": url,
+                        "title": page_title,
+                        "tabs": tabs,
+                        "summary": result["main_text"].as_str().or_else(|| result["summary"].as_str()).unwrap_or("").chars().take(1200).collect::<String>(),
+                        "results": [],
+                        "tables": result["tables"].as_array().cloned().unwrap_or_default(),
+                        "headings": result["headings"].as_array().cloned().unwrap_or_default(),
+                        "citations": result.get("citation").cloned().into_iter().collect::<Vec<_>>(),
+                        "updatedAt": chrono::Utc::now().to_rfc3339(),
+                    }),
+                );
                 self.emit_event("browser.session.updated", json!({"agentId":a.id}));
                 Ok(result.to_string())
             }
@@ -1223,10 +1428,46 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                         "browser_inspect accepts HTTPS URLs, or HTTP only for localhost.".into(),
                     ));
                 }
+                self.record_browser_activity(
+                    &a.id,
+                    json!({
+                        "agentId": a.id,
+                        "roomId": room,
+                        "action": "inspect",
+                        "status": "loading",
+                        "url": url.as_str(),
+                        "title": url.as_str(),
+                        "tabs": [{ "title": url.as_str(), "url": url.as_str() }],
+                        "summary": "",
+                        "results": [],
+                        "tables": [],
+                        "headings": [],
+                        "citations": [],
+                        "updatedAt": chrono::Utc::now().to_rfc3339(),
+                    }),
+                );
                 let page = inspect_web_url(url.as_str()).await.map_err(|_| failed())?;
                 if !(200..300).contains(&page.status_code) {
                     return Err(failed());
                 }
+                self.record_browser_activity(
+                    &a.id,
+                    json!({
+                        "agentId": a.id,
+                        "roomId": room,
+                        "action": "inspect",
+                        "status": "ready",
+                        "url": url.as_str(),
+                        "title": page.title,
+                        "tabs": [{ "title": page.title, "url": url.as_str() }],
+                        "summary": page.text_preview.chars().take(1200).collect::<String>(),
+                        "results": [],
+                        "tables": [],
+                        "headings": [],
+                        "citations": [{ "title": page.title, "url": url.as_str(), "verification_status": "verified" }],
+                        "updatedAt": chrono::Utc::now().to_rfc3339(),
+                    }),
+                );
                 Ok(page.text_preview)
             }
             "github_list" => {

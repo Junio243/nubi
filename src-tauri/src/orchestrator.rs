@@ -117,6 +117,60 @@ fn explicit_automatic_memories(message: &str) -> Vec<(&'static str, String)> {
                 break;
             }
         }
+
+        for (phrase, preference) in [
+            ("gosto de tabelas", "Prefere comparações e dados em tabelas."),
+            ("prefiro tabelas", "Prefere comparações e dados em tabelas."),
+            ("em forma de tabela", "Prefere comparações e dados em tabelas."),
+            ("prefiro resumos", "Prefere resumos objetivos."),
+            ("gosto de resumos", "Prefere resumos objetivos."),
+            ("i like tables", "Prefers comparisons and data in tables."),
+            ("i prefer tables", "Prefers comparisons and data in tables."),
+            ("i prefer summaries", "Prefers concise summaries."),
+        ] {
+            if let Some(position) = sentence_lower.find(phrase) {
+                let before = sentence_lower[..position].trim_end();
+                if before.ends_with("não") || before.ends_with("nao") || before.ends_with("not") {
+                    continue;
+                }
+                memories.push((
+                    "auto.preference.output_format",
+                    preference.to_string(),
+                ));
+                break;
+            }
+        }
+
+        for prefix in ["trabalho com ", "i work with ", "i work as "] {
+            if sentence_lower.starts_with(prefix) {
+                let area = sentence[prefix.len()..]
+                    .trim_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':'))
+                    .to_string();
+                let valid = !area.is_empty()
+                    && area.chars().count() <= 80
+                    && !area.contains('@')
+                    && crate::storage::reject_secret(&area).is_ok();
+                if valid {
+                    memories.push(("auto.profile.role", format!("Área/trabalho do usuário: {area}.")));
+                }
+                break;
+            }
+        }
+
+        for prefix in ["acordo às ", "acordo as ", "começo o dia às ", "comeco o dia as ", "i wake up at "] {
+            if sentence_lower.starts_with(prefix) {
+                let time = sentence[prefix.len()..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .trim_matches(|c: char| matches!(c, ',' | ';' | '.'))
+                    .to_string();
+                if !time.is_empty() && time.chars().count() <= 12 && time.chars().any(|c| c.is_ascii_digit()) {
+                    memories.push(("auto.preference.routine_start", format!("Início de rotina preferido: {time}.")));
+                }
+                break;
+            }
+        }
     }
 
     memories
@@ -165,6 +219,10 @@ pub struct NubiCore {
     pub pty: crate::pty_session::PtyManager,
     /// Intelligent browser with multi-engine search (Beta 7)
     pub intelligent_browser: Arc<crate::intelligent_browser::IntelligentBrowser>,
+    /// Latest structured browser research snapshot per agent for live Workspace display.
+    pub browser_activities: Arc<Mutex<HashMap<String, Value>>>,
+    /// Rolling terminal output lines per agent for live Workspace display.
+    pub terminal_logs: Arc<Mutex<HashMap<String, Vec<String>>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -276,6 +334,8 @@ impl NubiCore {
             terminal_stdin: Arc::new(Mutex::new(HashMap::new())),
             pty: crate::pty_session::PtyManager::new(),
             intelligent_browser,
+            browser_activities: Arc::new(Mutex::new(HashMap::new())),
+            terminal_logs: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 

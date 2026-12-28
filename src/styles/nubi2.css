@@ -1,0 +1,2029 @@
+/*
+ * Nubi 2.0 ("Nubi by Alxia") — Cozy Pastel Single-Chat Sanctuary & Live Workspace.
+ * Warm cream canvas, slim lavender-tinted left rail, deep-plum typography,
+ * seamless 3D room hero, Image-2 Workspace split with pastel browser chrome,
+ * and interactive 9-state companion showcase.
+ */
+
+:root {
+  --n2-bg: #fdfbf9;
+  --n2-sidebar: #faf7fe;
+  --n2-sidebar-border: #efe8f8;
+  --n2-surface: #ffffff;
+  --n2-surface-soft: #f6f1fc;
+  --n2-ink: #2b1443;
+  --n2-ink-muted: #6e5d82;
+  --n2-ink-subtle: #9686aa;
+  --n2-active-bg: #ede8ff;
+  --n2-active-ink: #6e4ee8;
+  --n2-primary: #7c3aed;
+  --n2-primary-hover: #6d28d9;
+  --n2-line: #e9dff5;
+  --n2-shadow-soft: 0 4px 20px -8px rgba(74, 42, 118, 0.14), 0 1px 4px rgba(43, 20, 67, 0.05);
+  --n2-shadow-float: 0 10px 32px -12px rgba(74, 42, 118, 0.22), 0 2px 8px rgba(43, 20, 67, 0.06);
+  --n2-row-highlight: #fff5d6;
+  --n2-row-highlight-ink: #4a3508;
+  --n2-live-green: #22c55e;
+  --n2-term-bg: #241935;
+  --n2-term-ink: #efe8ff;
+  --n2-fade-stop: #fdfbf9;
+}
+
+[data-theme="dark"] {
+  --n2-bg: #191524;
+  --n2-sidebar: #1f1a2e;
+  --n2-sidebar-border: #312847;
+  --n2-surface: #251f36;
+  --n2-surface-soft: #2e2644;
+  --n2-ink: #f4eefc;
+  --n2-ink-muted: #c2b2db;
+  --n2-ink-subtle: #9381b0;
+  --n2-active-bg: #34294f;
+  --n2-active-ink: #cbb8ff;
+  --n2-primary: #8b68f7;
+  --n2-primary-hover: #9f81ff;
+  --n2-line: #3a3052;
+  --n2-shadow-soft: 0 6px 24px -10px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35);
+  --n2-shadow-float: 0 14px 36px -12px rgba(0, 0, 0, 0.65);
+  --n2-row-highlight: rgba(242, 188, 87, 0.2);
+  --n2-row-highlight-ink: #ffe7a8;
+  --n2-term-bg: #120e1b;
+  --n2-term-ink: #e8ddff;
+  --n2-fade-stop: #191524;
+}
+
+/* ------------------------------------------------------------------ Shell & Slim Left Sidebar */
+
+.app-shell.nubi2-shell {
+  display: flex;
+  flex-direction: row;
+  height: 100dvh;
+  width: 100vw;
+  overflow: hidden;
+  background: var(--n2-bg);
+  color: var(--n2-ink);
+}
+
+.nubi2-sidebar {
+  width: 196px;
+  min-width: 196px;
+  height: 100%;
+  background: var(--n2-sidebar);
+  border-right: 1px solid var(--n2-sidebar-border);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 12px 14px;
+  gap: 12px;
+  z-index: 20;
+  overflow-y: auto;
+}
+
+.nubi2-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 6px;
+}
+
+.nubi2-brand-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  padding: 2px;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.nubi2-brand-copy {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.05;
+  min-width: 0;
+}
+
+.nubi2-brand-name {
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--n2-ink);
+}
+
+.nubi2-brand-by {
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--n2-ink-subtle);
+  letter-spacing: 0.01em;
+}
+
+.nubi2-menu-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-ink-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.nubi2-menu-btn:hover {
+  background: var(--n2-active-bg);
+  color: var(--n2-active-ink);
+}
+
+.nubi2-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nubi2-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--n2-ink-muted);
+  padding: 9px 11px;
+  border-radius: 12px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.nubi2-nav-item:hover {
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink);
+}
+
+.nubi2-nav-item.is-active {
+  background: var(--n2-active-bg);
+  color: var(--n2-active-ink);
+}
+
+.nubi2-nav-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nubi2-nav-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--n2-primary);
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+
+.nubi2-sidebar-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.nubi2-rail-divider {
+  height: 1px;
+  background: var(--n2-sidebar-border);
+  margin: 2px 4px;
+}
+
+.nubi2-util-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 2px;
+  flex-wrap: wrap;
+}
+
+.nubi2-palette-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nubi2-util-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nubi2-util-btn {
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-ink-muted);
+  border-radius: 9px;
+  padding: 4px 6px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.nubi2-util-btn:hover {
+  background: var(--n2-active-bg);
+  color: var(--n2-active-ink);
+}
+
+.nubi2-slogan-caption {
+  margin: 2px 4px 0;
+  font-size: 0.64rem;
+  line-height: 1.3;
+  color: var(--n2-ink-subtle);
+}
+
+.nubi2-main {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  background: var(--n2-bg);
+}
+
+.nubi2-adv-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  flex-shrink: 0;
+}
+
+.nubi2-adv-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nubi2-conn-banner {
+  margin: 10px 20px 0;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  color: var(--n2-ink);
+  font-size: 0.82rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* ------------------------------------------------------------------ Nubi Home (Image 1) */
+
+.nubi2-home {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--n2-bg);
+  position: relative;
+}
+
+.nubi2-home-stage-wrap {
+  position: relative;
+  width: 100%;
+  height: clamp(255px, 46vh, 430px);
+  min-height: 230px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.nubi2-home-stage-wrap .nubi-stage-3d.is-home {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+.nubi2-home-stage-wrap .nubi-stage-viewport {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  border: 0;
+}
+
+.nubi2-home-stage-wrap .stage-pause-btn {
+  top: 14px;
+  left: 18px;
+  right: auto;
+}
+
+.nubi2-home-stage-fade {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 108px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--n2-fade-stop) 72%, transparent) 62%, var(--n2-fade-stop) 100%);
+}
+
+.nubi2-customize-anchor {
+  position: absolute;
+  top: 14px;
+  right: 18px;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.nubi2-customize-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background: rgba(255, 252, 249, 0.82);
+  backdrop-filter: blur(12px);
+  color: #2b1443;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--n2-shadow-soft);
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+[data-theme="dark"] .nubi2-customize-btn {
+  background: rgba(34, 27, 52, 0.82);
+  border-color: rgba(203, 184, 255, 0.25);
+  color: #f4eefc;
+}
+
+.nubi2-customize-btn:hover {
+  transform: translateY(-1px);
+}
+
+.nubi2-customize-popover {
+  width: min(330px, calc(100vw - 44px));
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--n2-surface);
+  border: 1px solid var(--n2-line);
+  box-shadow: var(--n2-shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  max-height: min(440px, 65vh);
+  overflow-y: auto;
+}
+
+.nubi2-cust-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nubi2-cust-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-cust-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.nubi2-cust-select-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nubi2-select {
+  border-radius: 10px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink);
+  padding: 6px 9px;
+  font-size: 0.8rem;
+}
+
+.nubi2-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.nubi2-mini-chip {
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink-muted);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.nubi2-mini-chip.is-active {
+  background: var(--n2-active-bg);
+  border-color: var(--n2-active-ink);
+  color: var(--n2-active-ink);
+}
+
+.nubi2-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.nubi2-color-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.45);
+}
+
+.nubi2-color-dot.is-active {
+  border-color: var(--n2-ink);
+  transform: scale(1.12);
+}
+
+.nubi2-home-center {
+  width: min(680px, 100%);
+  padding: 0 24px 28px;
+  margin-top: -18px;
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.nubi2-home-headline {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.65rem, 2.7vw, 2.25rem);
+  font-weight: 800;
+  letter-spacing: -0.028em;
+  color: var(--n2-ink);
+  text-align: center;
+}
+
+.nubi2-home-connect-wrap {
+  width: 100%;
+}
+
+.nubi2-composer-shell {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px 9px 14px;
+  border-radius: 26px;
+  background: var(--n2-surface);
+  border: 1.5px solid var(--n2-line);
+  box-shadow: var(--n2-shadow-soft);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.nubi2-composer-shell:focus-within {
+  border-color: var(--n2-active-ink);
+  box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.12), var(--n2-shadow-soft);
+}
+
+.nubi2-attach-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--n2-ink-subtle);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nubi2-attach-btn:hover {
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink);
+}
+
+.nubi2-composer-field {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nubi2-composer-input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  outline: none;
+  resize: none;
+  font: inherit;
+  font-size: 0.96rem;
+  color: var(--n2-ink);
+  line-height: 1.4;
+  padding: 4px 0;
+}
+
+.nubi2-composer-input::placeholder {
+  color: var(--n2-ink-subtle);
+}
+
+.nubi2-file-chip {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--n2-active-bg);
+  color: var(--n2-active-ink);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.nubi2-file-chip button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.nubi2-send-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--n2-primary);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px -6px rgba(124, 58, 237, 0.55);
+  transition: transform 120ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+
+.nubi2-send-btn.is-sm {
+  width: 34px;
+  height: 34px;
+}
+
+.nubi2-send-btn:hover:not(:disabled) {
+  background: var(--n2-primary-hover);
+  transform: translateY(-1px);
+}
+
+.nubi2-send-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+  box-shadow: none;
+}
+
+.nubi2-whisper-row,
+.nubi2-whisper-inline {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.nubi2-whisper-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--n2-surface-soft);
+  border: 1px solid var(--n2-line);
+  color: var(--n2-ink-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.nubi2-whisper-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--whisper-accent, var(--n2-primary));
+}
+
+.nubi2-quick-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+
+.nubi2-quick-action-btn {
+  border: 0;
+  background: transparent;
+  color: var(--n2-ink-muted);
+  font-size: 0.88rem;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.nubi2-quick-action-btn:hover {
+  color: var(--n2-active-ink);
+  background: var(--n2-surface-soft);
+}
+
+.nubi2-quick-divider {
+  width: 1px;
+  height: 15px;
+  background: var(--n2-line);
+}
+
+/* ------------------------------------------------------------------ Nubi Workspace (Image 2) */
+
+.nubi2-workspace {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 24px 16px;
+  gap: 14px;
+  overflow: hidden;
+  background: var(--n2-bg);
+}
+
+.nubi2-workspace.is-fullscreen .nubi2-ws-left,
+.nubi2-workspace.is-fullscreen .nubi2-ws-header {
+  display: none;
+}
+
+.nubi2-workspace.is-fullscreen .nubi2-ws-grid {
+  grid-template-columns: 1fr;
+}
+
+.nubi2-ws-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-shrink: 0;
+}
+
+.nubi2-ws-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.35rem, 2.2vw, 1.85rem);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--n2-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nubi2-ws-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.nubi2-ws-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-ink);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--n2-shadow-soft);
+}
+
+.nubi2-ws-pill-btn:hover {
+  background: var(--n2-active-bg);
+  color: var(--n2-active-ink);
+}
+
+.nubi2-ws-grid {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(255px, 315px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: stretch;
+}
+
+.nubi2-ws-left {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.nubi2-ws-companion-card {
+  position: relative;
+  border-radius: 22px;
+  background: var(--n2-surface-soft);
+  border: 1px solid var(--n2-line);
+  overflow: hidden;
+  height: 235px;
+  min-height: 215px;
+  flex-shrink: 0;
+}
+
+.nubi2-ws-companion-card .nubi-stage-3d.is-workspace,
+.nubi2-ws-companion-card .nubi-stage-viewport {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+  background: transparent;
+}
+
+.nubi2-ws-state-pill {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--n2-surface) 88%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--n2-line);
+  font-size: 0.72rem;
+  color: var(--n2-ink);
+  z-index: 5;
+}
+
+.nubi2-helper-count {
+  color: var(--n2-ink-muted);
+  font-weight: 600;
+}
+
+.nubi2-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #a78bfa;
+  flex-shrink: 0;
+}
+
+.nubi2-status-dot.is-live,
+.nubi2-status-dot.is-done {
+  background: #22c55e;
+}
+
+.nubi2-status-dot.is-approval {
+  background: #f59e0b;
+}
+
+.nubi2-status-dot.is-error {
+  background: #ef4444;
+}
+
+.nubi2-status-dot.is-sleeping {
+  background: #94a3b8;
+}
+
+.nubi2-ws-timeline {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.nubi2-tl-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  color: var(--n2-ink-muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.nubi2-tl-item:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 10px;
+  top: 32px;
+  bottom: -10px;
+  width: 2px;
+  background: var(--n2-line);
+}
+
+.nubi2-tl-node {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 2px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  z-index: 1;
+}
+
+.nubi2-tl-item.is-done {
+  color: var(--n2-ink);
+}
+
+.nubi2-tl-item.is-done .nubi2-tl-node {
+  background: #9b82f3;
+  border-color: #9b82f3;
+}
+
+.nubi2-tl-item.is-running {
+  color: var(--n2-active-ink);
+}
+
+.nubi2-tl-item.is-running .nubi2-tl-node {
+  border-color: var(--n2-primary);
+  box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.16);
+  background: radial-gradient(circle, var(--n2-primary) 0 42%, var(--n2-surface) 46%);
+}
+
+.nubi2-approval-card {
+  border-radius: 16px;
+  border: 1px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.08);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nubi2-approval-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #b45309;
+  font-size: 0.84rem;
+}
+
+[data-theme="dark"] .nubi2-approval-head {
+  color: #fcd34d;
+}
+
+.nubi2-approval-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nubi2-approval-reason {
+  font-size: 0.82rem;
+  color: var(--n2-ink);
+  font-weight: 600;
+}
+
+.nubi2-approval-target {
+  font-size: 0.72rem;
+  padding: 4px 7px;
+  border-radius: 8px;
+  background: var(--n2-surface);
+  color: var(--n2-ink-muted);
+  word-break: break-all;
+}
+
+.nubi2-approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nubi2-ws-right {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nubi2-vp-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.nubi2-vp-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--n2-ink-muted);
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.nubi2-vp-tab:hover {
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink);
+}
+
+.nubi2-vp-tab.is-active {
+  background: var(--n2-active-bg);
+  color: var(--n2-active-ink);
+  border-color: var(--n2-line);
+}
+
+/* Pastel browser chrome (Image 2 right column) */
+.nubi2-browser-chrome {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  box-shadow: var(--n2-shadow-soft);
+  overflow: hidden;
+}
+
+.nubi2-browser-tabstrip {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 8px 10px 0;
+  background: var(--n2-surface-soft);
+  border-bottom: 1px solid var(--n2-line);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.nubi2-browser-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  background: transparent;
+  color: var(--n2-ink-muted);
+  padding: 7px 12px;
+  border-radius: 12px 12px 0 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 190px;
+}
+
+.nubi2-browser-tab.is-active {
+  background: var(--n2-surface);
+  border-color: var(--n2-line);
+  color: var(--n2-ink);
+  position: relative;
+  top: 1px;
+  padding-bottom: 8px;
+}
+
+.nubi2-browser-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #c4b5fd;
+  flex-shrink: 0;
+}
+
+.nubi2-browser-tab.is-active .nubi2-browser-tab-dot {
+  background: var(--n2-primary);
+}
+
+.nubi2-browser-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nubi2-browser-tab-x {
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.nubi2-browser-plus {
+  border: 0;
+  background: transparent;
+  color: var(--n2-ink-muted);
+  width: 28px;
+  height: 28px;
+  margin-bottom: 3px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.nubi2-browser-addrbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  flex-shrink: 0;
+}
+
+.nubi2-browser-navicons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--n2-ink-subtle);
+}
+
+.nubi2-browser-url {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink-muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+  overflow: hidden;
+}
+
+.nubi2-browser-url span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nubi2-browser-star {
+  color: var(--n2-ink-subtle);
+  flex-shrink: 0;
+}
+
+.nubi2-browser-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 22px;
+}
+
+.nubi2-browser-frame {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid var(--n2-line);
+  display: block;
+}
+
+.nubi2-browser-reader {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.nubi2-reader-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--n2-ink);
+}
+
+.nubi2-reader-summary {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-reader-table-wrap {
+  overflow-x: auto;
+  border-radius: 14px;
+  border: 1px solid var(--n2-line);
+}
+
+.nubi2-reader-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+
+.nubi2-reader-table th {
+  text-align: left;
+  padding: 10px 14px;
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink-muted);
+  font-weight: 700;
+  border-bottom: 1px solid var(--n2-line);
+}
+
+.nubi2-reader-table td {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--n2-line);
+  color: var(--n2-ink);
+}
+
+.nubi2-reader-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.nubi2-reader-table tbody tr.is-highlighted {
+  background: var(--n2-row-highlight);
+  color: var(--n2-row-highlight-ink);
+  font-weight: 700;
+}
+
+.nubi2-reader-table tbody tr.is-highlighted td {
+  color: var(--n2-row-highlight-ink);
+}
+
+.nubi2-reader-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nubi2-result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--n2-line);
+  text-decoration: none;
+  color: var(--n2-ink);
+}
+
+.nubi2-result-row:hover {
+  background: var(--n2-surface-soft);
+}
+
+.nubi2-result-row p {
+  margin: 3px 0 0;
+  font-size: 0.8rem;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-reader-citations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.nubi2-cite-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-cite-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--n2-surface-soft);
+  border: 1px solid var(--n2-line);
+  color: var(--n2-active-ink);
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.nubi2-browser-empty {
+  height: 100%;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  color: var(--n2-ink-muted);
+  padding: 24px;
+}
+
+.nubi2-browser-empty strong {
+  color: var(--n2-ink);
+  font-size: 0.96rem;
+}
+
+.nubi2-browser-empty p {
+  margin: 0;
+  max-width: 380px;
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.nubi2-browser-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  border-top: 1px solid var(--n2-line);
+  background: var(--n2-surface-soft);
+  flex-shrink: 0;
+}
+
+.nubi2-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #cbd5e1;
+}
+
+.nubi2-live-dot.is-live {
+  background: var(--n2-live-green);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.22);
+}
+
+.nubi2-live-dot.is-loading {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25);
+}
+
+.nubi2-expand-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-ink-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+/* Terminal pane */
+.nubi2-terminal-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--n2-term-bg);
+  color: var(--n2-term-ink);
+  border: 1px solid var(--n2-line);
+}
+
+.nubi2-terminal-log {
+  flex: 1 1 0;
+  overflow-y: auto;
+  padding: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.82rem;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nubi2-term-muted {
+  opacity: 0.65;
+}
+
+.nubi2-terminal-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.nubi2-term-prompt {
+  color: #a78bfa;
+  font-family: ui-monospace, monospace;
+  font-weight: 800;
+}
+
+.nubi2-term-input {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  color: var(--n2-term-ink);
+  font-family: ui-monospace, monospace;
+  font-size: 0.84rem;
+}
+
+/* Files pane */
+.nubi2-files-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  border-radius: 20px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.nubi2-files-split {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+
+.nubi2-files-list {
+  border-right: 1px solid var(--n2-line);
+  background: var(--n2-surface-soft);
+  padding: 10px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nubi2-file-item {
+  border: 0;
+  background: transparent;
+  color: var(--n2-ink);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.nubi2-file-item.is-active {
+  background: var(--n2-active-bg);
+  color: var(--n2-active-ink);
+}
+
+.nubi2-file-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nubi2-file-size {
+  font-size: 0.68rem;
+  color: var(--n2-ink-subtle);
+}
+
+.nubi2-file-preview {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 14px;
+  gap: 8px;
+}
+
+.nubi2-file-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.86rem;
+}
+
+.nubi2-file-editor {
+  flex: 1 1 0;
+  min-height: 180px;
+  width: 100%;
+  resize: none;
+  border-radius: 12px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-bg);
+  color: var(--n2-ink);
+  padding: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.nubi2-pdf-box {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+/* Chat pane inside Workspace */
+.nubi2-chat-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  border-radius: 20px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nubi2-chat-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nubi2-chat-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: 82%;
+}
+
+.nubi2-chat-msg.is-user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.nubi2-chat-author {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--n2-ink-subtle);
+}
+
+.nubi2-chat-bubble {
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink);
+  font-size: 0.88rem;
+  line-height: 1.48;
+  white-space: pre-wrap;
+}
+
+.nubi2-chat-msg.is-user .nubi2-chat-bubble {
+  background: var(--n2-active-bg);
+  color: var(--n2-ink);
+}
+
+/* Guidance bar */
+.nubi2-guidance-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 9px 7px 14px;
+  border-radius: 999px;
+  background: var(--n2-surface);
+  border: 1.5px solid var(--n2-line);
+  box-shadow: var(--n2-shadow-soft);
+  flex-shrink: 0;
+}
+
+.nubi2-guidance-bar:focus-within {
+  border-color: var(--n2-active-ink);
+}
+
+.nubi2-guidance-icon {
+  color: var(--n2-ink-subtle);
+  flex-shrink: 0;
+}
+
+.nubi2-guidance-input {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--n2-ink);
+}
+
+/* ------------------------------------------------------------------ Memory, Routines & Settings Pages */
+
+.nubi2-page {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 28px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.nubi2-page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.nubi2-page-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.55rem;
+  font-weight: 800;
+  color: var(--n2-ink);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.nubi2-page-head p {
+  margin: 4px 0 0;
+  color: var(--n2-ink-muted);
+  font-size: 0.9rem;
+  max-width: 620px;
+}
+
+.nubi2-page-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nubi2-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--n2-ink);
+  cursor: pointer;
+}
+
+.nubi2-teach-bar,
+.nubi2-routine-creator {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 18px;
+  background: var(--n2-surface);
+  border: 1px solid var(--n2-line);
+  box-shadow: var(--n2-shadow-soft);
+  flex-wrap: wrap;
+}
+
+.nubi2-routine-inputs {
+  flex: 1 1 320px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nubi2-routine-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nubi2-pill-input {
+  flex: 1 1 200px;
+  border-radius: 12px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-bg);
+  color: var(--n2-ink);
+  padding: 9px 12px;
+  font-size: 0.88rem;
+}
+
+.nubi2-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.nubi2-filter-pill {
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-ink-muted);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.nubi2-filter-pill.is-active {
+  background: var(--n2-active-bg);
+  border-color: var(--n2-active-ink);
+  color: var(--n2-active-ink);
+}
+
+.nubi2-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-ink-subtle);
+}
+
+.nubi2-search-input {
+  border: 0;
+  background: transparent;
+  padding: 7px 0;
+  font-size: 0.84rem;
+  color: var(--n2-ink);
+  outline: none;
+  min-width: 180px;
+}
+
+.nubi2-memory-grid,
+.nubi2-routine-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.nubi2-memory-card,
+.nubi2-routine-card,
+.nubi2-panel-card {
+  border-radius: 18px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  box-shadow: var(--n2-shadow-soft);
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nubi2-routine-card.is-paused {
+  opacity: 0.72;
+}
+
+.nubi2-memory-card-head,
+.nubi2-routine-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nubi2-soft-badge {
+  display: inline-flex;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--n2-active-bg);
+  color: var(--n2-active-ink);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.nubi2-memory-text,
+.nubi2-routine-prompt {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.48;
+  color: var(--n2-ink);
+}
+
+.nubi2-routine-meta,
+.nubi2-routine-last,
+.nubi2-muted {
+  margin: 0;
+  display: block;
+  font-size: 0.76rem;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nubi2-edit-row {
+  display: flex;
+  gap: 6px;
+}
+
+.nubi2-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.nubi2-tag {
+  font-size: 0.7rem;
+  color: var(--n2-ink-subtle);
+}
+
+.nubi2-empty-card {
+  padding: 28px 20px;
+  border-radius: 18px;
+  border: 1px dashed var(--n2-line);
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink-muted);
+  text-align: center;
+  font-size: 0.9rem;
+}
+
+/* Settings & 9-State Showcase */
+.nubi2-settings-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nubi2-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.nubi2-showcase-layout {
+  display: grid;
+  grid-template-columns: minmax(290px, 410px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.nubi2-showcase-stage {
+  border-radius: 24px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface-soft);
+  box-shadow: var(--n2-shadow-soft);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.nubi2-showcase-stage .nubi-stage-3d.is-showcase,
+.nubi2-showcase-stage .nubi-stage-viewport {
+  width: 100%;
+  height: 340px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+.nubi2-showcase-caption {
+  padding: 14px 16px;
+  background: var(--n2-surface);
+  border-top: 1px solid var(--n2-line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nubi2-showcase-caption strong {
+  font-size: 1rem;
+  color: var(--n2-ink);
+}
+
+.nubi2-showcase-caption span {
+  font-size: 0.82rem;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-showcase-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.nubi2-panel-card h3 {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: var(--n2-ink);
+}
+
+.nubi2-state-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nubi2-state-btn {
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink);
+  border-radius: 14px;
+  padding: 10px 11px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.nubi2-state-btn strong {
+  font-size: 0.82rem;
+}
+
+.nubi2-state-btn span {
+  font-size: 0.7rem;
+  color: var(--n2-ink-muted);
+  line-height: 1.3;
+}
+
+.nubi2-state-btn.is-active {
+  background: var(--n2-active-bg);
+  border-color: var(--n2-active-ink);
+}
+
+.nubi2-advanced-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 10px;
+}
+
+.nubi2-advanced-tile {
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 0.84rem;
+  text-align: left;
+}
+
+.nubi2-advanced-tile:hover {
+  background: var(--n2-active-bg);
+  border-color: var(--n2-active-ink);
+}
+
+.nubi2-adv-icon {
+  color: var(--n2-active-ink);
+  display: grid;
+  place-items: center;
+}
+
+/* ------------------------------------------------------------------ Responsive & Reduced Motion */
+
+@media (max-width: 1100px) {
+  .nubi2-state-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .nubi2-showcase-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 900px) {
+  .app-shell.nubi2-shell {
+    flex-direction: column;
+  }
+
+  .nubi2-sidebar {
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    flex-direction: row;
+    align-items: center;
+    padding: 8px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--n2-sidebar-border);
+    overflow-x: auto;
+    overflow-y: visible;
+  }
+
+  .nubi2-nav {
+    flex-direction: row;
+    gap: 2px;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-x: auto;
+  }
+
+  .nubi2-nav-item {
+    width: auto;
+    padding: 7px 10px;
+    white-space: nowrap;
+  }
+
+  .nubi2-sidebar-foot {
+    margin-top: 0;
+    padding-top: 0;
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .nubi2-rail-divider,
+  .nubi2-palette-row,
+  .nubi2-slogan-caption {
+    display: none;
+  }
+
+  .nubi2-ws-grid {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+
+  .nubi2-files-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-height: 640px) {
+  .nubi2-home-stage-wrap {
+    height: clamp(190px, 40vh, 250px);
+    min-height: 180px;
+  }
+
+  .nubi2-home-center {
+    gap: 10px;
+    padding-bottom: 14px;
+    margin-top: -12px;
+  }
+
+  .nubi2-home-headline {
+    font-size: 1.48rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nubi2-customize-btn,
+  .nubi2-send-btn,
+  .nubi2-nav-item,
+  .nubi2-state-btn {
+    transition: none;
+  }
+}

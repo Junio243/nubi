@@ -1,9 +1,30 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AgentProfile, ActivateBlueprintResult, ChatRoom, CoordinatorPlanEvent, CreateAgentInput, NotificationItem, PermissionRequest, ProviderConfig, SystemSnapshot, Notify, TokenUsageSummary } from "./types/nubi";
 import {
-  AgentTurnPayload, AgentStatusPayload, CoordinatorPlanPayload,
+  AgentProfile,
+  ActivateBlueprintResult,
+  BrowserActivitySnapshot,
+  ChatRoom,
+  CoordinatorPlanEvent,
+  CreateAgentInput,
+  MemoryEntry,
+  NotificationItem,
+  Notify,
+  NubiAppearancePrefs,
+  PermissionRequest,
+  ProviderConfig,
+  SanctuarySummary,
+  ScheduledJob,
+  SystemSnapshot,
+  TerminalOutputEvent,
+  TokenUsageSummary,
+  WorkspaceFileEntry,
+  WorkspaceStepEvent,
+} from "./types/nubi";
+import {
+  AgentStatusPayload,
+  AgentTurnPayload,
+  CoordinatorPlanPayload,
   getRemoteConfig,
-  isEvent,
   isTauriDesktop,
   nubiRpc,
   saveRemoteCredentials,
@@ -12,6 +33,11 @@ import {
 import { Locale, t } from "./i18n/translations";
 import { NubiMascot } from "./components/NubiMascot";
 import { StudioDrawer } from "./components/StudioDrawer";
+import { NubiHomePanel } from "./components/NubiHomePanel";
+import { NubiWorkspacePanel } from "./components/NubiWorkspacePanel";
+import { MemorySanctuaryPanel } from "./components/MemorySanctuaryPanel";
+import { RoutinesSanctuaryPanel } from "./components/RoutinesSanctuaryPanel";
+import { SettingsHubPanel } from "./components/SettingsHubPanel";
 import { TurnPulse, useAppMood } from "./hooks/useAppMood";
 import { teamBusy } from "./components/MascotWidgets";
 import { AgentsPanel } from "./components/AgentsPanel";
@@ -35,11 +61,17 @@ import {
 import { AutomationsPanel } from "./components/AutomationsPanel";
 import {
   AlertCircle,
+  ArrowLeft,
   Bell,
+  Brain,
+  CalendarClock,
   CheckCircle2,
+  Home,
   Languages,
+  ListChecks,
   Menu,
   Moon,
+  Settings,
   Sparkles,
   Sun,
   X,
@@ -53,6 +85,42 @@ const PALETTE_SWATCHES: ReadonlyArray<{ id: PaletteId; color: string }> = [
   { id: "mint", color: "#4BC29F" },
   { id: "berry", color: "#EC6D98" },
 ];
+
+const DEFAULT_APPEARANCE: NubiAppearancePrefs = {
+  roomTheme: "cloud-room",
+  timeOfDay: "auto",
+  species: "cloud",
+  color: "#8B76F6",
+  accessory: "none",
+  eyes: "sparkle",
+};
+
+function loadAppearance(): NubiAppearancePrefs {
+  try {
+    const raw = localStorage.getItem("nubi_appearance");
+    if (!raw) return DEFAULT_APPEARANCE;
+    const parsed = JSON.parse(raw) as Partial<NubiAppearancePrefs>;
+    return {
+      roomTheme:
+        parsed.roomTheme === "wood-studio" || parsed.roomTheme === "star-garden"
+          ? parsed.roomTheme
+          : "cloud-room",
+      timeOfDay:
+        parsed.timeOfDay === "morning" ||
+        parsed.timeOfDay === "day" ||
+        parsed.timeOfDay === "sunset" ||
+        parsed.timeOfDay === "night"
+          ? parsed.timeOfDay
+          : "auto",
+      species: parsed.species || "cloud",
+      color: parsed.color || "#8B76F6",
+      accessory: parsed.accessory || "none",
+      eyes: parsed.eyes || "sparkle",
+    };
+  } catch {
+    return DEFAULT_APPEARANCE;
+  }
+}
 
 type NavSection =
   | "overview"
@@ -69,23 +137,46 @@ type NavSection =
   | "governance"
   | "remote";
 
+type ShellRoute =
+  | NavSection
+  | "personal"
+  | "workspaceView"
+  | "memoryView"
+  | "routinesView"
+  | "settingsView";
+
 const glyphs: Record<NavSection, string> = {
-  overview:"M3 11Q1 10 5 7L10 3Q12 1 14 3L21 9Q23 11 21 12V18Q21 21 18 21H6Q3 21 3 18Z M9 21V16Q12 12 15 16V21",
-  agents:"M4 11Q4 6 12 6T20 11V16Q20 20 12 20T4 16Z M12 6V2M10 2H14M8 12V13M16 12V13M10 16Q12 18 14 16M1 12V15M23 12V15",
-  rooms:"M4 16Q-2 3 12 3T21 16Q18 20 10 19L4 22Z M8 10V11M16 10V11M10 13Q12 15 14 13",
-  creator:"M13 2Q14 9 21 10Q14 11 13 18Q12 11 5 10Q12 9 13 2ZM5 15V21M2 18H8M20 3V5",
-  automation:"M4 8a3 3 0 1 0 0-6 3 3 0 1 0 0 6M4 9V13Q4 16 7 16H10M10 16Q13 16 14 10T21 7M10 16L15 20H21M19 4L22 7L19 10M19 17L22 20L19 23",
-  tasks:"M7 5H5Q3 5 3 8V18Q3 21 6 21H18Q21 21 21 18V8Q21 5 18 5H17M8 3H16V7H8ZM8 14L11 17L16 11",
-  integrations:"M8 7V3M16 7V3M5 7H19V11Q19 17 12 17T5 11ZM12 17V21M9 11V12M15 11V12",
-  mcpSkills:"M4 4L12 2L20 4V19L12 22L4 19ZM4 7L12 10L20 7M12 10V22M16 14L18 13",
-  workspace:"M2 7Q2 4 5 4H10L13 7H19Q22 7 22 10V17Q22 20 19 20H5Q2 20 2 17ZM7 12V13M17 12V13M10 15Q12 17 14 15",
-  terminal:"M6 4H18Q22 4 22 8V16Q22 20 18 20H6Q2 20 2 16V8Q2 4 6 4ZM7 9L10 12L7 15M13 15H17",
-  browser:"M12 2a10 10 0 1 0 .01 0M2 12H22M12 2C6 6 6 18 12 22C18 18 18 6 12 2",
-  governance:"M12 2L21 6Q22 17 12 22Q2 17 3 6ZM8 12L11 15L16 9",
-  remote:"M3 9Q12 1 21 9M6 13Q12 8 18 13M9 17Q12 14 15 17M12 20V21",
+  overview: "M3 11Q1 10 5 7L10 3Q12 1 14 3L21 9Q23 11 21 12V18Q21 21 18 21H6Q3 21 3 18Z M9 21V16Q12 12 15 16V21",
+  agents: "M4 11Q4 6 12 6T20 11V16Q20 20 12 20T4 16Z M12 6V2M10 2H14M8 12V13M16 12V13M10 16Q12 18 14 16M1 12V15M23 12V15",
+  rooms: "M4 16Q-2 3 12 3T21 16Q18 20 10 19L4 22Z M8 10V11M16 10V11M10 13Q12 15 14 13",
+  creator: "M13 2Q14 9 21 10Q14 11 13 18Q12 11 5 10Q12 9 13 2ZM5 15V21M2 18H8M20 3V5",
+  automation: "M4 8a3 3 0 1 0 0-6 3 3 0 1 0 0 6M4 9V13Q4 16 7 16H10M10 16Q13 16 14 10T21 7M10 16L15 20H21M19 4L22 7L19 10M19 17L22 20L19 23",
+  tasks: "M7 5H5Q3 5 3 8V18Q3 21 6 21H18Q21 21 21 18V8Q21 5 18 5H17M8 3H16V7H8ZM8 14L11 17L16 11",
+  integrations: "M8 7V3M16 7V3M5 7H19V11Q19 17 12 17T5 11ZM12 17V21M9 11V12M15 11V12",
+  mcpSkills: "M4 4L12 2L20 4V19L12 22L4 19ZM4 7L12 10L20 7M12 10V22M16 14L18 13",
+  workspace: "M2 7Q2 4 5 4H10L13 7H19Q22 7 22 10V17Q22 20 19 20H5Q2 20 2 17ZM7 12V13M17 12V13M10 15Q12 17 14 15",
+  terminal: "M6 4H18Q22 4 22 8V16Q22 20 18 20H6Q2 20 2 16V8Q2 4 6 4ZM7 9L10 12L7 15M13 15H17",
+  browser: "M12 2a10 10 0 1 0 .01 0M2 12H22M12 2C6 6 6 18 12 22C18 18 18 6 12 2",
+  governance: "M12 2L21 6Q22 17 12 22Q2 17 3 6ZM8 12L11 15L16 9",
+  remote: "M3 9Q12 1 21 9M6 13Q12 8 18 13M9 17Q12 14 15 17M12 20V21",
 };
-function RoomIcon({name}:{name:NavSection}) {
-  return <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" fillOpacity=".14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round"><path d={glyphs[name]}/></svg>;
+
+function RoomIcon({ name }: { name: NavSection }) {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="currentColor"
+      fillOpacity=".14"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={glyphs[name]} />
+    </svg>
+  );
 }
 
 const NAV_ITEMS: Array<{ id: NavSection }> = [
@@ -122,21 +213,29 @@ export const App: React.FC = () => {
     const saved = localStorage.getItem("nubi_palette");
     return saved === "peach" || saved === "mint" || saved === "berry" ? saved : "lavender";
   });
-  const [liveRooms, setLiveRooms] = useState<Record<string,string>>({});
+  const [appearance, setAppearance] = useState<NubiAppearancePrefs>(() => loadAppearance());
+  const [liveRooms, setLiveRooms] = useState<Record<string, string>>({});
   const [editFromHome, setEditFromHome] = useState<AgentProfile>();
-  const [nav, setNav] = useState<NavSection | "personal">("personal");
+  const [nav, setNav] = useState<ShellRoute>("personal");
+  const [settingsInitialTab, setSettingsInitialTab] = useState<"connection" | "companion" | "advanced">("companion");
   const pt = locale === "pt-BR";
   const [advanced, setAdvanced] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [personal, setPersonal] = useState<ChatRoom | null>();
   const [activePlan, setActivePlan] = useState<CoordinatorPlanEvent | null>(null);
+  const [browserActivity, setBrowserActivity] = useState<BrowserActivitySnapshot | null>(null);
+  const [terminalLines, setTerminalLines] = useState<string[]>([]);
+  const [recentFiles, setRecentFiles] = useState<WorkspaceFileEntry[]>([]);
+  const [recentMemories, setRecentMemories] = useState<MemoryEntry[]>([]);
+  const [recentSchedules, setRecentSchedules] = useState<ScheduledJob[]>([]);
+  const [liveSteps, setLiveSteps] = useState<WorkspaceStepEvent[]>([]);
+  const [turnPhase, setTurnPhase] = useState<"idle" | "started" | "completed" | "failed" | "stopped">("idle");
   const autoRoomTried = useRef(false);
   const [connectionError, setConnectionError] = useState("");
   const [opening, setOpening] = useState(false);
   const [creatorState, setCreatorState] = useState<"describe" | "generating" | "review">("describe");
-  const [personalDraft, setPersonalDraft] = useState<{room: string; text: string}>();
+  const [personalDraft, setPersonalDraft] = useState<{ room: string; text: string }>();
   const [initialCreatorPrompt, setInitialCreatorPrompt] = useState<string>("");
-  // Each section starts at its top: a page should not open where the previous one was scrolled.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
@@ -156,12 +255,12 @@ export const App: React.FC = () => {
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [sysSnap, setSysSnap] = useState<SystemSnapshot | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: number; text: string; kind: string }>>([]);
-  // Mascot reactions: the last turn result, and whether the user is writing in a chat.
   const [pulse, setPulse] = useState<TurnPulse | null>(null);
   const [typing, setTyping] = useState(false);
 
-  // Remote auth gate when opened in a standalone browser against Nubi Remote Gateway
-  const [needsRemoteLogin, setNeedsRemoteLogin] = useState(() => !isTauriDesktop() && !getRemoteConfig().token);
+  const [needsRemoteLogin, setNeedsRemoteLogin] = useState(
+    () => !isTauriDesktop() && !getRemoteConfig().token,
+  );
   const [loginError, setLoginError] = useState("");
   const [remoteUrlInput, setRemoteUrlInput] = useState(getRemoteConfig().baseUrl);
   const [remoteTokenInput, setRemoteTokenInput] = useState(getRemoteConfig().token);
@@ -185,6 +284,14 @@ export const App: React.FC = () => {
     localStorage.setItem("nubi_locale", locale);
   }, [locale]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem("nubi_appearance", JSON.stringify(appearance));
+    } catch {
+      // ignore storage quota error
+    }
+  }, [appearance]);
+
   const pushToast: Notify = useCallback((text, kind = "info") => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev.slice(-3), { id, text, kind }]);
@@ -195,7 +302,7 @@ export const App: React.FC = () => {
 
   const refreshCoreState = useCallback(async () => {
     try {
-      const [ag, pr, rm, tk, pm, nf, sn, home] = await Promise.all([
+      const [ag, pr, rm, tk, pm, nf, sn, home, summary] = await Promise.all([
         nubiRpc<AgentProfile[]>("list_agents"),
         nubiRpc<ProviderConfig[]>("list_providers"),
         nubiRpc<ChatRoom[]>("list_rooms"),
@@ -204,6 +311,7 @@ export const App: React.FC = () => {
         nubiRpc<NotificationItem[]>("list_notifications"),
         nubiRpc<SystemSnapshot>("get_system_snapshot"),
         nubiRpc<ChatRoom | null>("personal_room", { existingOnly: true }),
+        nubiRpc<SanctuarySummary | null>("sanctuary_summary").catch(() => null),
       ]);
       setNeedsRemoteLogin(false);
       setPersonal(home);
@@ -216,7 +324,35 @@ export const App: React.FC = () => {
         setActiveRoomId(rm[0].id);
       }
       setTokenSummary(tk);
-      setPendingPerms(pm.filter((p) => p.status === "pending"));
+      const pendingFromPerms = Array.isArray(pm) ? pm.filter((p) => p.status === "pending") : [];
+      if (summary && !Array.isArray(summary)) {
+        if (summary.browserActivity) {
+          setBrowserActivity((prev) => {
+            if (!prev) return summary.browserActivity ?? null;
+            const prevTs = prev.updatedAt || "";
+            const nextTs = summary.browserActivity?.updatedAt || "";
+            return nextTs >= prevTs ? summary.browserActivity ?? prev : prev;
+          });
+        }
+        if (Array.isArray(summary.terminalLines) && summary.terminalLines.length > 0) {
+          setTerminalLines((prev) => (prev.length === 0 ? summary.terminalLines ?? [] : prev));
+        }
+        if (Array.isArray(summary.recentFiles)) {
+          setRecentFiles(summary.recentFiles);
+        }
+        if (Array.isArray(summary.recentMemories)) {
+          setRecentMemories(summary.recentMemories);
+        }
+        if (Array.isArray(summary.schedules)) {
+          setRecentSchedules(summary.schedules);
+        }
+        const fromSummary = Array.isArray(summary.pendingApprovals)
+          ? summary.pendingApprovals.filter((p) => p.status === "pending")
+          : [];
+        setPendingPerms(pendingFromPerms.length > 0 ? pendingFromPerms : fromSummary);
+      } else {
+        setPendingPerms(pendingFromPerms);
+      }
       setNotifications(nf);
       setSysSnap(sn);
     } catch (err) {
@@ -227,7 +363,6 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Zero-config instant sanctuary: silently initialize personal room when a ready provider exists.
   useEffect(() => {
     if (needsRemoteLogin || personal !== null || !hasReadyProvider || autoRoomTried.current) return;
     autoRoomTried.current = true;
@@ -246,9 +381,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (needsRemoteLogin) return;
-    refreshCoreState();
-    // The core emits a burst of events per turn; refresh state once things settle instead of
-    // once per event. Streamed text (`agent.delta`) is drawn by the chat itself.
+    void refreshCoreState();
     let timer: number | null = null;
     const scheduleRefresh = () => {
       if (timer !== null) return;
@@ -258,27 +391,60 @@ export const App: React.FC = () => {
       }, 180);
     };
     const unsubscribe = subscribeNubiEvents((ev) => {
-      const planEv = isEvent<CoordinatorPlanPayload>(ev, "coordinator.plan");
-      if (planEv) {
-        setActivePlan(planEv);
+      if (ev.topic === "coordinator.plan" && ev.payload) {
+        setActivePlan(ev.payload as CoordinatorPlanPayload);
         return;
       }
-      const turn = isEvent<AgentTurnPayload>(ev, "agent.turn");
-      if (turn) {
+      if (ev.topic === "browser.activity" && ev.payload) {
+        setBrowserActivity(ev.payload as BrowserActivitySnapshot);
+        return;
+      }
+      if (ev.topic === "terminal.output" && ev.payload) {
+        const termEv = ev.payload as TerminalOutputEvent;
+        const lines = (termEv.chunk || "")
+          .split(/\r?\n/)
+          .filter((l) => l.length > 0);
+        if (lines.length > 0) {
+          setTerminalLines((prev) => [...prev, ...lines].slice(-120));
+        }
+        return;
+      }
+      if (ev.topic === "workspace.step" && ev.payload) {
+        const stepEv = ev.payload as WorkspaceStepEvent;
+        setLiveSteps((prev) => {
+          const idx = prev.findIndex((s) => s.tool === stepEv.tool && s.label === stepEv.label);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = stepEv;
+            return copy;
+          }
+          return [...prev, stepEv].slice(-8);
+        });
+        return;
+      }
+      if (ev.topic === "agent.turn" && ev.payload) {
+        const turn = ev.payload as AgentTurnPayload;
+        setTurnPhase(turn.phase);
         setPulse({ agentId: turn.agentId, phase: turn.phase, at: Date.now() });
         if (turn.phase !== "started") scheduleRefresh();
         return;
       }
       if (ev.topic === "agent.delta") return;
-      const phase = isEvent<AgentStatusPayload>(ev, "agent.status");
-      if (phase) {
-        setLiveRooms(previous => {
-          const next = {...previous};
+      if (ev.topic === "agent.status" && ev.payload) {
+        const phase = ev.payload as AgentStatusPayload;
+        setLiveRooms((previous) => {
+          const next = { ...previous };
           if (phase.roomId && phase.status !== "idle") next[phase.agentId] = phase.roomId;
           else delete next[phase.agentId];
           return next;
         });
-        setAgents(list => list.map(a => a.id === phase.agentId ? {...a, status: phase.status, mood: phase.mood as AgentProfile["mood"]} : a));
+        setAgents((list) =>
+          list.map((a) =>
+            a.id === phase.agentId
+              ? { ...a, status: phase.status, mood: phase.mood as AgentProfile["mood"] }
+              : a,
+          ),
+        );
         return;
       }
       scheduleRefresh();
@@ -305,7 +471,11 @@ export const App: React.FC = () => {
       setNeedsRemoteLogin(false);
     } catch {
       sessionStorage.removeItem("nubi_remote_token");
-      setLoginError(locale.startsWith("pt") ? "Confira o endereço, a origem permitida e o token." : "Check the gateway address, allowed origin and token.");
+      setLoginError(
+        locale.startsWith("pt")
+          ? "Confira o endereço, a origem permitida e o token."
+          : "Check the gateway address, allowed origin and token.",
+      );
     }
   };
 
@@ -330,7 +500,11 @@ export const App: React.FC = () => {
                 id="gateway-url"
                 className="input"
                 value={remoteUrlInput}
-                onChange={(e) => { e.target.setCustomValidity(""); setRemoteUrlInput(e.target.value); setRemoteTokenInput(""); }}
+                onChange={(e) => {
+                  e.target.setCustomValidity("");
+                  setRemoteUrlInput(e.target.value);
+                  setRemoteTokenInput("");
+                }}
               />
             </div>
             <div className="form-group">
@@ -362,7 +536,7 @@ export const App: React.FC = () => {
   const navBadges: Partial<Record<NavSection, number>> = {
     rooms: rooms.length,
     agents: agents.length,
-    integrations: providers.filter(p=>p.enabled && p.lastStatus === "ready").length || undefined,
+    integrations: providers.filter((p) => p.enabled && p.lastStatus === "ready").length || undefined,
     governance: pendingPerms.length || undefined,
   };
 
@@ -374,11 +548,15 @@ export const App: React.FC = () => {
       await refreshCoreState();
       setPersonal(room);
       setActiveRoomId(room.id);
-      if (text && !sendNow) setFirstMessage({room: room.id, text});
-      setNav("personal");
+      if (text && !sendNow) setFirstMessage({ room: room.id, text });
       if (text && sendNow) {
         setPersonalDraft(undefined);
+        setLiveSteps([]);
+        setTurnPhase("started");
+        setNav("workspaceView");
         await nubiRpc("send_room_message", { roomId: room.id, content: text });
+      } else {
+        setNav("personal");
       }
     } catch (err) {
       if (text) setPersonalDraft({ room: personal?.id ?? "__pending__", text });
@@ -387,8 +565,16 @@ export const App: React.FC = () => {
       setOpening(false);
     }
   };
-  const homeLabel = pt ? "Conversar com Nubi" : "Chat with Nubi";
+
   const runningTasks = agents.filter((a) => a.status === "thinking" || a.status === "working").length;
+  const tasksBadge = runningTasks + pendingPerms.length;
+  const activePersonalRoom = personal ?? rooms[0] ?? null;
+  const personalAgent =
+    (activePersonalRoom?.agentIds?.[0]
+      ? agents.find((a) => a.id === activePersonalRoom.agentIds[0])
+      : undefined) ??
+    agents[0] ??
+    null;
 
   const openCreatorWithPrompt = (prompt: string) => {
     setInitialCreatorPrompt(prompt);
@@ -403,7 +589,7 @@ export const App: React.FC = () => {
 
   const openChatWith = async (ag: AgentProfile) => {
     const existing = rooms.find(
-      (r) => r.kind === "direct" && r.agentIds.length === 1 && r.agentIds[0] === ag.id
+      (r) => r.kind === "direct" && r.agentIds.length === 1 && r.agentIds[0] === ag.id,
     );
     if (existing) {
       setActiveRoomId(existing.id);
@@ -426,18 +612,14 @@ export const App: React.FC = () => {
   };
 
   const primaryDrawerItems = [
-    { id: "personal", label: homeLabel, icon: <RoomIcon name="rooms" /> },
-    ...NAV_ITEMS.filter((item) => ["overview", "rooms", "integrations"].includes(item.id)).map((item) => ({
-      id: item.id,
-      label: item.id === "integrations" ? (pt ? "Conexão de IA" : "AI connection") : tr.nav[item.id],
-      icon: <RoomIcon name={item.id} />,
-      badge: navBadges[item.id],
-    })),
+    { id: "personal", label: tr.nubi2.nav.home, icon: <Home size={16} /> },
+    { id: "workspaceView", label: tr.nubi2.nav.tasks, icon: <ListChecks size={16} />, badge: tasksBadge || undefined },
+    { id: "memoryView", label: tr.nubi2.nav.memory, icon: <Brain size={16} /> },
+    { id: "routinesView", label: tr.nubi2.nav.routines, icon: <CalendarClock size={16} /> },
+    { id: "settingsView", label: tr.nubi2.nav.settings, icon: <Settings size={16} /> },
   ];
 
-  const advancedDrawerItems = NAV_ITEMS.filter(
-    (item) => !["overview", "rooms", "integrations"].includes(item.id),
-  ).map((item) => ({
+  const advancedDrawerItems = NAV_ITEMS.map((item) => ({
     id: item.id,
     label: tr.nav[item.id],
     icon: <RoomIcon name={item.id} />,
@@ -455,8 +637,15 @@ export const App: React.FC = () => {
           : "Review team"
       : undefined;
 
+  const isPowerSection =
+    nav !== "personal" &&
+    nav !== "workspaceView" &&
+    nav !== "memoryView" &&
+    nav !== "routinesView" &&
+    nav !== "settingsView";
+
   return (
-    <div className="app-shell sanctuary-shell">
+    <div className="app-shell nubi2-shell">
       <StudioDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
@@ -469,56 +658,120 @@ export const App: React.FC = () => {
         onToggleAdvanced={() => setAdvanced((v) => !v)}
         onSelect={(id) => {
           setEditFromHome(undefined);
-          setNav(id as NavSection | "personal");
+          setNav(id as ShellRoute);
         }}
         teamProgressLabel={teamProgressLabel}
         onOpenCreator={() => setNav("creator")}
         sysSnap={sysSnap}
       />
 
-      <main className="main-area">
-        <header className="topbar sanctuary-topbar">
-          <div className="topbar-left">
-            <button
-              type="button"
-              className="menu-trigger-btn"
-              data-testid="btn-studio-menu"
-              aria-label={tr.sanctuary.menuOpen}
-              onClick={() => setDrawerOpen(true)}
-            >
-              <Menu size={18} aria-hidden="true" />
-            </button>
+      <aside className="nubi2-sidebar" aria-label={pt ? "Menu Nubi" : "Nubi navigation"}>
+        <div className="nubi2-brand-row">
+          <button
+            type="button"
+            className="nubi2-brand-btn"
+            onClick={() => setNav("personal")}
+          >
+            <NubiMascot
+              size={30}
+              mood={brandLook.mood}
+              activity={brandLook.activity}
+              accentColor={appearance.color || paletteAccent}
+              label=""
+            />
+            <span className="nubi2-brand-copy">
+              <strong className="nubi2-brand-name">Nubi</strong>
+              <span className="nubi2-brand-by">{tr.nubi2.brandBy}</span>
+            </span>
+          </button>
 
-            <button
-              type="button"
-              className="brand-lockup"
-              onClick={() => setNav("personal")}
-            >
-              <NubiMascot
-                size={32}
-                mood={brandLook.mood}
-                activity={brandLook.activity}
-                accentColor={paletteAccent}
-                label=""
-              />
-              <span className="brand-lockup-text">
-                <h1 className="brand-title">Nubi</h1>
-                <p className="brand-slogan">{tr.slogan}</p>
-              </span>
-            </button>
+          <button
+            type="button"
+            className="nubi2-menu-btn"
+            data-testid="btn-studio-menu"
+            aria-label={tr.sanctuary.menuOpen}
+            onClick={() => setDrawerOpen(true)}
+          >
+            <Menu size={16} aria-hidden="true" />
+          </button>
+        </div>
 
-            {nav !== "personal" && (
-              <span className="topbar-section-pill">{tr.nav[nav] || "Nubi"}</span>
-            )}
-            {runningTasks > 0 && (
-              <span className="badge badge-lavender badge-status is-busy" role="status">
-                {runningTasks} {locale === "pt-BR" ? "trabalhando" : "working"}
-              </span>
-            )}
-          </div>
+        <nav className="nubi2-nav" aria-label={pt ? "Navegação principal" : "Primary navigation"}>
+          <button
+            type="button"
+            data-testid="nav-home"
+            className={`nubi2-nav-item ${nav === "personal" ? "is-active" : ""}`}
+            aria-current={nav === "personal" ? "page" : undefined}
+            onClick={() => setNav("personal")}
+          >
+            <span className="nubi2-nav-left">
+              <Home size={17} aria-hidden="true" />
+              <span>{tr.nubi2.nav.home}</span>
+            </span>
+          </button>
 
-          <div className="topbar-actions">
-            <div className="palette-switcher" role="group" aria-label={tr.palettes.label}>
+          <button
+            type="button"
+            data-testid="nav-workspace-view"
+            className={`nubi2-nav-item ${nav === "workspaceView" ? "is-active" : ""}`}
+            aria-current={nav === "workspaceView" ? "page" : undefined}
+            onClick={() => setNav("workspaceView")}
+          >
+            <span className="nubi2-nav-left">
+              <ListChecks size={17} aria-hidden="true" />
+              <span>{tr.nubi2.nav.tasks}</span>
+            </span>
+            {tasksBadge > 0 && <span className="nubi2-nav-badge">{tasksBadge}</span>}
+          </button>
+
+          <button
+            type="button"
+            data-testid="nav-memory-view"
+            className={`nubi2-nav-item ${nav === "memoryView" ? "is-active" : ""}`}
+            aria-current={nav === "memoryView" ? "page" : undefined}
+            onClick={() => setNav("memoryView")}
+          >
+            <span className="nubi2-nav-left">
+              <Brain size={17} aria-hidden="true" />
+              <span>{tr.nubi2.nav.memory}</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="nav-routines-view"
+            className={`nubi2-nav-item ${nav === "routinesView" ? "is-active" : ""}`}
+            aria-current={nav === "routinesView" ? "page" : undefined}
+            onClick={() => setNav("routinesView")}
+          >
+            <span className="nubi2-nav-left">
+              <CalendarClock size={17} aria-hidden="true" />
+              <span>{tr.nubi2.nav.routines}</span>
+            </span>
+          </button>
+        </nav>
+
+        <div className="nubi2-sidebar-foot">
+          <button
+            type="button"
+            data-testid="nav-settings-view"
+            className={`nubi2-nav-item ${nav === "settingsView" ? "is-active" : ""}`}
+            aria-current={nav === "settingsView" ? "page" : undefined}
+            onClick={() => {
+              setSettingsInitialTab("companion");
+              setNav("settingsView");
+            }}
+          >
+            <span className="nubi2-nav-left">
+              <Settings size={17} aria-hidden="true" />
+              <span>{tr.nubi2.nav.settings}</span>
+            </span>
+          </button>
+
+          <div className="nubi2-rail-divider" aria-hidden="true" />
+
+          <div className="nubi2-util-row">
+            <div className="nubi2-palette-row" role="group" aria-label={tr.palettes.label}>
               {PALETTE_SWATCHES.map((sw) => (
                 <button
                   key={sw.id}
@@ -534,51 +787,72 @@ export const App: React.FC = () => {
               ))}
             </div>
 
-            <button
-              className="btn btn-sm"
-              data-testid="btn-toggle-locale"
-              onClick={() => setLocale(locale === "pt-BR" ? "en" : "pt-BR")}
-              title="Switch Language (PT-BR / EN)"
-              aria-label="Switch language"
-            >
-              <Languages size={14} />
-              {locale}
-            </button>
+            <div className="nubi2-util-btns">
+              <button
+                type="button"
+                className="nubi2-util-btn"
+                data-testid="btn-toggle-locale"
+                onClick={() => setLocale(locale === "pt-BR" ? "en" : "pt-BR")}
+                title="Switch Language (PT-BR / EN)"
+                aria-label="Switch language"
+              >
+                <Languages size={12} aria-hidden="true" />
+                {locale === "pt-BR" ? "PT" : "EN"}
+              </button>
 
-            <button
-              className="btn btn-sm"
-              data-testid="btn-toggle-theme"
-              onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-              title={theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
-              aria-label={theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
-            >
-              {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
-              {theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
-            </button>
+              <button
+                type="button"
+                className="nubi2-util-btn"
+                data-testid="btn-toggle-theme"
+                onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+                title={theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
+                aria-label={theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
+              >
+                {theme === "light" ? <Moon size={12} aria-hidden="true" /> : <Sun size={12} aria-hidden="true" />}
+              </button>
 
-            <button
-              className="btn btn-sm btn-icon"
-              onClick={async () => {
-                setShowNotifDrawer((v) => !v);
-                if (unreadCount > 0) {
-                  await nubiRpc("mark_notifications_read");
-                  await refreshCoreState();
-                }
-              }}
-              aria-label={tr.chat.notifications}
-              title={tr.chat.notifications}
-            >
-              <Bell size={14} />
-              {unreadCount > 0 && <span className="badge badge-rose">{unreadCount}</span>}
+              <button
+                type="button"
+                className="nubi2-util-btn"
+                onClick={async () => {
+                  setShowNotifDrawer((v) => !v);
+                  if (unreadCount > 0) {
+                    await nubiRpc("mark_notifications_read");
+                    await refreshCoreState();
+                  }
+                }}
+                aria-label={tr.chat.notifications}
+                title={tr.chat.notifications}
+              >
+                <Bell size={12} aria-hidden="true" />
+                {unreadCount > 0 && <span>{unreadCount}</span>}
+              </button>
+            </div>
+          </div>
+
+          <p className="nubi2-slogan-caption">{tr.slogan}</p>
+        </div>
+      </aside>
+
+      <main className="nubi2-main">
+        {connectionError && nav === "personal" && (
+          <div className="nubi2-conn-banner" role="alert">
+            <span>{connectionError}</span>
+            <button type="button" className="btn btn-sm btn-soft" onClick={() => void refreshCoreState()}>
+              {pt ? "Tentar novamente" : "Retry"}
             </button>
           </div>
-        </header>
+        )}
 
         {showNotifDrawer && (
           <div className="card card-static drawer" role="dialog" aria-label={tr.chat.notifications}>
             <div className="drawer-head">
               <strong>{tr.chat.notifications}</strong>
-              <button className="btn btn-sm btn-icon btn-plain" onClick={() => setShowNotifDrawer(false)} aria-label={tr.actions.cancel}>
+              <button
+                className="btn btn-sm btn-icon btn-plain"
+                onClick={() => setShowNotifDrawer(false)}
+                aria-label={tr.actions.cancel}
+              >
                 <X size={14} />
               </button>
             </div>
@@ -595,28 +869,129 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {isPowerSection && (
+          <header className="nubi2-adv-topbar">
+            <div className="nubi2-adv-topbar-left">
+              <button
+                type="button"
+                className="btn btn-sm btn-soft"
+                onClick={() => setNav("personal")}
+              >
+                <ArrowLeft size={14} aria-hidden="true" />
+                {tr.nubi2.nav.home}
+              </button>
+              <strong>{tr.nav[nav as NavSection]}</strong>
+            </div>
+            {runningTasks > 0 && (
+              <span className="badge badge-lavender badge-status is-busy" role="status">
+                {runningTasks} {locale === "pt-BR" ? "trabalhando" : "working"}
+              </span>
+            )}
+          </header>
+        )}
+
         <div className="content-scroll creator-host" hidden={nav !== "creator"}>
-              <AgentCreatorPanel
-                onStepChange={setCreatorState}
-                locale={locale}
-                providers={providers}
-                initialPrompt={initialCreatorPrompt}
-                onClearInitialPrompt={() => setInitialCreatorPrompt("")}
-                onTeamActivated={handleTeamActivated}
-                onOpenProviders={() => setNav("integrations")}
-                onNotify={pushToast}
-              />
+          <AgentCreatorPanel
+            onStepChange={setCreatorState}
+            locale={locale}
+            providers={providers}
+            initialPrompt={initialCreatorPrompt}
+            onClearInitialPrompt={() => setInitialCreatorPrompt("")}
+            onTeamActivated={handleTeamActivated}
+            onOpenProviders={() => setNav("integrations")}
+            onNotify={pushToast}
+          />
         </div>
-        {nav === "creator" ? null : nav === "personal" && personal === undefined ? (
-          <div className="empty-state" role="status">
-            {connectionError || (pt ? "Abrindo conversa…" : "Opening chat…")}
-            {connectionError && <button className="btn btn-soft" onClick={refreshCoreState}>{pt ? "Tentar novamente" : "Retry"}</button>}
-          </div>
-        ) : nav === "rooms" || nav === "personal" ? (
+
+        {nav === "personal" && (
+          <NubiHomePanel
+            locale={locale}
+            dark={theme === "dark"}
+            accentColor={paletteAccent}
+            hasReadyProvider={hasReadyProvider}
+            providers={providers}
+            appearance={appearance}
+            onAppearanceChange={setAppearance}
+            onSubmitGoal={(text) => openPersonal(text, true)}
+            onConnected={refreshCoreState}
+            onOpenAdvancedProviders={() => {
+              setSettingsInitialTab("connection");
+              setNav("settingsView");
+            }}
+            onTypingChange={setTyping}
+            initialDraft={personalDraft?.text ?? ""}
+          />
+        )}
+
+        {nav === "workspaceView" && (
+          <NubiWorkspacePanel
+            locale={locale}
+            dark={theme === "dark"}
+            accentColor={paletteAccent}
+            hasReadyProvider={hasReadyProvider}
+            room={activePersonalRoom}
+            agent={personalAgent}
+            appearance={appearance}
+            activePlan={activePlan}
+            browserActivity={browserActivity}
+            terminalLines={terminalLines}
+            liveSteps={liveSteps}
+            pendingApprovals={pendingPerms}
+            fallbackFiles={recentFiles}
+            turnPhase={turnPhase}
+            onRefreshCore={refreshCoreState}
+            onSendGuidance={(text) => openPersonal(text, true)}
+            onNewTask={() => setNav("personal")}
+            onNotify={pushToast}
+            onTypingChange={setTyping}
+          />
+        )}
+
+        {nav === "memoryView" && (
+          <MemorySanctuaryPanel
+            locale={locale}
+            agentId={personalAgent?.id ?? null}
+            fallbackMemories={recentMemories}
+            onNotify={pushToast}
+          />
+        )}
+
+        {nav === "routinesView" && (
+          <RoutinesSanctuaryPanel
+            locale={locale}
+            agentId={personalAgent?.id ?? null}
+            roomId={activePersonalRoom?.id ?? null}
+            fallbackSchedules={recentSchedules}
+            onOpenFullAutomations={() => setNav("automation")}
+            onNotify={pushToast}
+          />
+        )}
+
+        {nav === "settingsView" && (
+          <SettingsHubPanel
+            key={settingsInitialTab}
+            locale={locale}
+            theme={theme}
+            palette={palette}
+            accentColor={paletteAccent}
+            providers={providers}
+            hasReadyProvider={hasReadyProvider}
+            appearance={appearance}
+            onAppearanceChange={setAppearance}
+            onThemeChange={setTheme}
+            onPaletteChange={setPalette}
+            onRefresh={refreshCoreState}
+            onOpenAdvancedSection={(sec) => setNav(sec as NavSection)}
+            onNotify={pushToast}
+            initialTab={settingsInitialTab}
+          />
+        )}
+
+        {nav === "rooms" && (
           <ChatRoomsPanel
-            key={nav}
-            personal={nav === "personal"}
-            pendingSetup={nav === "personal" && !personal}
+            key="rooms"
+            personal={false}
+            pendingSetup={false}
             hasReadyProvider={hasReadyProvider}
             providers={providers}
             activePlan={activePlan}
@@ -624,25 +999,15 @@ export const App: React.FC = () => {
             accentColor={paletteAccent}
             onConnected={refreshCoreState}
             onWakeSend={(text) => openPersonal(text, true)}
-            savedDraft={
-              personalDraft &&
-              (personalDraft.room === personal?.id || personalDraft.room === "__pending__")
-                ? personalDraft.text
-                : ""
-            }
-            onSaveDraft={(text) => {
-              setPersonalDraft({ room: personal?.id ?? "__pending__", text });
-            }}
+            savedDraft=""
+            onSaveDraft={() => {}}
             onOpenPersonal={() => setNav("personal")}
-            onOpenRooms={() => {
-              if (personal) setActiveRoomId(personal.id);
-              setNav("rooms");
-            }}
+            onOpenRooms={() => setNav("rooms")}
             initialDraft={firstMessage}
             onDraftLoaded={() => setFirstMessage(undefined)}
             locale={locale}
-            rooms={nav === "personal" ? (personal ? [personal] : []) : rooms}
-            activeRoomId={nav === "personal" ? (personal?.id ?? "") : activeRoomId}
+            rooms={rooms}
+            activeRoomId={activeRoomId}
             agents={agents}
             onSelectRoom={setActiveRoomId}
             onRefreshRooms={refreshCoreState}
@@ -650,15 +1015,23 @@ export const App: React.FC = () => {
             onOpenProviders={() => setNav("integrations")}
             onTypingChange={setTyping}
           />
-        ) : (
+        )}
+
+        {isPowerSection && nav !== "creator" && nav !== "rooms" && (
           <div className="content-scroll" ref={scrollRef}>
             {nav === "overview" && (
               <LauncherPanel
                 setup={setup}
                 onSetup={setSetup}
-                onFirstChat={async answer => { setSetup(undefined); await openPersonal(answer); }}
+                onFirstChat={async (answer) => {
+                  setSetup(undefined);
+                  await openPersonal(answer);
+                }}
                 liveRooms={liveRooms}
-                onEdit={a=>{setEditFromHome(a); setNav("agents")}}
+                onEdit={(a) => {
+                  setEditFromHome(a);
+                  setNav("agents");
+                }}
                 locale={locale}
                 tr={tr}
                 agents={agents}
@@ -675,13 +1048,11 @@ export const App: React.FC = () => {
                 onOpenProviders={() => setNav("integrations")}
                 onOpenTasks={() => setNav("tasks")}
                 onOpenAutomations={() => setNav("automation")}
-                onPersonal={text=>openPersonal(text,true)}
+                onPersonal={(text) => openPersonal(text, true)}
                 onOpenCreatorWithPrompt={openCreatorWithPrompt}
                 onOpenChatWithAgent={openChatWith}
               />
             )}
-
-
 
             {nav === "agents" && (
               <AgentsPanel
@@ -726,21 +1097,13 @@ export const App: React.FC = () => {
               />
             )}
 
-            {nav === "mcpSkills" && (
-              <McpSkillsPluginsPanel locale={locale} onNotify={pushToast} />
-            )}
+            {nav === "mcpSkills" && <McpSkillsPluginsPanel locale={locale} onNotify={pushToast} />}
 
             {nav === "workspace" && (
-              <WorkspaceAndGitHubPanel
-                locale={locale}
-                agents={agents}
-                onNotify={pushToast}
-              />
+              <WorkspaceAndGitHubPanel locale={locale} agents={agents} onNotify={pushToast} />
             )}
 
-            {nav === "terminal" && (
-              <IntegratedTerminalPanel locale={locale} agents={agents} />
-            )}
+            {nav === "terminal" && <IntegratedTerminalPanel locale={locale} agents={agents} />}
 
             {nav === "browser" && (
               <IntegratedBrowserPanel locale={locale} agents={agents} onNotify={pushToast} />
@@ -760,9 +1123,7 @@ export const App: React.FC = () => {
 
             {nav === "governance" && <GovernanceAndAuditPanel locale={locale} />}
 
-            {nav === "remote" && (
-              <RemoteAccessPanel locale={locale} onNotify={pushToast} />
-            )}
+            {nav === "remote" && <RemoteAccessPanel locale={locale} onNotify={pushToast} />}
           </div>
         )}
       </main>

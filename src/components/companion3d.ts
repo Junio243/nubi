@@ -371,6 +371,11 @@ function makePlush(
     const paw = new T.Group();
     paw.position.set(side * 0.316, -0.286, 0.197);
     paw.add(mesh(geo.sphere, fur, 0, -0.095, 0.066, 0.129, 0.177, 0.131));
+    const padMat = mat("#ffa9bc", { roughness: 0.72, sheen: 0.45, clearcoat: 0.1 });
+    paw.add(mesh(geo.sphere, padMat, 0, -0.145, 0.184, 0.056, 0.044, 0.018));
+    for (const k of [-1, 0, 1]) {
+      paw.add(mesh(geo.sphere, padMat, k * 0.044, k === 0 ? -0.064 : -0.078, 0.186, 0.022, 0.025, 0.015));
+    }
     body.add(paw);
     arms.push(paw);
     const foot = mesh(geo.sphereHi, fur, side * 0.235, -0.59, 0.251, 0.185, 0.163, 0.201);

@@ -11,7 +11,7 @@
 
 use crate::models::{AgentProfile, CreateAgentInput, NubiError, NubiResult, ProviderConfig};
 use crate::orchestrator::NubiCore;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Every built-in capability granted to the user's unified personal Nubi.
 /// Safety is enforced per call by `crate::policy::decide` (overwrites, schedules,
@@ -39,6 +39,14 @@ pub const ALL_PERSONAL_CAPABILITIES: &[&str] = &[
     "discord_identity",
 ];
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanStep {
+    pub id: String,
+    pub label_pt: String,
+    pub label_en: String,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HelperSpec {
@@ -56,10 +64,12 @@ pub struct HelperSpec {
 pub struct CoordinationPlan {
     pub domain: String,
     pub purpose: String,
+    pub companion_state: String,
     pub headline_pt: String,
     pub headline_en: String,
     pub capabilities: Vec<String>,
     pub helpers: Vec<HelperSpec>,
+    pub steps: Vec<PlanStep>,
 }
 
 fn helper_lumi() -> HelperSpec {
@@ -266,13 +276,59 @@ pub fn plan_request(message: &str) -> CoordinationPlan {
         }
     };
 
+    let companion_state = if helpers.len() > 1 {
+        "collaborating"
+    } else {
+        match final_domain {
+            "research" => "researching",
+            "coding" => "coding",
+            "planning" | "routines" => "thinking",
+            _ => "idle",
+        }
+    };
+
+    let step = |id: &str, pt: &str, en: &str| PlanStep {
+        id: id.into(),
+        label_pt: pt.into(),
+        label_en: en.into(),
+    };
+    let steps = match final_domain {
+        "research" => vec![
+            step("search", "Buscar fontes oficiais", "Search official sources"),
+            step("compare", "Conferir detalhes e limites", "Verify details and limits"),
+            step("report", "Entregar resumo organizado", "Deliver organized summary"),
+        ],
+        "coding" => vec![
+            step("inspect", "Ler arquivos do projeto", "Inspect project files"),
+            step("edit", "Implementar e executar", "Implement and run"),
+            step("verify", "Conferir testes e resultado", "Verify checks and output"),
+        ],
+        "files" | "writing" => vec![
+            step("draft", "Estruturar conteúdo", "Outline content"),
+            step("write", "Preparar arquivo ou texto", "Prepare file or draft"),
+            step("check", "Revisar e disponibilizar", "Review and deliver"),
+        ],
+        "routines" | "planning" => vec![
+            step("understand", "Entender objetivo e horário", "Understand goal and schedule"),
+            step("prepare", "Montar plano ou rotina", "Build plan or routine"),
+            step("confirm", "Confirmar ativação com você", "Confirm activation with you"),
+        ],
+        _ => vec![
+            step("listen", "Entender seu pedido", "Understand your request"),
+            step("coordinate", "Coordenar o melhor caminho", "Coordinate the best path"),
+            step("deliver", "Entregar resposta pronta", "Deliver finished answer"),
+        ],
+    };
+
     CoordinationPlan {
         domain: final_domain.into(),
         purpose: purpose.into(),
+        companion_state: companion_state.into(),
         headline_pt,
         headline_en,
         capabilities,
         helpers,
+        steps,
     }
 }
 
@@ -432,6 +488,8 @@ mod tests {
         let pt_multi = plan_request("Pesquise preços e salve um relatório em PDF");
         assert_eq!(pt_multi.domain, "research");
         assert_eq!(pt_multi.purpose, "daily_fast");
+        assert_eq!(pt_multi.companion_state, "collaborating");
+        assert_eq!(pt_multi.steps.len(), 3);
         assert!(pt_multi.capabilities.contains(&"web".to_string()));
         assert!(pt_multi.capabilities.contains(&"files".to_string()));
         assert_eq!(pt_multi.helpers.len(), 2);
@@ -441,11 +499,19 @@ mod tests {
         let en_code = plan_request("Fix the bug in this python script and run tests");
         assert_eq!(en_code.domain, "coding");
         assert_eq!(en_code.purpose, "coding_tools");
+        assert_eq!(en_code.companion_state, "coding");
+        assert_eq!(en_code.steps.len(), 3);
         assert!(en_code.capabilities.contains(&"code".to_string()));
         assert_eq!(en_code.helpers[0].name, "Byte");
 
+        let research_only = plan_request("Pesquise APIs gratuitas de IA");
+        assert_eq!(research_only.domain, "research");
+        assert_eq!(research_only.companion_state, "researching");
+        assert_eq!(research_only.steps.len(), 3);
+
         let routine = plan_request("Todos os dias às 9h, organize minhas prioridades");
         assert_eq!(routine.domain, "routines");
+        assert_eq!(routine.steps.len(), 3);
         assert!(routine.capabilities.contains(&"routines".to_string()));
         assert!(routine.capabilities.contains(&"planning".to_string()));
         assert_eq!(routine.helpers[0].name, "Orbit");
@@ -453,11 +519,14 @@ mod tests {
         let writing = plan_request("Write a friendly email draft for the team");
         assert_eq!(writing.domain, "writing");
         assert_eq!(writing.purpose, "creative");
+        assert_eq!(writing.steps.len(), 3);
         assert_eq!(writing.helpers[0].name, "Mia");
 
         let general = plan_request("Oi Nubi, tudo bem?");
         assert_eq!(general.domain, "general");
         assert_eq!(general.purpose, "daily_fast");
+        assert_eq!(general.companion_state, "idle");
+        assert_eq!(general.steps.len(), 3);
         assert_eq!(general.capabilities, vec!["chat", "memory"]);
         assert_eq!(general.helpers[0].name, "Nubi");
     }

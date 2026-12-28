@@ -1440,6 +1440,10 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                     "schedules": [],
                     "recentFiles": [],
                     "memoryCount": 0,
+                    "browserActivity": Value::Null,
+                    "terminalLines": [],
+                    "recentMemories": [],
+                    "pendingApprovals": [],
                 }));
             };
             let agent = room
@@ -1469,11 +1473,47 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .filter(|f| !f.is_dir)
                 .take(12)
                 .collect();
-            let memory_count = core
+            let recent_memories = core
                 .db
                 .query_memories(agent.as_ref().map(|a| a.id.as_str()), None, 200)
-                .map(|m| m.len())
-                .unwrap_or(0);
+                .unwrap_or_default();
+            let memory_count = recent_memories.len();
+            let recent_memories_slice: Vec<MemoryEntry> = recent_memories.into_iter().take(8).collect();
+            let browser_activity = agent
+                .as_ref()
+                .and_then(|a| {
+                    core.browser_activities
+                        .lock()
+                        .ok()
+                        .and_then(|map| map.get(&a.id).cloned())
+                        .or_else(|| {
+                            core.db
+                                .get_setting(&format!("browser_activity:{}", a.id))
+                                .ok()
+                                .flatten()
+                                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                        })
+                })
+                .unwrap_or(Value::Null);
+            let terminal_lines: Vec<String> = agent
+                .as_ref()
+                .and_then(|a| {
+                    core.terminal_logs
+                        .lock()
+                        .ok()
+                        .and_then(|map| map.get(&a.id).cloned())
+                })
+                .unwrap_or_default();
+            let pending_approvals: Vec<PermissionRequest> = core
+                .db
+                .list_permission_requests()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| {
+                    p.status == "pending"
+                        && agent.as_ref().is_none_or(|a| p.agent_id == a.id)
+                })
+                .collect();
             Ok(json!({
                 "room": room,
                 "agent": agent,
@@ -1482,6 +1522,10 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 "schedules": schedules,
                 "recentFiles": recent_files,
                 "memoryCount": memory_count,
+                "browserActivity": browser_activity,
+                "terminalLines": terminal_lines,
+                "recentMemories": recent_memories_slice,
+                "pendingApprovals": pending_approvals,
             }))
         }
         other => Err(NubiError::Validation(format!(
@@ -2030,11 +2074,14 @@ mod tests {
         let mut saw_plan = false;
         while let Ok(ev) = rx.try_recv() {
             if ev["topic"] == "coordinator.plan" {
-                saw_plan = true;
+                saw_plan = ev["payload"]["plan"]["steps"]
+                    .as_array()
+                    .is_some_and(|s| s.len() == 3)
+                    && ev["payload"]["plan"]["companionState"].is_string();
                 break;
             }
         }
-        assert!(saw_plan, "expected coordinator.plan event during personal turn");
+        assert!(saw_plan, "expected coordinator.plan event with steps & companionState");
 
         let summary = dispatch_rpc_command(
             &core,
@@ -2045,6 +2092,10 @@ mod tests {
         .unwrap();
         assert!(summary["readyProvidersCount"].as_u64().unwrap_or(0) >= 1);
         assert_eq!(summary["activeProviderName"], "LM Studio (Local)");
+        assert!(summary.get("browserActivity").is_some());
+        assert!(summary["terminalLines"].is_array());
+        assert!(summary["recentMemories"].is_array());
+        assert!(summary["pendingApprovals"].is_array());
         let files = summary["recentFiles"].as_array().unwrap();
         assert!(
             files.iter().any(|f| f["name"] == "plano-semana.md"),

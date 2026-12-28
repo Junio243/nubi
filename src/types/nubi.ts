@@ -637,13 +637,31 @@ export interface HelperSpec {
   roleEn: string;
 }
 
+export interface PlanStep {
+  id: string;
+  labelPt: string;
+  labelEn: string;
+}
+
 export interface CoordinationPlan {
   domain: "general" | "research" | "files" | "writing" | "coding" | "routines" | "planning" | "communication" | string;
   purpose: "daily_fast" | "creative" | "coding_tools" | string;
+  companionState:
+    | "idle"
+    | "researching"
+    | "coding"
+    | "thinking"
+    | "approval"
+    | "done"
+    | "error"
+    | "sleeping"
+    | "collaborating"
+    | string;
   headlinePt: string;
   headlineEn: string;
   capabilities: string[];
   helpers: HelperSpec[];
+  steps: PlanStep[];
 }
 
 export interface CoordinatorPlanEvent {
@@ -655,6 +673,76 @@ export interface CoordinatorPlanEvent {
   model: string;
 }
 
+export interface BrowserTabItem {
+  title: string;
+  url: string;
+}
+
+export interface BrowserSearchResult {
+  title: string;
+  url: string;
+  snippet?: string;
+  engine?: string;
+}
+
+export interface BrowserTableData {
+  caption?: string;
+  headers: string[];
+  rows: string[][];
+}
+
+export interface BrowserCitation {
+  label?: string;
+  title?: string;
+  url: string;
+}
+
+export interface BrowserActivitySnapshot {
+  agentId: string;
+  roomId?: string | null;
+  action: "search" | "navigate" | "browser" | "inspect" | string;
+  status: "loading" | "ready" | "error" | string;
+  query?: string;
+  url: string;
+  title: string;
+  tabs: BrowserTabItem[];
+  summary: string;
+  results: BrowserSearchResult[];
+  tables: BrowserTableData[];
+  headings: string[];
+  citations: BrowserCitation[];
+  screenshotMimeType?: string;
+  screenshotBase64?: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceStepEvent {
+  roomId?: string | null;
+  agentId: string;
+  phase: "running" | "approval" | "verified" | "failed" | string;
+  tool: string;
+  label: string;
+  detail: string;
+  approval?: string | null;
+}
+
+export interface TerminalOutputEvent {
+  agentId: string;
+  roomId?: string | null;
+  command: string;
+  chunk: string;
+  stream: "stdout" | "stderr" | "system" | string;
+}
+
+export interface NubiAppearancePrefs {
+  roomTheme: "cloud-room" | "wood-studio" | "star-garden";
+  timeOfDay: "auto" | "morning" | "day" | "sunset" | "night";
+  species: AvatarVariant;
+  color: string;
+  accessory: AccessoryKind;
+  eyes: "round" | "sparkle" | "sleepy" | "happy";
+}
+
 export interface SanctuarySummary {
   room: ChatRoom | null;
   agent: AgentProfile | null;
@@ -663,5 +751,9 @@ export interface SanctuarySummary {
   schedules: ScheduledJob[];
   recentFiles: WorkspaceFileEntry[];
   memoryCount: number;
+  browserActivity?: BrowserActivitySnapshot | null;
+  terminalLines?: string[];
+  recentMemories?: MemoryEntry[];
+  pendingApprovals?: PermissionRequest[];
 }
 

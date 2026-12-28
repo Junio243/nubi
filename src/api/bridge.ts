@@ -106,7 +106,12 @@ export interface AgentTurnPayload {
 }
 
 /** `coordinator.plan`: live automatic intent routing & mini-helper selection. */
-export type { CoordinatorPlanEvent as CoordinatorPlanPayload } from "../types/nubi";
+export type {
+  BrowserActivitySnapshot as BrowserActivityPayload,
+  CoordinatorPlanEvent as CoordinatorPlanPayload,
+  TerminalOutputEvent as TerminalOutputPayload,
+  WorkspaceStepEvent as WorkspaceStepPayload,
+} from "../types/nubi";
 
 /** Narrow helpers so panels can match on an event without casting by hand. */
 export function isEvent<T>(ev: NubiRealtimeEvent, topic: string): T | null {

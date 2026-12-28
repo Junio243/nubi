@@ -3,19 +3,26 @@ import { Pause, Play } from "lucide-react";
 import { NubiMascot } from "./NubiMascot";
 import {
   mountSanctuary3D,
+  type CompanionLookConfig,
+  type RoomThemeId,
   type SanctuaryDomain,
   type SanctuaryHelper,
   type SanctuaryMood,
   type SanctuaryStage,
+  type TimeOfDayMode,
 } from "./sanctuary3d";
 
 interface NubiStage3DProps {
-  variant: "hero" | "dock" | "strip";
+  variant: "home" | "workspace" | "showcase" | "hero" | "dock" | "strip";
   mood: SanctuaryMood;
   domain?: SanctuaryDomain;
   accentColor?: string;
   dark?: boolean;
   helpers?: SanctuaryHelper[];
+  roomTheme?: RoomThemeId;
+  timeOfDay?: TimeOfDayMode;
+  look?: Partial<CompanionLookConfig>;
+  hideFooter?: boolean;
   statusCaption?: string;
   pt: boolean;
   onPet?: () => void;
@@ -29,12 +36,17 @@ function moodToSvgMood(mood: SanctuaryMood) {
     case "thinking":
       return "thinking" as const;
     case "working":
+    case "researching":
+    case "coding":
+    case "collaborating":
       return "working" as const;
     case "approval":
       return "curious" as const;
     case "celebrating":
+    case "done":
       return "excited" as const;
     case "alert":
+    case "error":
       return "alert" as const;
     case "sleeping":
       return "sleepy" as const;
@@ -50,6 +62,10 @@ export const NubiStage3D: React.FC<NubiStage3DProps> = ({
   accentColor = "#8B76F6",
   dark = false,
   helpers = [],
+  roomTheme = "cloud-room",
+  timeOfDay = "auto",
+  look,
+  hideFooter = false,
   statusCaption,
   pt,
   onPet,
@@ -94,8 +110,18 @@ export const NubiStage3D: React.FC<NubiStage3DProps> = ({
 
   useEffect(() => {
     if (!stageRef.current) return;
-    stageRef.current.update({ mood, domain, accentColor, dark, helpers, variant });
-  }, [mood, domain, accentColor, dark, helpers, variant]);
+    stageRef.current.update({
+      mood,
+      domain,
+      accentColor,
+      dark,
+      helpers,
+      variant,
+      roomTheme,
+      timeOfDay,
+      look,
+    });
+  }, [mood, domain, accentColor, dark, helpers, variant, roomTheme, timeOfDay, look]);
 
   useEffect(() => {
     stageRef.current?.setPaused(paused);
@@ -143,11 +169,24 @@ export const NubiStage3D: React.FC<NubiStage3DProps> = ({
     );
   }
 
+  const stageTestId =
+    variant === "home" || variant === "hero"
+      ? "nubi-stage-hero"
+      : `nubi-stage-${variant}`;
+  const isBusyHelpers =
+    helpers.length > 0 &&
+    (mood === "thinking" ||
+      mood === "working" ||
+      mood === "researching" ||
+      mood === "coding" ||
+      mood === "collaborating");
+
   return (
     <div
       className={`nubi-stage-3d is-${variant} ${dark ? "is-dark" : ""}`}
-      data-testid={`nubi-stage-${variant}`}
+      data-testid={stageTestId}
       data-mood={mood}
+      data-room={roomTheme}
     >
       <div className="nubi-stage-viewport">
         <div ref={hostRef} className="nubi-stage-canvas-host" />
@@ -159,7 +198,7 @@ export const NubiStage3D: React.FC<NubiStage3DProps> = ({
             aria-label={pt ? "Fazer carinho no Nubi" : "Pet Nubi"}
           >
             <NubiMascot
-              size={variant === "hero" ? 188 : 138}
+              size={variant === "home" || variant === "hero" || variant === "showcase" ? 188 : 138}
               mood={moodToSvgMood(mood)}
               accentColor={accentColor}
               animated={!paused}
@@ -183,23 +222,25 @@ export const NubiStage3D: React.FC<NubiStage3DProps> = ({
         </button>
       </div>
 
-      <div className="nubi-stage-footer">
-        <button
-          type="button"
-          className="stage-pet-pill"
-          data-testid="nubi-stage-pet"
-          onClick={handlePet}
-        >
-          {pt ? "Fazer carinho" : "Pet Nubi"}
-        </button>
-        {statusCaption && (
-          <span className="stage-status-caption" role="status" aria-live="polite">
-            {statusCaption}
-          </span>
-        )}
-      </div>
+      {!hideFooter && (
+        <div className="nubi-stage-footer">
+          <button
+            type="button"
+            className="stage-pet-pill"
+            data-testid="nubi-stage-pet"
+            onClick={handlePet}
+          >
+            {pt ? "Fazer carinho" : "Pet Nubi"}
+          </button>
+          {statusCaption && (
+            <span className="stage-status-caption" role="status" aria-live="polite">
+              {statusCaption}
+            </span>
+          )}
+        </div>
+      )}
 
-      {helpers.length > 0 && (mood === "thinking" || mood === "working") && (
+      {isBusyHelpers && !hideFooter && (
         <div className="stage-helpers-row" aria-live="polite">
           {helpers.slice(0, 2).map((h) => (
             <span
