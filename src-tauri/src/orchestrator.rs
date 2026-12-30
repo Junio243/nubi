@@ -1227,6 +1227,41 @@ mod memory_tests {
             .iter()
             .all(|memory| !memory.content.contains("Ana")));
     }
+
+    #[test]
+    fn legacy_memories_cannot_exhaust_the_first_model_context() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
+        let agent = core.db.test_agent(&core.workspaces);
+        for index in 0..3 {
+            core.db
+                .store_memory(
+                    Some(&agent.id),
+                    "execution.success",
+                    &format!(
+                        "context-budget-marker-{index} {}",
+                        "x".repeat(93_000)
+                    ),
+                    vec!["regression".into()],
+                    8,
+                )
+                .unwrap();
+        }
+
+        let stored = core.db.query_memories(Some(&agent.id), Some("context-budget-marker"), 6).unwrap();
+        assert!(stored.iter().map(|memory| memory.content.len()).sum::<usize>() > 280_000);
+        let prompt = core
+            .build_agent_system_prompt(&agent, &[], "context-budget-marker", None)
+            .unwrap();
+
+        assert!(
+            prompt.chars().count() <= 60_000,
+            "system prompt consumed {} characters before tools or conversation",
+            prompt.chars().count()
+        );
+        assert!(prompt.contains("How you work"), "the tool contract must survive compaction");
+    }
 }
 
 #[cfg(test)]
