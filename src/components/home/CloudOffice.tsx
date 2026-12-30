@@ -131,7 +131,10 @@ export function CloudOffice({mission="available",partner,greeting=false,pt}:{
   useEffect(()=>{handle.current?.update(current.current);},[pose,lighting,style,partner]);
   useEffect(()=>{if(greeting)handle.current?.greet();},[greeting]);
   return <span className="cloud-office" data-mission={pose} data-light={lighting} data-ready={ready}>
-    {failed?<img className="office-poster" src="/models/cloud-office.webp" alt="Nubi"/>:
-      <canvas ref={canvas} aria-label={pt?"Nubi no escritório das nuvens":"Nubi in the cloud office"} onClick={()=>handle.current?.greet()}/>}
+    {/* The canvas carries the readiness flag as well: it is the element that
+        actually becomes usable, and a caller that only has the canvas (a test,
+        the studio page) should not have to walk up the tree to find out. */}
+    {failed?<img className="office-poster" src="/models/cloud-office.jpg" alt="Nubi"/>:
+      <canvas ref={canvas} data-ready={ready} aria-label={pt?"Nubi no escritório das nuvens":"Nubi in the cloud office"} onClick={()=>handle.current?.greet()}/>}
   </span>;
 }

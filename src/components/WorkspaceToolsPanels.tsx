@@ -31,15 +31,20 @@ interface WorkspaceAndGitHubPanelProps {
   locale: Locale;
   agents: AgentProfile[];
   onNotify: (msg: string) => void;
+  /** Agent the workbench was looking at when the user opened this panel. */
+  preferredId?: string;
 }
 
 export const WorkspaceAndGitHubPanel: React.FC<WorkspaceAndGitHubPanelProps> = ({
   locale,
   agents,
   onNotify,
+  preferredId,
 }) => {
   const tr = t(locale);
-  const [agentId, setAgentId] = useState(agents[0]?.id || "");
+  const [agentId, setAgentId] = useState(
+    () => preferredId || agents[0]?.id || "",
+  );
   const [relDir, setRelDir] = useState("");
   const [files, setFiles] = useState<WorkspaceFileEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<string>("WORKSPACE.md");
@@ -380,14 +385,20 @@ export const WorkspaceAndGitHubPanel: React.FC<WorkspaceAndGitHubPanelProps> = (
 interface IntegratedTerminalPanelProps {
   locale: Locale;
   agents: AgentProfile[];
+  /** Agent the workbench was looking at when the user opened this panel. */
+  preferredId?: string;
 }
 
 export const IntegratedTerminalPanel: React.FC<IntegratedTerminalPanelProps> = ({
   locale,
   agents,
+  preferredId,
 }) => {
   const tr = t(locale);
-  const preferredAgent = agents.find((agent) => agent.allowedTools.includes("terminal_exec")) || agents[0];
+  const preferredAgent =
+    agents.find((agent) => agent.id === preferredId) ||
+    agents.find((agent) => agent.allowedTools.includes("terminal_exec")) ||
+    agents[0];
   const [agentId, setAgentId] = useState(preferredAgent?.id || "");
   const [cmd, setCmd] = useState("");
   const [busy, setBusy] = useState(false);
@@ -585,14 +596,18 @@ interface IntegratedBrowserPanelProps {
   locale: Locale;
   agents: AgentProfile[];
   onNotify: (msg: string) => void;
+  /** Agent the workbench was looking at when the user opened this panel. */
+  preferredId?: string;
 }
 
 export const IntegratedBrowserPanel: React.FC<IntegratedBrowserPanelProps> = ({
   locale,
   agents,
   onNotify,
+  preferredId,
 }) => {
   const preferredAgent =
+    agents.find((agent) => agent.id === preferredId) ||
     agents.find((agent) => agent.name === "Nubi") ||
     agents.find((agent) => agent.allowedTools.includes("browser_inspect")) ||
     agents[0];

@@ -382,6 +382,39 @@ a {
   box-shadow: var(--shadow-sm);
 }
 
+/* The sidebar signature from the design reference: cloud mark on top, the
+   wordmark under it, "by Alxia" in muted type, and a hairline that separates the
+   identity from the destinations. */
+.nubi-signature {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  padding: 6px 10px 16px;
+  margin-bottom: 6px;
+  color: var(--accent-lavender);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.nubi-signature svg {
+  width: 62px;
+  height: auto;
+  margin-bottom: 2px;
+  fill: var(--accent-lavender);
+  fill-opacity: 0.16;
+}
+
+.nubi-signature .brand-title {
+  font-size: 1.7rem;
+  line-height: 1.1;
+  color: var(--text-primary);
+}
+
+.brand-by {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
 .brand-title {
   font-size: 1.18rem;
   font-weight: 800;
@@ -2588,7 +2621,11 @@ a {
 }
 
 /* Starlight */
-:root { --font-sans: ui-rounded, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }
+/* Nunito is bundled (OFL-1.1) so the rounded voice matches the reference on every
+   platform instead of inheriting whatever the OS happens to ship. */
+:root {
+  --font-sans: "Nunito Variable", ui-rounded, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+}
 .hero-card, .remote-gate, .smart-setup-card {
   background: radial-gradient(ellipse at 5% 10%, #b69cff45, transparent 53%),
               radial-gradient(ellipse at 98% 95%, #71daca38, transparent 52%), var(--bg-surface);

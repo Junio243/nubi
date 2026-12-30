@@ -1,0 +1,736 @@
+/*
+ * Nubi Home — the cloud studio.
+ *
+ * The home screen is not a dashboard: it is a room. A 3D plush companion sits on
+ * a lavender cushion in a warm wooden office, and the work the team is doing
+ * lives beside it — a progress spine, a live browser, a terminal, the files that
+ * were actually confirmed. Everything here is layout and atmosphere around those
+ * real elements; nothing in this file is decorative chrome that hides state.
+ *
+ * Rules held to throughout: colours come from the theme tokens so light and dark
+ * both work, motion is transform/opacity only and is disabled under
+ * prefers-reduced-motion, and every panel degrades to one column below 900px.
+ */
+
+/* ── The room ────────────────────────────────────────────────────────────── */
+
+.cloud-office {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(120% 90% at 50% 8%, var(--accent-lavender-soft), transparent 62%),
+    linear-gradient(180deg, #fdf6fb 0%, #f3ecff 52%, #efe6ff 100%);
+  box-shadow: var(--shadow-md);
+  isolation: isolate;
+}
+
+[data-theme="dark"] .cloud-office {
+  background:
+    radial-gradient(120% 90% at 50% 8%, rgba(139, 118, 246, 0.22), transparent 62%),
+    linear-gradient(180deg, #241f3d 0%, #1d1a33 52%, #191627 100%);
+}
+
+.cloud-office canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.cloud-office canvas:focus-visible {
+  outline: 3px solid var(--border-focus);
+  outline-offset: -3px;
+}
+
+/* The static poster is the honest fallback when WebGL is unavailable. It is a
+   photograph of the same room, not a different screen. */
+.office-poster {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* A soft warm vignette keeps the canvas seated in the page instead of floating. */
+.cloud-office::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 38%;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent, rgba(255, 246, 252, 0.55));
+}
+
+[data-theme="dark"] .cloud-office::after {
+  background: linear-gradient(180deg, transparent, rgba(20, 16, 36, 0.6));
+}
+
+/* Appearance popover — the paintbrush in the corner of the room. */
+.office-settings {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 3;
+}
+
+.glass-action {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--bg-glass);
+  backdrop-filter: blur(10px);
+  transition: background var(--dur) var(--ease-out), color var(--dur) var(--ease-out);
+}
+
+.glass-action:hover {
+  color: var(--accent-lavender-text);
+  background: var(--bg-hover);
+}
+
+.glass-action svg {
+  width: 17px;
+  height: 17px;
+}
+
+.office-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  display: grid;
+  gap: 10px;
+  width: 236px;
+  padding: 14px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-elevated);
+  box-shadow: var(--shadow-lg);
+  animation: office-menu-in var(--dur-enter) var(--ease-soft) both;
+}
+
+.office-menu strong {
+  font-size: 0.86rem;
+  color: var(--text-primary);
+}
+
+.office-menu label {
+  display: grid;
+  gap: 4px;
+}
+
+.office-menu .input {
+  width: 100%;
+}
+
+.office-mode {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.studio-swatches {
+  display: flex;
+  gap: 8px;
+}
+
+.studio-swatches button {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  cursor: pointer;
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+  box-shadow: inset 0 -2px 4px rgba(0, 0, 0, 0.12);
+  transition: transform var(--dur) var(--ease-spring);
+}
+
+.studio-swatches button:hover {
+  transform: scale(1.08);
+}
+
+.studio-swatches button[aria-pressed="true"] {
+  border-color: var(--text-primary);
+  transform: scale(1.05);
+}
+
+@keyframes office-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+/* ── The workbench ───────────────────────────────────────────────────────── */
+
+.nubi-workbench {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.78fr) minmax(0, 1.22fr);
+  gap: 16px;
+  min-height: 0;
+  height: 100%;
+}
+
+.nubi-workbench.work-expanded {
+  grid-template-columns: minmax(0, 1fr);
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  padding: 18px;
+  background: var(--bg-app);
+}
+
+/* Progress spine */
+.work-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.work-mood {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.work-mood > span {
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-mint);
+  box-shadow: 0 0 0 4px var(--accent-mint-soft);
+}
+
+.work-mood[data-mood="thinking"] > span,
+.work-mood[data-mood="research"] > span,
+.work-mood[data-mood="coding"] > span,
+.work-mood[data-mood="collaborating"] > span {
+  background: var(--accent-lavender);
+  box-shadow: 0 0 0 4px var(--accent-lavender-soft);
+  animation: work-mood-breathe 1.8s var(--ease-soft) infinite;
+}
+
+.work-mood[data-mood="approval"] > span {
+  background: var(--accent-amber);
+  box-shadow: 0 0 0 4px var(--accent-amber-soft);
+}
+
+.work-mood[data-mood="error"] > span {
+  background: var(--accent-rose);
+  box-shadow: 0 0 0 4px var(--accent-rose-soft);
+}
+
+.work-mood[data-mood="sleeping"] > span {
+  background: var(--text-muted);
+  box-shadow: 0 0 0 4px var(--bg-surface-subtle);
+}
+
+@keyframes work-mood-breathe {
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+.working-team {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.working-team span {
+  padding: 2px 9px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--accent-lavender-text);
+  border-radius: var(--radius-pill);
+  background: var(--accent-lavender-soft);
+}
+
+.work-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 2px 4px 0;
+  overflow-y: auto;
+  list-style: none;
+  scrollbar-width: thin;
+}
+
+.work-timeline li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 9px;
+  padding: 7px 6px 7px 0;
+}
+
+/* The connecting line is what makes the list read as a sequence rather than a
+   log, so it is drawn between markers and never on the last one. */
+.work-timeline li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 30px;
+  bottom: -4px;
+  left: 10px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--border-subtle);
+}
+
+.work-timeline li svg {
+  margin-top: 1px;
+  color: var(--text-muted);
+}
+
+.work-timeline li[data-step="active"] svg {
+  color: var(--accent-lavender);
+  animation: work-spin 1.1s linear infinite;
+}
+
+.work-timeline li[data-step="verified"] svg {
+  color: var(--accent-mint-text);
+}
+
+.work-timeline li[data-step="failed"] svg {
+  color: var(--accent-rose-text);
+}
+
+.work-timeline li[data-step="approval"] svg {
+  color: var(--accent-amber-text);
+}
+
+.work-timeline li strong {
+  display: block;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.work-timeline li small {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.read-source {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  font-size: 0.72rem;
+  color: var(--accent-lavender-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes work-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Views */
+.work-views {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.work-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 8px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.work-tabs button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 12px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: transparent;
+  transition: background var(--dur) var(--ease-out), color var(--dur) var(--ease-out);
+}
+
+.work-tabs button:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.work-tabs button[aria-pressed="true"] {
+  color: var(--accent-lavender-text);
+  background: var(--bg-surface-subtle);
+  box-shadow: inset 0 -2px 0 var(--accent-lavender);
+}
+
+.work-tabs button b {
+  min-width: 17px;
+  padding: 0 4px;
+  font-size: 0.68rem;
+  text-align: center;
+  border-radius: var(--radius-pill);
+  background: var(--accent-lavender-soft);
+}
+
+.work-expand {
+  margin-left: auto;
+}
+
+.work-chat {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.work-chat[hidden] {
+  display: none;
+}
+
+.work-browser,
+.work-terminal,
+.work-files {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 14px;
+  overflow-y: auto;
+}
+
+.browser-pages {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.browser-pages span {
+  max-width: 168px;
+  padding: 5px 11px;
+  overflow: hidden;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-subtle);
+}
+
+.browser-pages span[data-active="true"] {
+  color: var(--accent-lavender-text);
+  background: var(--accent-lavender-soft);
+  font-weight: 700;
+}
+
+.work-address {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 12px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-subtle);
+}
+
+.work-address span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-browser img {
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: #fff;
+  object-fit: contain;
+  object-position: top;
+}
+
+.work-session-status {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  align-self: flex-start;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.work-session-status::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--text-muted);
+}
+
+.work-session-status[data-live="true"] {
+  color: var(--accent-mint-text);
+  font-weight: 700;
+}
+
+.work-session-status[data-live="true"]::before {
+  background: var(--accent-mint);
+  animation: work-mood-breathe 1.6s var(--ease-soft) infinite;
+}
+
+.work-terminal pre {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 14px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: #e9e4ff;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: var(--radius-md);
+  background: #1d1a2e;
+}
+
+.work-terminal small {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.work-files > div {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-subtle);
+}
+
+.work-files > div > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.82rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-files button,
+.open-tool {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  align-self: flex-start;
+  padding: 7px 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--accent-lavender-text);
+  cursor: pointer;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-elevated);
+  transition: background var(--dur) var(--ease-out);
+}
+
+.work-files button:hover,
+.open-tool:hover {
+  background: var(--accent-lavender-soft);
+}
+
+.open-tool {
+  margin: 0 14px 14px;
+}
+
+.work-browser p,
+.work-files p {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+/* ── Workspace picker ────────────────────────────────────────────────────── */
+
+.paperclip {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  transition: background var(--dur) var(--ease-out), color var(--dur) var(--ease-out);
+}
+
+.paperclip:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.paperclip svg {
+  width: 18px;
+  height: 18px;
+}
+
+.workspace-picker {
+  width: min(440px, 92vw);
+  max-height: 72vh;
+  padding: 16px;
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface-elevated);
+  box-shadow: var(--shadow-lg);
+}
+
+.workspace-picker::backdrop {
+  background: rgba(43, 36, 64, 0.42);
+  backdrop-filter: blur(2px);
+}
+
+.workspace-picker header {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.workspace-picker header button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+}
+
+.workspace-picker header button:hover {
+  background: var(--bg-hover);
+}
+
+.workspace-picker > p {
+  margin: 0 0 10px;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.workspace-picker > button {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 9px 11px;
+  font-size: 0.82rem;
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+
+.workspace-picker > button:hover {
+  background: var(--bg-hover);
+}
+
+.workspace-picker > button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
+/* ── Small screens ───────────────────────────────────────────────────────── */
+
+@media (max-width: 900px) {
+  .nubi-workbench {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+
+  .work-progress {
+    max-height: 42vh;
+  }
+
+  .work-views {
+    min-height: 320px;
+  }
+
+  .cloud-office {
+    aspect-ratio: 4 / 3;
+  }
+
+  .work-tabs button span {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .office-menu {
+    width: 200px;
+  }
+
+  .work-views {
+    min-height: 260px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .work-mood > span,
+  .work-session-status[data-live="true"]::before,
+  .work-timeline li[data-step="active"] svg,
+  .office-menu {
+    animation: none;
+  }
+
+  .studio-swatches button,
+  .glass-action {
+    transition: none;
+  }
+}

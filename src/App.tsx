@@ -429,7 +429,7 @@ export const App: React.FC = () => {
             <g fill="var(--plum)"><circle cx="40" cy="40" r="3.4"/><circle cx="70" cy="40" r="3.4"/></g>
             <path d="M51 45Q55 50 60 45" stroke="var(--plum)" strokeWidth="3.5" strokeLinecap="round"/>
           </svg>
-          <strong>Nubi</strong><span>by Alxia</span>
+          <h1 className="brand-title">Nubi</h1><span className="brand-by">by Alxia</span>
         </div>
 
         <nav className="nav-list" aria-label="Nubi Main Navigation">

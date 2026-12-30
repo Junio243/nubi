@@ -4,7 +4,7 @@ import App from "./App";
 import "./styles/theme.css";
 import "./styles/mascot.css";
 import "./styles/chat.css";
-import "@fontsource-variable/nunito/latin.css";
+import "@fontsource-variable/nunito/index.css";
 import "./styles/studio.css";
 
 document.documentElement.lang =

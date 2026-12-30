@@ -118,10 +118,10 @@ describe("Nubi Visual Identity & Core UI", () => {
     localStorage.setItem("nubi_locale", "en");
     render(<App />);
 
+    // The sidebar follows the design reference ("Nubi / by Alxia"), so the
+    // locale check anchors on navigation copy the user actually reads.
     await waitFor(() => {
-      expect(
-        screen.getAllByText(/Your little team of AI agents/i).length
-      ).toBeGreaterThan(0);
+      expect(screen.getByLabelText("Home")).toBeInTheDocument();
     });
 
     // Toggle theme from Light -> Dark
@@ -133,9 +133,7 @@ describe("Nubi Visual Identity & Core UI", () => {
     const localeBtn = screen.getByTestId("btn-toggle-locale");
     fireEvent.click(localeBtn);
     await waitFor(() => {
-      expect(
-        screen.getAllByText(/Sua pequena equipe de agentes de IA/i).length
-      ).toBeGreaterThan(0);
+      expect(screen.getByLabelText("Início")).toBeInTheDocument();
     });
   });
 });

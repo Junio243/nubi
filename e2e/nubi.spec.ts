@@ -179,9 +179,11 @@ test.describe("Nubi Full-Stack End-to-End Verification (Real Rust Daemon + React
 
     await page.getByTestId("nav-overview").click();
     await page.getByTestId("advanced-toggle").click();
-    // 1. Verify brand slogan and test team load from real Rust SQLite database
+    // 1. Verify the sidebar identity and that the team loads from the real Rust
+    // SQLite database. The brand block is the one in the design reference
+    // ("Nubi / by Alxia"), so the second line checks that, not the slogan.
     await expect(page.locator("h1.brand-title")).toHaveText("Nubi");
-    await expect(page.locator("p.brand-slogan")).toBeVisible();
+    await expect(page.locator(".brand-by")).toHaveText(/Alxia/i);
     await expect(page.locator(".mascot-stage")).toBeVisible();
     await expect(page.locator(".agent-tile-name").first()).toBeAttached();
     await page.screenshot({ path: "test-results/home.png", animations: "disabled" });
