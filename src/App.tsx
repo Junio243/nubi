@@ -10,7 +10,6 @@ import {
   subscribeNubiEvents,
 } from "./api/bridge";
 import { Locale, t } from "./i18n/translations";
-import { SidebarBrand } from "./components/MascotWidgets";
 import { NubiMascot } from "./components/NubiMascot";
 import { TurnPulse } from "./hooks/useAppMood";
 import { AgentsPanel } from "./components/AgentsPanel";
@@ -33,6 +32,7 @@ import {
 } from "./components/AutomationAndGovernancePanels";
 import { AutomationsPanel } from "./components/AutomationsPanel";
 import {
+  BookHeart, CalendarDays, Home, Settings, SquareCheck, 
   AlertCircle,
   Bell,
   CheckCircle2,
@@ -125,6 +125,9 @@ export const App: React.FC = () => {
   const [nav, setNav] = useState<NavSection | "personal">("personal");
   const pt = locale === "pt-BR";
   const [advanced, setAdvanced] = useState(false);
+  const [requestedHome, setRequestedHome] = useState(false);
+  const [memoryOpened, setMemoryOpened] = useState(false);
+  const [toolOwner, setToolOwner] = useState<string>();
   const [personal, setPersonal] = useState<ChatRoom | null>();
   const [connectionError, setConnectionError] = useState("");
   const [opening, setOpening] = useState(false);
@@ -237,7 +240,7 @@ export const App: React.FC = () => {
         if (turn.phase !== "started") scheduleRefresh();
         return;
       }
-      if (ev.topic === "agent.delta") return;
+      if (["agent.delta", "browser.frame", "terminal.output", "pty.output"].includes(ev.topic)) return;
       const phase = isEvent<AgentStatusPayload>(ev, "agent.status");
       if (phase) {
         setLiveRooms(previous => {
@@ -341,6 +344,7 @@ export const App: React.FC = () => {
       const room = await nubiRpc<ChatRoom>("personal_room");
       await refreshCoreState();
       setPersonal(room);
+      setRequestedHome(false);
       setActiveRoomId(room.id);
       if (text && !sendNow) setFirstMessage({room: room.id, text});
       setNav("personal");
@@ -357,18 +361,21 @@ export const App: React.FC = () => {
   function renderItem(item: {id: NavSection}) {
 
     const badge = navBadges[item.id];
+    const label = item.id === "integrations" ? (pt ? "Conexão de IA" : "AI connection")
+      : item.id === "tasks" ? (pt ? "Tarefas" : "Tasks")
+      : item.id === "automation" ? (pt ? "Rotinas" : "Routines") : tr.nav[item.id];
     return (
       <button
         key={item.id}
         data-testid={`nav-${item.id}`}
         className={`nav-btn ${nav === item.id ? "active" : ""}`}
-        title={tr.nav[item.id]}
+        title={label} aria-label={label}
         aria-current={nav === item.id ? "page" : undefined}
-        onClick={() => {setEditFromHome(undefined); setNav(item.id)}}
+        onClick={() => {setMemoryOpened(false); setToolOwner(undefined); setEditFromHome(undefined); setNav(item.id)}}
       >
         <span className="nav-btn-left">
-          <RoomIcon name={item.id}/>
-          <span className="nav-btn-text">{item.id === "integrations" ? (pt ? "Conexão de IA" : "AI connection") : tr.nav[item.id]}</span>
+          {item.id==="tasks"?<SquareCheck/>:item.id==="automation"?<CalendarDays/>:<RoomIcon name={item.id}/>}
+          <span className="nav-btn-text">{label}</span>
         </span>
         {badge !== undefined && <span className="badge badge-lavender">{badge}</span>}
       </button>
@@ -413,29 +420,48 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell nubi-shell ${nav==="personal"?"on-personal":""} ${advanced?"settings-open":""}`}>
       <aside className="sidebar">
-        <SidebarBrand agents={agents} pulse={pulse} typing={typing} tr={tr} />
+        <div className="nubi-signature">
+          <svg viewBox="0 0 110 68" fill="none" aria-hidden="true">
+            <path d="M32 63C13 63 4 54 4 42C4 31 13 22 26 22C33 8 42 4 56 4C69 4 80 12 83 21C96 19 106 28 106 40C106 59 85 63 55 63Z"
+              stroke="currentColor" strokeWidth="6.6" strokeLinejoin="round" />
+            <g fill="var(--plum)"><circle cx="40" cy="40" r="3.4"/><circle cx="70" cy="40" r="3.4"/></g>
+            <path d="M51 45Q55 50 60 45" stroke="var(--plum)" strokeWidth="3.5" strokeLinecap="round"/>
+          </svg>
+          <strong>Nubi</strong><span>by Alxia</span>
+        </div>
 
         <nav className="nav-list" aria-label="Nubi Main Navigation">
           <button type="button" className={`nav-btn ${nav === "personal" ? "active" : ""}`}
             data-testid="nav-personal" aria-current={nav === "personal" ? "page" : undefined}
-            onClick={() => setNav("personal")}>
-            <span className="nav-btn-left"><RoomIcon name="rooms"/><span className="nav-btn-text">{homeLabel}</span></span>
+            aria-label={pt?"Início":"Home"} title={pt?"Início":"Home"} onClick={() => {setMemoryOpened(false);setRequestedHome(true);setNav("personal");}}>
+            <span className="nav-btn-left"><Home/><span className="nav-btn-text">{pt?"Início":"Home"}</span></span>
           </button>
           {creatorState !== "describe" && nav !== "creator" && <button className="btn btn-soft" data-testid="team-progress" onClick={()=>setNav("creator")}>
             {creatorState === "generating" ? (pt ? "Preparando equipe…" : "Preparing team…") : (pt ? "Revisar equipe" : "Review team")}
           </button>}
-          {NAV_ITEMS.filter(item => ["overview","rooms","integrations"].includes(item.id)).map(renderItem)}
-          <button type="button" data-testid="advanced-toggle" className="nav-btn advanced-toggle"
-            aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
-            {pt ? "Avançado" : "Advanced"} <span aria-hidden="true">{advanced ? "−" : "+"}</span>
+          {renderItem({id:"tasks"})}
+          <button type="button" className={`nav-btn ${nav==="rooms"&&memoryOpened?"active":""}`}
+            aria-label={pt?"Memória":"Memory"} title={pt?"Memória":"Memory"} data-testid="nav-memory"
+            onClick={()=>{if(personal)setActiveRoomId(personal.id);setMemoryOpened(true);setNav("rooms");}}>
+            <span className="nav-btn-left"><BookHeart/><span className="nav-btn-text">{pt?"Memória":"Memory"}</span></span>
           </button>
-          {advanced && NAV_ITEMS.filter(item => !["overview","rooms","integrations"].includes(item.id)).map(renderItem)}
-
+          {renderItem({id:"automation"})}
+          <div className="side-quick">
+            {NAV_ITEMS.filter(item => ["overview","rooms","integrations"].includes(item.id)).map(renderItem)}
+            {unreadCount>0&&<button type="button" className="nav-btn" title={tr.chat.notifications} aria-label={tr.chat.notifications} onClick={()=>setShowNotifDrawer(true)}><Bell size={18}/><b>{unreadCount}</b></button>}
+          </div>
+          <button type="button" data-testid="advanced-toggle" className="nav-btn advanced-toggle"
+            aria-expanded={advanced} title={pt?"Ajustes e opções avançadas":"Settings and advanced options"} onClick={() => setAdvanced(!advanced)}>
+            <span className="nav-btn-left"><Settings/><span className="nav-btn-text">{pt?"Ajustes":"Settings"}</span></span>
+          </button>
+          {advanced&&<div className="extra-navigation">
+            {NAV_ITEMS.filter(item => !["overview","rooms","integrations","tasks","automation"].includes(item.id)).map(renderItem)}
+          </div>}
         </nav>
 
-        <div className="sidebar-foot">
+        {advanced&&<div className="sidebar-foot">
           {sysSnap && (
             <>
               <div>
@@ -446,7 +472,7 @@ export const App: React.FC = () => {
               </div>
             </>
           )}
-        </div>
+        </div>}
       </aside>
 
       <main className="main-area">
@@ -566,12 +592,16 @@ export const App: React.FC = () => {
           </div>
         ) : nav === "rooms" || (nav === "personal" && personal) ? (
           <ChatRoomsPanel
-            key={nav}
+            key={nav==="rooms"&&memoryOpened?"memory":nav}
+            requestedHome={requestedHome}
+            closeHome={()=>setRequestedHome(false)}
+            memoryOpened={nav==="rooms"&&memoryOpened}
+            openTool={(tool,agentId)=>{setToolOwner(agentId);setNav(tool);}}
             personal={nav === "personal"}
             savedDraft={personal && personalDraft?.room === personal.id ? personalDraft.text : ""}
             onSaveDraft={text=>{ if(personal) setPersonalDraft({room:personal.id,text}); }}
             onOpenPersonal={()=>setNav("personal")}
-            onOpenRooms={()=>{ if (personal) setActiveRoomId(personal.id); setNav("rooms"); }}
+            onOpenRooms={()=>{ setMemoryOpened(false); if (personal) setActiveRoomId(personal.id); setNav("rooms"); }}
             initialDraft={firstMessage}
             onDraftLoaded={() => setFirstMessage(undefined)}
             locale={locale}
@@ -666,6 +696,7 @@ export const App: React.FC = () => {
 
             {nav === "workspace" && (
               <WorkspaceAndGitHubPanel
+                preferredId={toolOwner}
                 locale={locale}
                 agents={agents}
                 onNotify={pushToast}
@@ -673,11 +704,11 @@ export const App: React.FC = () => {
             )}
 
             {nav === "terminal" && (
-              <IntegratedTerminalPanel locale={locale} agents={agents} />
+              <IntegratedTerminalPanel preferredId={toolOwner} locale={locale} agents={agents} />
             )}
 
             {nav === "browser" && (
-              <IntegratedBrowserPanel locale={locale} agents={agents} onNotify={pushToast} />
+              <IntegratedBrowserPanel preferredId={toolOwner} locale={locale} agents={agents} onNotify={pushToast} />
             )}
 
             {nav === "automation" && (

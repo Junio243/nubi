@@ -21,10 +21,17 @@ import { actionSummary, chatError } from "./chatFeedback";
 import { GoalControls } from "./GoalControls";
 import { MessageContent } from "./MessageContent";
 import { NubiMascot } from "./NubiMascot";
-import { Brain, MessageCircle, Plug, Plus, Repeat2, Send, Square, Trash2, Users } from "lucide-react";
+import { Appearance, CloudOffice, useProfessional } from "./home/CloudOffice";
+import { FileReference, Workbench, type ToolLink } from "./home/Workbench";
+import { missionFor, recentSteps, toolTitle, useWorkspace } from "./home/activity";
+import { CalendarDays, Folder, History, Search, SlidersHorizontal, Brain, MessageCircle, Plug, Plus, Repeat2, Send, Square, Trash2, Users } from "lucide-react";
 
 interface ChatRoomsPanelProps {
   personal?: boolean;
+  requestedHome?: boolean;
+  closeHome?: () => void;
+  memoryOpened?: boolean;
+  openTool?: ToolLink;
   savedDraft?: string;
   onSaveDraft?: (text: string) => void;
   onOpenRooms?: () => void;
@@ -79,6 +86,7 @@ function withoutDraft(drafts: Record<string, Draft>, agentId: string): Record<st
 }
 
 export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
+  requestedHome, closeHome, memoryOpened, openTool,
   personal = false, savedDraft, onSaveDraft, onOpenRooms, onOpenPersonal,
   initialDraft,
   onDraftLoaded,
@@ -96,15 +104,10 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const pt = locale === "pt-BR";
   const [options, setOptions] = useState(false);
   const [failure, setFailure] = useState("");
-  const [inspector, setInspector] = useState(false);
+  const [inspector, setInspector] = useState(!!memoryOpened);
+  useEffect(()=>{if(memoryOpened)setInspector(true);},[memoryOpened]);
   const [deciding, setDeciding] = useState<string[]>([]);
   const prompt = pt ? "O que você quer fazer?" : "What would you like to do?";
-  const toolLabels: Record<string, string> = pt ? {
-    run_command:"Executar comando", read_file:"Ler arquivo", write_file:"Salvar arquivo", list_files:"Listar arquivos",
-    intelligent_navigate:"Abrir página", intelligent_search:"Pesquisar na internet", create_schedule:"Agendar rotina",
-    manage_schedule:"Alterar rotina", remember_fact:"Guardar na memória", recall:"Consultar memória",
-    create_team:"Criar equipe", delegate_task:"Delegar tarefa", create_pdf:"Criar PDF"
-  } : {};
   const [temporary,setTemporary]=useState(false);
   const [ephemeral,setEphemeral]=useState("");
   const [memoryOff,setMemoryOff]=useState(false);
@@ -176,6 +179,23 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
 
   const roomAgents = agents.filter((a) => activeRoom?.agentIds.includes(a.id));
   const liveAgentIds = Object.keys(drafts);
+  const professional = useProfessional();
+  const work = useWorkspace(roomId ?? "", activeRoom?.agentIds ?? []);
+  const {steps,files,request} = useMemo(()=>recentSteps(messages),[messages]);
+  const mood = missionFor(steps,pending,liveAgentIds,work.pulse);
+  const home = personal && (requestedHome || !messages.length) && !temporary && !options
+    && !awaitingEcho && !failure && !liveAgentIds.length && mood !== "approval";
+  const tracking = !home && !temporary && !!request &&
+    (personal || steps.length > 0) && (steps.length > 0 || !!liveAgentIds.length || !!work.pulse);
+  const [compactHistory,setCompactHistory]=useState(false);
+  const desk = tracking && (!compactHistory || mood==="approval" || !!liveAgentIds.length);
+  const composerRef=useRef<HTMLTextAreaElement>(null);
+  const setPrompt=(text:string)=>{
+    setInput(text);
+    if(personal&&!temporary)onSaveDraft?.(text);
+    composerRef.current?.focus();
+    setTyping(!!text.trim());
+  };
   const streamedChars = useMemo(
     () => Object.values(drafts).reduce((sum, draft) => sum + draft.text.length, 0),
     [drafts]
@@ -297,7 +317,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   useEffect(() => {
     const el = streamRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [messages.length, streamedChars, liveAgentIds.length, roomId]);
+  }, [messages.length, streamedChars, liveAgentIds.length, roomId, home, desk, work.view]);
 
   useEffect(
     () => () => {
@@ -356,6 +376,8 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     e.preventDefault();
     const text = input.trim();
     if (!text || awaitingEcho) return;
+    closeHome?.();
+    setCompactHistory(false);
     setInput("");
     if (personal) onSaveDraft?.("");
     onTypingChange(false);
@@ -567,40 +589,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     return total > 0 ? `${total} tok` : null;
   };
 
-  return (
-    <div className={`chat-layout ${personal ? "personal-chat no-inspector" : ""} ${inspector ? "show-inspector" : ""}`}>
-      <div className="chat-pane">
-        {!personal && <div className="chat-roombar">
-          <div className="room-tabs" role="tablist" aria-label={tr.nav.rooms}>
-            {rooms.map((r) => (
-              <button
-                key={r.id}
-                role="tab"
-                aria-selected={r.id === activeRoom.id}
-                className={`room-tab ${r.id === activeRoom.id ? "active" : ""}`}
-                onClick={() => onSelectRoom(r.id)}
-              >
-                {r.kind === "team" ? <Users size={13} /> : <MessageCircle size={13} />}
-                {r.title}
-              </button>
-            ))}
-          </div>
-          <button
-            className="btn btn-sm btn-primary"
-            onClick={() => {
-              setSelectedAgents(agents.map((a) => a.id));
-              setNewRoomModal(true);
-            }}
-            data-testid="btn-new-room"
-          >
-            <Plus size={14} />
-            {tr.actions.newRoom}
-          </button>
-          <button className="btn btn-sm btn-soft inspector-toggle" type="button" onClick={()=>setInspector(true)}>{pt ? "Memória" : "Memory"}</button>
-        </div>}
-
-        {/* A focusable scroll region; only the saved messages inside are announced (the log). */}
-        <div
+  const log = <div
           className="messages-stream"
           ref={streamRef}
           onScroll={handleStreamScroll}
@@ -610,7 +599,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         >
           {/* Only saved messages are announced; streamed text would be too chatty. */}
           <div role="log" aria-live="polite" style={{ display: "contents" }}>
-          {activeRoom.goal && (
+          {!personal && activeRoom.goal && (
             <div className="room-goal">
               <Brain size={15} aria-hidden="true" />
               <span>
@@ -619,19 +608,6 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             </div>
           )}
 
-          {personal && messages.length === 0 && liveAgentIds.length === 0 && !awaitingEcho && (
-            <section className="personal-welcome">
-              <NubiMascot size={124} mood="happy" label="Nubi"/>
-              <h2>{pt ? "O que vamos fazer hoje?" : "What shall we do today?"}</h2>
-              <p>{pt ? "Conte o que você precisa. Se uma ação exigir sua aprovação, vou mostrar o pedido aqui." : "Tell me what you need. If an action needs approval, I’ll ask here."}</p>
-              <div>{(pt ? [["Organizar meu dia","Ajude a organizar meu dia. Pergunte sobre meus compromissos."],["Pesquisar","Pesquise sobre "],["Criar uma rotina","Todos os dias às 9h, "]] :
-                [["Plan my day","Help me plan my day. Ask about my commitments."],["Research","Research "],["Create a routine","Every day at 9am, "]]).map(([label,text])=>
-                <button type="button" key={label} className="btn btn-soft btn-sm" disabled={!!input.trim()} onClick={()=>{
-                  setInput(text); onSaveDraft?.(text);
-                  streamRef.current?.parentElement?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
-                }}>{label}</button>)}</div>
-            </section>
-          )}
           {!personal && messages.length === 0 && liveAgentIds.length === 0 && (
             <div className="empty-state">
               <AgentAvatar agent={roomAgents[0] ?? placeholderAgent("Nubi")} size={104} />
@@ -650,7 +626,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                   : meta.phase === "verified" && message.content === "OK"
                     ? (pt ? "Concluído." : "Completed.") : message.content;
               return <div className="goal-step" key={message.id} data-phase={meta.phase}>
-                <small>{message.senderName} · <strong>{labels[meta.phase]}</strong> · {meta.tool && (toolLabels[meta.tool] || meta.tool.replaceAll("_", " "))}</small>
+                <small>{message.senderName} · <strong>{labels[meta.phase]}</strong> · {meta.tool && toolTitle(meta.tool, pt)}</small>
                 <div dir="auto">{summary}</div>
                 {meta.phase === "approval" && summary !== message.content &&
                   <details><summary>{pt ? "Dados da ação" : "Action details"}</summary><code>{message.content}</code></details>}
@@ -811,13 +787,68 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             );
           })}
           </div>
-        </div>
+        </div>;
+
+  return (
+    <div className={`chat-layout ${home?"nubi-home":""} ${professional?"nubi-minimal":""} ${desk?"nubi-task":""} ${personal ? "personal-chat no-inspector" : ""} ${inspector ? "show-inspector" : ""}`}>
+      <div className="chat-pane">
+        {!personal && <div className="chat-roombar">
+          <div className="room-tabs" role="tablist" aria-label={tr.nav.rooms}>
+            {rooms.map((r) => (
+              <button
+                key={r.id}
+                role="tab"
+                aria-selected={r.id === activeRoom.id}
+                className={`room-tab ${r.id === activeRoom.id ? "active" : ""}`}
+                onClick={() => onSelectRoom(r.id)}
+              >
+                {r.kind === "team" ? <Users size={13} /> : <MessageCircle size={13} />}
+                {r.title}
+              </button>
+            ))}
+          </div>
+          <button
+            className="btn btn-sm btn-primary"
+            onClick={() => {
+              setSelectedAgents(agents.map((a) => a.id));
+              setNewRoomModal(true);
+            }}
+            data-testid="btn-new-room"
+          >
+            <Plus size={14} />
+            {tr.actions.newRoom}
+          </button>
+          <button className="btn btn-sm btn-soft inspector-toggle" type="button" onClick={()=>setInspector(true)}>{pt ? "Memória" : "Memory"}</button>
+        </div>}
+
+        {home ? <section className="home-scene" data-testid="nubi-home">
+          {!professional && <CloudOffice pt={pt}/>}
+          <div className="home-actions">
+            {!!messages.length && <button type="button" className="glass-action" onClick={closeHome}>
+              <History size={18}/>{pt?"Histórico":"History"}
+            </button>}
+            <Appearance pt={pt}/>
+          </div>
+        </section> : <>
+          {personal&&<div className="mission-title">
+            <h2 title={request?.content}>{temporary?(pt?"Conversa temporária":"Temporary chat"):request?.content||(pt?"Conversa com Nubi":"Chat with Nubi")}</h2>
+            {roomId&&!options&&<GoalControls compact key={roomId} room={roomId} pt={pt} onError={onNotify}/>}
+            {tracking&&mood!=="approval"&&!liveAgentIds.length&&<button type="button" className="btn btn-soft btn-sm"
+              aria-pressed={desk} onClick={()=>setCompactHistory(desk)}>{desk?(pt?"Só conversa":"Chat only"):(pt?"Ver atividade":"Activity")}</button>}
+            <Appearance pt={pt}/>
+          </div>}
+          {desk?<Workbench pt={pt} state={work} agents={roomAgents} live={liveAgentIds} steps={steps}
+            files={files} mood={mood} professional={professional} openTool={openTool}>
+            {log}
+          </Workbench>:log}
+        </>}
 
         <form className="composer-bar" onSubmit={handleSend}>
+          {home&&<h1>{pt?"O que vamos fazer hoje?":"What shall we do today?"}</h1>}
           {failure && <div role="alert" className="chat-error">{failure} <button type="button" className="btn btn-sm" onClick={()=>setFailure("")}>{pt ? "Fechar" : "Close"}</button></div>}
           {awaitingEcho && <div role="status">{pt ? "Enviando…" : "Sending…"}</div>}
           <div className="chat-options">
-          {personal && <div className="personal-tools">
+          {personal && options && <div className="personal-tools">
             <button className="mention-chip" type="button" aria-expanded={options} onClick={()=>setOptions(!options)}>{pt ? "Opções da conversa" : "Chat options"}</button>
             {options && <button type="button" className="mention-chip" onClick={onOpenRooms}>{pt ? "Salas e memória" : "Rooms and memory"}</button>}
           </div>}
@@ -830,7 +861,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           </div>
           {temporary && <div role="status" style={{maxHeight:160,overflow:"auto",whiteSpace:"pre-wrap"}}>{ephemeral || (locale==="pt-BR"?"Uma resposta sem histórico local. O provedor recebe a pergunta.":"One response without local history. Your provider receives the question.")}</div>}
           </>}
-          {roomId && <GoalControls compact={personal && !options} key={roomId} room={roomId} pt={locale==="pt-BR"} onError={onNotify}/>}
+          {roomId && (!personal || options) && <GoalControls compact={personal && !options} key={roomId} room={roomId} pt={locale==="pt-BR"} onError={onNotify}/>}
           {!personal && <div className="composer-mentions">
             <span className="composer-mentions-label">{tr.chat.mention}</span>
             <button type="button" className="mention-chip" onClick={() => insertMention("team")}>
@@ -866,7 +897,15 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                 {tr.actions.stop}
               </button>
             )}
-            <textarea rows={input.includes("\n") ? 3 : 1}
+            {personal&&<div className="composer-tools">
+              {!temporary&&roomAgents[0]&&<FileReference pt={pt} agentId={roomAgents[0].id}
+                choose={path=>setPrompt((input.trimEnd()+" "+JSON.stringify(path)+" ").trimStart())}/>}
+              <button type="button" aria-expanded={options} onClick={()=>setOptions(!options)}
+                title={pt?"Opções da conversa":"Chat options"} aria-label={pt?"Opções da conversa":"Chat options"}>
+                <SlidersHorizontal/>
+              </button>
+            </div>}
+            <textarea ref={composerRef} rows={input.includes("\n") ? 3 : 1}
               className="input"
               onKeyDown={e => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) handleSend(e);
@@ -878,7 +917,8 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                 if (personal) onSaveDraft?.(temporary ? "" : e.target.value);
                 setTyping(e.target.value.trim().length > 0);
               }}
-              placeholder={personal ? prompt : pt ? "Escreva uma mensagem…" : "Write a message…"}
+              placeholder={home ? (pt?"Me conta sua ideia…":"Tell me your idea…") :
+                desk?(pt?"Enviar orientação…":"Send guidance…"):personal ? prompt : pt ? "Escreva uma mensagem…" : "Write a message…"}
               aria-label={personal ? prompt : tr.labels.messagePlaceholder}
               autoComplete="off"
             />
@@ -890,9 +930,14 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
               aria-label={tr.actions.send}
               title={tr.actions.send}
             >
-              <Send size={17} aria-hidden="true" />
+              <Send size={home?24:18} fill={personal?"currentColor":"none"} aria-hidden="true" />
             </button>
           </div>
+          {home&&<div className="home-ideas">
+            <button type="button" disabled={!!input.trim()} onClick={()=>setPrompt(pt?"Pesquise sobre ":"Research ")}><Search/>{pt?"Pesquisar":"Research"}</button>
+            <button type="button" disabled={!!input.trim()} onClick={()=>setPrompt(pt?"Confira os arquivos da sua pasta e proponha uma organização antes de fazer alterações.":"Review the files in your workspace and suggest a plan before making changes.")}><Folder/>{pt?"Organizar arquivos":"Organize files"}</button>
+            <button type="button" disabled={!!input.trim()} onClick={()=>setPrompt(pt?"Todos os dias às 9h, ":"Every day at 9am, ")}><CalendarDays/>{pt?"Criar rotina":"Create routine"}</button>
+          </div>}
         </form>
       </div>
 

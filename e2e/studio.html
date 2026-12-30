@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8"/>
+<title>Nubi · Estudo de poses</title>
+<style>html,body,canvas{margin:0;width:100%;height:100%;display:block;overflow:hidden}</style>
+<canvas aria-label="Estudo de poses do Nubi"></canvas>
+<script type="module">
+  import {mountStudio} from "/src/components/home/studio.ts";
+  const canvas = document.querySelector("canvas");
+  const params=new URLSearchParams(location.search);
+  const look={
+    lighting:params.get("light")||"day",
+    mission:params.get("pose")||"available",
+    accent:"#b47ad6",accessory:"antenna",
+  };
+  const scene=mountStudio(canvas,look,()=>{},()=>{canvas.dataset.failed="true"});
+  window.changePose=mission=>scene.update({...look,mission});
+  canvas.onclick=scene.greet;
+  window.addEventListener("pagehide",scene.dispose);
+</script>
+</html>

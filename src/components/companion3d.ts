@@ -28,8 +28,6 @@ export interface CompanionRig {
   dispose: () => void;
 }
 
-// A softly curved screen with a continuous rim. The shallow dome keeps the
-// embroidered cheeks on its surface when Nubi tilts or turns its head.
 // The face is wider below eye level, like a hand-stuffed toy. Keep the
 // forehead round and ease the cheeks out instead of stacking balls on it.
 function puppyHead() {
@@ -65,6 +63,17 @@ function muzzleSeam() {
     new T.Vector3(0.085, -0.001, -0.009),
   ]);
   return new T.TubeGeometry(path, 24, 0.009, 7, false);
+}
+
+// A single tapered lock curves from the crown down to the forehead.
+function cloudCurl() {
+  const points: T.Vector3[] = [];
+  for (let i = 0; i <= 52; i++) {
+    const angle = Math.PI * (0.29 + i / 22);
+    const r = 0.187 - 0.00332 * i;
+    points.push(new T.Vector3(Math.cos(angle) * r, Math.sin(angle) * r, i * 0.0021));
+  }
+  return new T.TubeGeometry(new T.CatmullRomCurve3(points), 52, 0.069, 16, false);
 }
 
 function charmGeometry() {
@@ -105,6 +114,11 @@ const geo = {
   torus: new T.TorusGeometry(1, 0.18, 14, 36),
   arc: new T.TorusGeometry(1, 0.16, 10, 28, Math.PI),
   puppy: puppyHead(),
+  curl: cloudCurl(),
+  feeler: new T.TubeGeometry(new T.CatmullRomCurve3([
+    new T.Vector3(0, 0.747, 0.049), new T.Vector3(0.023, 0.867, 0.052),
+    new T.Vector3(0.098, 0.987, 0.083),
+  ]), 14, 0.0175, 10),
   pointed: pointedEar(),
   seam: muzzleSeam(),
   heart: charmGeometry(),
@@ -242,11 +256,12 @@ function addAccessory(head: T.Group, look: Look3D, top: number) {
   const accent = look.color;
   if (worn === "antenna" || worn === "antenna-twin") {
     for (const side of worn === "antenna" ? [0] : [-1, 1]) {
-      head.add(mesh(geo.cyl, mat(accent), side * 0.18, top + 0.16, 0.04, 0.03, 0.22, 0.03));
       const charm = look.species === "cloud" && worn === "antenna";
+      head.add(charm ? mesh(geo.feeler, mat(tint(accent, "#ffe3ec", .33)), 0, 0, 0)
+        : mesh(geo.cyl, mat(accent), side * 0.18, top + 0.16, 0.04, 0.03, 0.22, 0.03));
       const tip = mesh(charm ? geo.heart : geo.sphere,
-        mat(charm ? "#ff749e" : palette.gold, { emissive: charm ? "#ff487a" : palette.gold, emissiveIntensity: 0.24, clearcoat: 0.45 }),
-        side * 0.18, top + 0.265, 0.04, charm ? 0.103 : 0.07);
+        mat(charm ? "#ff787a" : palette.gold, { emissive: charm ? "#ff665c" : palette.gold, emissiveIntensity: 0.12, clearcoat: 0.15, bumpMap: charm ? fibreMap : null }),
+        charm ? 0.105 : side * 0.18, top + 0.265, charm ? 0.091 : 0.04, charm ? 0.111 : 0.07);
       if (charm) tip.rotation.z = -0.16;
       head.add(tip);
     }
@@ -331,16 +346,21 @@ function makePlush(
   body.add(mesh(geo.sphere, ivory, 0, -0.443, 0.193, 0.27, 0.242, 0.17));
   head.add(mesh(geo.puppy, fur, 0, 0.205, 0, 0.657, 0.532, 0.531));
   if (puppy) {
-    // Three scallops echo the cloud emblem. A single tiny curl flops forward.
-    for (const side of [-1, 1]) head.add(mesh(geo.sphere, fur, side * 0.326, 0.524, 0.115, 0.236, 0.203, 0.205));
-    head.add(mesh(geo.sphere, fur, -0.03, 0.621, 0.142, 0.26, 0.218, 0.235));
-    const curl = mesh(geo.sphere, fur, -0.06, 0.592, 0.295, 0.188, 0.109, 0.102);
-    curl.rotation.z = 0.46;
-    head.add(curl);
+    // Cloud fringe and embroidered spiral, resting on the forehead.
+    for (const side of [-1, 1]) {
+      const puff = mesh(geo.sphereHi, fur, side * 0.382, 0.522, 0.092, 0.318, 0.202, 0.234);
+      puff.rotation.z = -side * 0.42;
+      head.add(puff);
+      head.add(mesh(geo.sphereHi, fur, side * 0.185, 0.604, 0.125, 0.309, 0.231, 0.27));
+    }
+    head.add(mesh(geo.sphere, fur, -0.027, 0.574, 0.376, 0.218, 0.195, 0.138));
+    head.add(mesh(geo.curl, fur, -0.02, 0.572, 0.400));
     const collar = mesh(geo.torus, pile(look.color), 0, -0.3, 0, 0.35, 0.362, 0.37);
     collar.rotation.x = Math.PI / 2;
     body.add(collar);
-    body.add(mesh(geo.heart, mat("#ffb540", { metalness: 0.19 }), 0, -0.371, 0.404, 0.068));
+    const metal = mat("#ffb63f", { metalness: 0.42, roughness: 0.25, clearcoat: 0.62 });
+    body.add(mesh(geo.torus, metal, 0, -0.333, 0.417, 0.025, 0.041, 0.035));
+    body.add(mesh(geo.heart, metal, 0, -0.412, 0.423, 0.079));
   }
 
   for (const side of [-1, 1]) {
@@ -348,8 +368,7 @@ function makePlush(
     if (puppy) {
       ear.position.set(side * 0.518, 0.473, 0.04);
       ear.rotation.z = side * 0.32;
-      ear.add(mesh(geo.sphereHi, earFur, 0, -0.205, 0, 0.198, 0.367, 0.172));
-      ear.add(mesh(geo.sphere, earFur, 0.002, -0.407, 0.022, 0.194, 0.212, 0.18));
+      ear.add(mesh(geo.sphereHi, earFur, 0.014 * side, -0.267, 0.109, 0.207, 0.424, 0.207));
     } else if (bunny) {
       ear.position.set(side * 0.239, 0.58, -0.048);
       ear.rotation.z = -side * (side < 0 ? 0.46 : 0.21);
@@ -371,9 +390,17 @@ function makePlush(
     const paw = new T.Group();
     paw.position.set(side * 0.316, -0.286, 0.197);
     paw.add(mesh(geo.sphere, fur, 0, -0.095, 0.066, 0.129, 0.177, 0.131));
+    const pads = new T.Group();
+    pads.name = "PawPads";
+    pads.visible = false;
+    pads.add(mesh(geo.sphere, pink, 0, -.067, .193, .049, .043, .009));
+    for (const toe of [-1, 0, 1]) {
+      pads.add(mesh(geo.sphere, pink, toe * .054, toe === 0 ? -.17 : -.149, .184, .019, .023, .012));
+    }
+    paw.add(pads);
     body.add(paw);
     arms.push(paw);
-    const foot = mesh(geo.sphereHi, fur, side * 0.235, -0.59, 0.251, 0.185, 0.163, 0.201);
+    const foot = mesh(geo.sphereHi, fur, side * 0.298, -0.586, 0.25, 0.177, 0.182, 0.196);
     foot.rotation.z = -side * 0.29;
     foot.rotation.x = -0.25;
     foot.add(mesh(geo.sphere, pink, 0, -0.122, 0.936, 0.36, 0.295, 0.071));
@@ -393,7 +420,7 @@ function makePlush(
       if (closed) lid.rotation.z = Math.PI;
       eye.add(lid);
     } else {
-      eye.add(mesh(geo.sphereHi, bead, 0, 0, 0, 0.089, 0.099, 0.059));
+      eye.add(mesh(geo.sphereHi, bead, 0, 0, 0, 0.092, 0.099, 0.059));
       eye.add(mesh(geo.sphere, mat("#754234"), 0, -0.054, 0.04, 0.052, 0.029, 0.01));
       eye.add(mesh(geo.sphere, glint, -0.022, 0.036, 0.051, 0.023));
       eye.add(mesh(geo.sphere, glint, 0.032, -0.017, 0.055, 0.01));
@@ -418,7 +445,7 @@ function makePlush(
         head.add(stitch);
       }
     }
-    const cheek = mesh(geo.sphere, pile("#ff9eaa"), side * 0.361, 0.024, 0.451, 0.083, 0.046, 0.025);
+    const cheek = mesh(geo.sphere, pile("#ff9296"), side * 0.361, 0.024, 0.451, 0.083, 0.046, 0.025);
     cheek.rotation.y = side * 0.43;
     cheek.rotation.x = 0.23;
     head.add(cheek);

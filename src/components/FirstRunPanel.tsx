@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, RefreshCw, Sparkles, Plug, Heart } from "lucide-
 import { nubiRpc } from "../api/bridge";
 import type { AgentProfile, ProviderConfig } from "../types/nubi";
 import type { Locale, TranslationTable } from "../i18n/translations";
+import { CloudOffice, useProfessional } from "./home/CloudOffice";
 import { NubiMascot } from "./NubiMascot";
 import { FIRST_AGENT_TOOLS, draftFirstAgent } from "./firstRunDraft";
 import "../styles/first-run.css";
@@ -30,6 +31,7 @@ function usable(provider: ProviderConfig): boolean {
  */
 export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreated, setup, onSetup }: FirstRunProps) {
   const copy = tr.firstRun;
+  const professional = useProfessional();
   const [step, setStep] = useState<Step>(setup ? "provider" : "hello");
   const [answer, setAnswer] = useState(setup?.answer ?? "");
   const [nickname, setNickname] = useState(setup?.nickname ?? "");
@@ -115,15 +117,8 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
       <div className="first-run-scene">
         <button className="first-run-nubi" type="button" data-testid="greet-nubi"
           aria-label={copy.greet} onClick={sayHello} data-greeting={greeting}>
-          <svg className="first-run-sky" viewBox="0 0 320 320" aria-hidden="true">
-            <path fill="currentColor" opacity=".28" d="M0 212Q40 176 72 201Q108 172 144 219Q190 186 226 214Q266 167 320 197V320H0Z"/>
-            <path fill="currentColor" opacity=".55" d="M0 236Q32 200 68 222Q118 193 160 246Q225 212 252 232Q295 200 320 232V320H0Z"/>
-            <path fill="currentColor" opacity=".75" d="M0 262Q52 237 83 254Q123 214 173 252Q208 237 233 254Q294 231 320 257V320H0Z"/>
-            {[[58,94,1],[241,68,.64],[212,36,.38],[92,60,.42],[276,126,.47],[36,192,.5],[251,221,.94]].map(([x,y,s]) =>
-              <path key={x} transform={`translate(${x} ${y}) scale(${s})`} fill={s>.7?"#ffda80":"white"}
-                d="M0 -13 Q2 -2 11 0 Q2 2 0 13 Q-2 2 -11 0 Q-2 -2 0 -13Z"/>)}
-          </svg>
-          <NubiMascot size={270} mood="happy" activity={greeting ? "birth" : step === "hello" ? "listening" : "curious"} label="" />
+          {professional?<span className="professional-greeting">Nubi</span>:
+            <CloudOffice pt={locale==="pt-BR"} greeting={greeting} mission={step==="hello"?"available":"thinking"}/>}
           {greeting && <span className="greeting-hearts" aria-hidden="true">
             <Heart size={23} fill="currentColor"/><Heart size={16} fill="currentColor"/><Heart size={28} fill="currentColor"/>
           </span>}
