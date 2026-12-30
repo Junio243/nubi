@@ -83,13 +83,57 @@
   .chat-options { max-height:20dvh }
   .agent-dialog h3, .agent-dialog .modal-actions { padding-block:10px }
 }
+/* Phones. A 166px rail on a 390px screen leaves a 224px column, which is not a
+   phone layout — it is a desktop layout shrunk until it hurts. The rail becomes
+   the bottom bar, within thumb reach: four destinations, icons only, and the
+   advanced ones reachable by scrolling the bar sideways instead of by opening a
+   hidden panel. */
 @media(max-width:750px) {
-  .app-shell { grid-template-columns:166px minmax(0,1fr) }
-  .sidebar { padding-inline:6px }
-  .sidebar .nav-btn-text { white-space:normal; text-align:left }
-  .brand-card { flex-wrap:wrap }
-  .topbar { height:auto; flex-wrap:wrap; padding-block:4px }
-  .topbar-actions { flex-wrap:wrap }
+  .app-shell {
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:minmax(0,1fr) auto;
+    height:100dvh;
+  }
+  .sidebar {
+    grid-row:2;
+    grid-column:1;
+    flex-direction:row;
+    align-items:center;
+    gap:2px;
+    padding:6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    overflow-x:auto;
+    overflow-y:hidden;
+    scrollbar-width:none;
+    border-right:0;
+    border-top:1px solid var(--border-subtle);
+  }
+  .sidebar::-webkit-scrollbar { display:none }
+  .nubi-signature, .sidebar-foot, .side-quick,
+  .sidebar .nav-btn-text, .sidebar .nav-btn-left b { display:none }
+  .nav-list { flex-direction:row; align-items:center; gap:2px; width:100% }
+  /* The desktop rule is width:100%; inside a row that resolves to the whole bar,
+     so every destination would take a full screen of scroll. */
+  .nav-btn { flex:0 0 auto; width:auto; min-width:48px; min-height:44px; justify-content:center; padding:10px 14px }
+  .nav-btn-left { justify-content:center }
+  .extra-navigation { display:flex; flex-direction:row; gap:2px; margin:0 }
+  .main-area { min-height:0; overflow:hidden }
+  /* The greeting and its two actions cannot share a row with the mascot at this
+     width; stack them and let the actions wrap under the copy. */
+  .home-welcome { flex-wrap:wrap; align-items:flex-start }
+  .home-welcome .hero-copy { flex:1 1 100% }
+  .welcome-actions { justify-content:flex-start }
+  /* The room above already shows the character; a second, smaller copy of it
+     only pushes the composer off the screen. */
+  .home-layout .home-welcome .mascot-stage { display:none }
+  .topbar { height:auto; flex-wrap:wrap; padding:8px 12px; gap:8px }
+  .topbar-actions { flex-wrap:wrap; gap:6px }
+  /* Thumb-sized controls. The palette dots are a real choice, not decoration,
+     so they get the same 44px target as every other control on the bar. */
+  .palette-dot { width:44px; height:44px }
+  .topbar .btn-sm { min-height:44px; padding-inline:14px }
+  .glass-action { width:44px; height:44px }
+  .work-tabs button { min-height:44px }
+  .content-scroll { padding:12px }
   .chat-roombar { flex-wrap:wrap }
   .room-tabs { flex-basis:100% }
 }

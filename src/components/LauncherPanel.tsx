@@ -167,6 +167,40 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
 
   return (
     <div className="animate-in home-layout" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      {/* The room comes first. The design reference opens on the companion
+          large and central, with the question and the composer directly under
+          it; a greeting card above an illustration inverts that order and makes
+          the product read as a dashboard. */}
+      {!!agents.length && homeMode === "living" && (
+        <CompanionRoom
+          liveRooms={liveRooms}
+          agents={agents}
+          locale={locale}
+          tr={tr}
+          pulse={pulse}
+          onEdit={onEdit}
+          onChat={onOpenChatWithAgent}
+          completedTasks={tasks.filter((task) => task.status === "completed").length}
+        />
+      )}
+      {!!agents.length && homeMode === "professional" && (
+        <section className="card card-static professional-roster" aria-label={locale === "pt-BR" ? "Equipe" : "Team"}>
+          {agents.map((agent) => (
+            <button
+              key={agent.id}
+              type="button"
+              className="recent-row"
+              onClick={() => onOpenChatWithAgent(agent)}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>{agent.name}</div>
+                <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>{agent.role} · {agent.status}</div>
+              </div>
+            </button>
+          ))}
+        </section>
+      )}
+
       <HeroCard
         locale={locale}
         tr={tr}
@@ -223,35 +257,6 @@ export const LauncherPanel: React.FC<LauncherPanelProps> = ({
             {locale === "pt-BR" ? "Modo profissional" : "Professional mode"}
           </button>
         </div>
-      )}
-      {!!agents.length && homeMode === "living" && (
-        <CompanionRoom
-          liveRooms={liveRooms}
-          agents={agents}
-          locale={locale}
-          tr={tr}
-          pulse={pulse}
-          onEdit={onEdit}
-          onChat={onOpenChatWithAgent}
-          completedTasks={tasks.filter((task) => task.status === "completed").length}
-        />
-      )}
-      {!!agents.length && homeMode === "professional" && (
-        <section className="card card-static professional-roster" aria-label={locale === "pt-BR" ? "Equipe" : "Team"}>
-          {agents.map((agent) => (
-            <button
-              key={agent.id}
-              type="button"
-              className="recent-row"
-              onClick={() => onOpenChatWithAgent(agent)}
-            >
-              <div>
-                <div style={{ fontWeight: 700 }}>{agent.name}</div>
-                <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>{agent.role} · {agent.status}</div>
-              </div>
-            </button>
-          ))}
-        </section>
       )}
       {/* Stats */}
       {!!agents.length && <div className="home-stats">

@@ -41,6 +41,27 @@
     inset 0 2px 1px #ffffff42,
     0 4px 9px #7354bf20;
 }
+/* When the room is on screen it already carries the character and the greeting,
+   so the hero below it is a caption, not a second hero. Compacting it keeps the
+   composer above the fold — the home screen exists to start a request. */
+.home-layout .home-welcome {
+  align-items: center;
+  padding: 2px 2px 0;
+}
+/* Keep the stage's own box; shrinking it while the mascot stays at its natural
+   size made the character overlap the caption under it. */
+.home-layout .home-welcome .mascot-halo,
+.home-layout .home-welcome .mascot-puff {
+  display: none;
+}
+.home-layout .home-welcome .hero-copy h2 {
+  font-size: clamp(1.12rem, 1.5vw, 1.45rem);
+}
+.home-layout .home-welcome .hero-copy p {
+  font-size: 0.8rem;
+  margin-top: 2px;
+}
+
 .companion-room {
   min-width: 0;
   isolation: isolate;

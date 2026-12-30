@@ -711,6 +711,22 @@
   }
 }
 
+@media (max-width: 750px) {
+  /* Thumb-sized controls. These rules live here, not in chat.css, because this
+     file is imported last and would otherwise win the cascade anyway. */
+  .work-tabs button {
+    min-height: 44px;
+    padding: 10px 14px;
+  }
+
+  .work-expand,
+  .glass-action,
+  .paperclip {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 @media (max-width: 520px) {
   .office-menu {
     width: 200px;
