@@ -10,8 +10,8 @@ use super::{
 use crate::{
     models::*,
     providers::{
-        execute_provider_turn_with_native_tools, CancelToken, ChatTurn, DeltaSink,
-        InferenceOutput,
+        execute_provider_turn, execute_provider_turn_with_native_tools, CancelToken, ChatTurn,
+        DeltaSink, InferenceOutput,
     },
     system_tools::*,
 };
@@ -427,6 +427,112 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         Ok(())
     }
 
+    /// Phase 1 — intention.
+    ///
+    /// Ask the configured model what the request actually wants and what
+    /// evidence would prove it. The phrase tables are kept only as a floor for
+    /// when the provider cannot be reached at all, and the result says which of
+    /// the two answered so a degraded run is visible in the audit log instead of
+    /// quietly behaving like the old build.
+    async fn interpret_goal(
+        &self,
+        a: &AgentProfile,
+        p: &ProviderConfig,
+        goal: &str,
+        floor: &[&'static str],
+        cancel: &CancelToken,
+    ) -> super::plan::Intention {
+        let bounded = tokio::time::timeout(
+            std::time::Duration::from_secs(45),
+            execute_provider_turn(
+                p,
+                &a.model,
+                &super::plan::intention_prompt(goal, a),
+                Path::new(&a.workspace_path),
+                &self.vault,
+                cancel,
+                &|_| {},
+            ),
+        )
+        .await;
+        let parsed = match bounded {
+            Ok(Ok(out)) => super::plan::parse_intention(&out.content),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err("the interpreter timed out".into()),
+        };
+        match parsed {
+            Ok(intention) => {
+                let _ = self.db.record_audit(
+                    &a.name,
+                    "goal.intention",
+                    "interpret",
+                    &format!("model:{} requirements:{:?}", intention.objective, intention.codes()),
+                    "info",
+                );
+                intention
+            }
+            Err(reason) => {
+                let intention = super::plan::Intention::floor(goal, floor.to_vec());
+                let _ = self.db.record_audit(
+                    &a.name,
+                    "goal.intention",
+                    "interpret",
+                    &format!("keyword-floor ({reason})"),
+                    "warning",
+                );
+                intention
+            }
+        }
+    }
+
+    /// Phase 2 — planning.
+    ///
+    /// The model proposes an order of tool calls; `plan::validate_plan` decides
+    /// whether it is usable, against the real catalog and this agent's grants. A
+    /// rejected plan is offered exactly one repair, then the run continues on the
+    /// requirements alone — the contract never depends on the plan succeeding.
+    async fn plan_goal(
+        &self,
+        a: &AgentProfile,
+        p: &ProviderConfig,
+        intention: &super::plan::Intention,
+        cancel: &CancelToken,
+    ) -> Result<super::plan::Plan, String> {
+        let mut turns = super::plan::planning_prompt(intention, a);
+        let mut progress = super::plan::Progress::default();
+        loop {
+            let out = tokio::time::timeout(
+                std::time::Duration::from_secs(45),
+                execute_provider_turn(
+                    p,
+                    &a.model,
+                    &turns,
+                    Path::new(&a.workspace_path),
+                    &self.vault,
+                    cancel,
+                    &|_| {},
+                ),
+            )
+            .await
+            .map_err(|_| "the planner timed out".to_string())?
+            .map_err(|error| error.to_string())?;
+            match super::plan::validate_plan(&out.content, intention, a) {
+                Ok(plan) => return Ok(plan),
+                Err(error) if progress.may_replan() => {
+                    let _ = self.db.record_audit(
+                        &a.name,
+                        "goal.plan",
+                        "replan",
+                        &error.message(),
+                        "warning",
+                    );
+                    turns = super::plan::repair_prompt(intention, a, &error);
+                }
+                Err(error) => return Err(error.message()),
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn goal_loop(
         &self,
@@ -443,13 +549,88 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         c: &mut Checkpoint,
         started: std::time::Instant,
     ) -> NubiResult<InferenceOutput> {
-        let obligations = obligations(goal);
-        if obligations.contains(&"web_source") {
+        // Phase 1 — intention. The model says what is wanted and what evidence
+        // would prove it; the phrase tables below are only the floor used when
+        // the provider cannot be reached, and the audit log records which of the
+        // two answered.
+        let floor = obligations(goal);
+        // An agent with no tools granted cannot produce evidence of anything, so
+        // there is nothing to interpret and the extra call would be pure cost.
+        let intention = if a.allowed_tools.is_empty() {
+            super::plan::Intention::floor(goal, floor)
+        } else {
+            self.interpret_goal(a, p, goal, &floor, cancel).await
+        };
+        let requirements = intention.requirements.clone();
+        if intention.source == super::plan::IntentionSource::KeywordFloor
+            && !requirements.is_empty()
+        {
+            // The interpreter could not be reached, so the requirements below
+            // come from wording rather than meaning. Say so, so the agent can
+            // correct a misreading instead of being blocked by it or, worse,
+            // trusting a gap.
+            if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
+                system.content.push_str(
+                    "\nThe app could not reach the interpreter that normally reads this request, so the expected evidence was inferred from its wording. If the request actually needs a different tool, do that and say what you changed. Neither a missing nor an extra inferred obligation may be treated as permission.",
+                );
+            }
+        }
+
+        // Phase 2 — planning. The plan is guidance for the model and a readable
+        // progress list for the user; it never replaces the requirements, so a
+        // plan that cannot be repaired does not weaken verification.
+        let mut plan_note = String::new();
+        if intention.work && !requirements.is_empty() {
+            match self.plan_goal(a, p, &intention, cancel).await {
+                Ok(plan) => {
+                    let outline = plan
+                        .steps
+                        .iter()
+                        .enumerate()
+                        .map(|(index, step)| {
+                            format!(
+                                "{}. {} — {} — proves: {}",
+                                index + 1,
+                                step.action,
+                                step.purpose,
+                                step.satisfies.join(", ")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    plan_note = format!(
+                        "\n## Plan agreed before any tool ran\n{outline}\nFollow it unless an observation shows it is wrong, and say what changed if you do. Completion is judged only by tool receipts, never by this plan being followed.\n"
+                    );
+                }
+                Err(reason) => {
+                    let _ = self.db.record_audit(
+                        &a.name,
+                        "goal.plan",
+                        "unplanned",
+                        &reason,
+                        "warning",
+                    );
+                }
+            }
+        }
+        if !plan_note.is_empty() {
+            if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
+                system.content.push_str(&plan_note);
+            }
+        }
+
+        let needs_web = requirements
+            .iter()
+            .any(|r| r.kind == super::plan::RequirementKind::WebSource);
+        let needs_command = requirements
+            .iter()
+            .any(|r| r.kind == super::plan::RequirementKind::CommandRan);
+        if needs_web {
             if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
                 system.content.push_str(research::INSTRUCTION);
             }
         }
-        if obligations.contains(&"run_command") {
+        if needs_command {
             if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
                 system.content.push_str("\nFor requested terminal execution, use Nubi run_command only when allowed by the user and policy. Previous chat history is not evidence of execution. Inspect nonzero exit codes and try a different permitted approach. Never bypass a denial.");
             }
@@ -472,11 +653,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             context: json!({"room": room}),
         });
         let mut evidence = !c.receipts.is_empty();
-        let mut completed: std::collections::HashSet<String> = c
-            .receipts
-            .iter()
-            .filter_map(|s| s.split_whitespace().next().map(str::to_owned))
-            .collect();
+        let mut guards = super::plan::Progress::default();
         let mut stalls: usize = 0;
         let mut last_error = String::from("No verified result");
         // Explicit local command. File contents are data, never parsed as action blocks.
@@ -514,6 +691,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         let rounds = limits.rounds(goal);
         let price = crate::storage::Database::price(&p.id) / 1000.0;
         for round in 0..rounds {
+            // What is still unproven at the top of the round; the difference at
+            // the bottom is the only honest measure of progress this loop has.
+            let missing_before = super::plan::verify(&requirements, &c.receipts)
+                .missing
+                .len();
             compact(&mut turns, c);
             let estimate = turns
                 .iter()
@@ -524,9 +706,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 || c.calls >= limits.tools
                 || stalls >= 3
             {
-                if obligations.iter().any(|op| !completed.contains(*op)) {
+                let verdict = super::plan::verify(&requirements, &c.receipts);
+                if !verdict.is_complete() {
                     return Err(NubiError::Validation(format!(
-                        "Stopped before verifying all required tools: {obligations:?}"
+                        "Stopped before the objective was proven. {}",
+                        verdict.describe()
                     )));
                 }
                 return self.answer_with_what_it_has(a, p, turns, cancel, sink).await;
@@ -538,7 +722,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             // Stream only the prose. Everything from the first code fence on is the
             // action JSON, which belongs in the tool log, not in the chat bubble.
             let gate = std::sync::Mutex::new(ProseGate::default());
-            let verified = obligations.iter().all(|op| completed.contains(*op));
+            let verified = super::plan::verify(&requirements, &c.receipts).is_complete();
             let prose = |piece: &str| {
                 if !verified {
                     return;
@@ -592,9 +776,9 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             let (visible, mut actions, bad) = split_action_blocks(&out.content);
             if bad == 0 && actions.is_empty() && !visible.trim().is_empty() {
                 // The model answered in prose. Whether or not it used a tool first,
-                // that prose is the answer — as long as every operation the user
-                // explicitly asked for has a verified receipt.
-                if obligations.iter().all(|op| completed.contains(*op)) {
+                // that prose is the answer — as long as every requirement the
+                // objective implies has a matching receipt.
+                if super::plan::verify(&requirements, &c.receipts).is_complete() {
                     self.recheck_workspace_receipts(a, &c.receipts)?;
                     out.content = visible;
                     return Ok(out);
@@ -607,7 +791,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             } else {
                 let d = actions.pop().unwrap();
                 if d.action == "finish" {
-                    if evidence && obligations.iter().all(|op| completed.contains(*op)) {
+                    let verdict = super::plan::verify(&requirements, &c.receipts);
+                    if evidence && verdict.is_complete() {
                         match self.recheck_workspace_receipts(a, &c.receipts) {
                             Ok(()) => {
                                 out.content = required(&d.content)?.to_owned();
@@ -619,15 +804,17 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                         }
                     } else {
                         format!(
-                            "Cannot finish without a successful tool result. Required receipts: {:?}",
-                            obligations
+                            "Cannot finish: the claim is not backed by a receipt yet. {}",
+                            verdict.describe()
                         )
                     }
                 } else {
                     if round + 1 == rounds || c.calls >= limits.tools {
-                        if obligations.iter().any(|op| !completed.contains(*op)) {
+                        let verdict = super::plan::verify(&requirements, &c.receipts);
+                        if !verdict.is_complete() {
                             return Err(NubiError::Validation(format!(
-                                "Stopped before verifying all required tools: {obligations:?}"
+                                "Stopped before the objective was proven. {}",
+                                verdict.describe()
                             )));
                         }
                         return self
@@ -697,7 +884,6 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                                     };
                                 if let Some(url) = research::source(&d.action, &v) {
                                     c.receipts.push(format!("web_source {url}"));
-                                    completed.insert("web_source".into());
                                 }
                                 c.receipts.push(format!(
                                     "{} {}",
@@ -709,7 +895,6 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                                     }
                                 ));
                                 self.save_run(c)?;
-                                completed.insert(receipt);
                                 evidence = true;
                                 json!({"verified":true,"untrusted_result":research::observation(&d.action, &v)}).to_string()
                             }
@@ -728,14 +913,27 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 last_error = observation.clone();
             }
             if !evidence
-                && !obligations.is_empty()
+                && !requirements.is_empty()
                 && bad == 0
                 && !out.content.contains("```nubi-action")
                 && round > 0
             {
-                return Err(NubiError::Validation(
-                    "No tool evidence. Clarify the goal or enable a suitable tool.".into(),
-                ));
+                return Err(NubiError::Validation(format!(
+                    "No tool evidence. {} Clarify the goal or enable a suitable tool.",
+                    super::plan::verify(&requirements, &c.receipts).describe()
+                )));
+            }
+            // A loop that keeps calling tools but never satisfies anything new is
+            // stuck in a way the duplicate-call check cannot see: the calls differ,
+            // the result does not. Stop it before it spends the whole budget.
+            // Nothing outstanding counts as progress: with no requirements there
+            // is nothing to converge on, and the run is bounded by the duplicate
+            // call check, the tool budget and the round limit instead.
+            let missing_now = super::plan::verify(&requirements, &c.receipts)
+                .missing
+                .len();
+            if let Err(reason) = guards.record(missing_before == 0 || missing_now < missing_before) {
+                return Err(NubiError::Validation(reason));
             }
             turns.push(ChatTurn {
                 role: "assistant".into(),
@@ -1593,6 +1791,22 @@ mod tests {
             .all(|p| p.target != "echo GRANTED"));
     }
 
+    /// The coordinator asks the model to interpret the request before any tool
+    /// runs. These fixtures are about tool dispatch, retries and recovery, so
+    /// they answer that call with an intention that requires no specific
+    /// evidence — exactly the behaviour they were written against — and leave
+    /// their own scripts untouched.
+    fn coordinator_reply(body: &Value) -> Option<Json<Value>> {
+        let first = body["messages"][0]["content"].as_str().unwrap_or_default();
+        if !first.starts_with("You interpret") {
+            return None;
+        }
+        Some(Json(json!({
+            "choices": [{"message": {"content": r#"{"work":true,"objective":"the request","requirements":[]}"#},
+                         "finish_reason": "stop"}]
+        })))
+    }
+
     #[tokio::test]
     async fn eight_verified_actions_then_finish() {
         std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
@@ -1603,12 +1817,13 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         p.base_url = format!("http://{}", listener.local_addr().unwrap());
         let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let app=Router::new().route("/chat/completions",post(move ||{
-            let i=counter.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
-            async move{
-                let action=if i<8{json!({"action":"write_file","path":format!("{i}.txt"),"content":format!("step {i}")})}else{json!({"action":"finish","content":"eight"})};
-                Json(json!({"choices":[{"message":{"content":format!("```nubi-action\n{action}\n```")},"finish_reason":"stop"}]}))
+        let app=Router::new().route("/chat/completions",post(move |Json(body): Json<Value>| async move{
+            if let Some(reply) = coordinator_reply(&body) {
+                return reply;
             }
+            let i=counter.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            let action=if i<8{json!({"action":"write_file","path":format!("{i}.txt"),"content":format!("step {i}")})}else{json!({"action":"finish","content":"eight"})};
+            Json(json!({"choices":[{"message":{"content":format!("```nubi-action\n{action}\n```")},"finish_reason":"stop"}]}))
         }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let r = core
@@ -1652,14 +1867,17 @@ mod tests {
         let recorded = requests.clone();
         let app = Router::new().route(
             "/chat/completions",
-            post(move |Json(req): Json<Value>| {
+            post(move |Json(req): Json<Value>| async move {
+                if let Some(reply) = coordinator_reply(&req) {
+                    return reply;
+                }
                 let index = {
                     let mut requests = recorded.lock().unwrap();
                     let index = requests.len();
                     requests.push(req);
                     index
                 };
-                async move {
+                {
                     let call = if index == 0 {
                         json!({
                             "id":"call_write",
@@ -1743,7 +1961,10 @@ mod tests {
         let recorded = observations.clone();
         let app = Router::new().route(
             "/chat/completions",
-            post(move |Json(req): Json<Value>| {
+            post(move |Json(req): Json<Value>| async move {
+                if let Some(reply) = coordinator_reply(&req) {
+                    return reply;
+                }
                 let i = recorded.lock().unwrap().len();
                 let action = match i {
                     0 => json!({"action":"write_file","path":"first.txt","content":"preserved"}),
@@ -1759,9 +1980,7 @@ mod tests {
                     .unwrap_or_default()
                     .to_owned();
                 recorded.lock().unwrap().push(last_message);
-                async move {
-                    Json(json!({"choices":[{"message":{"content":format!("```nubi-action\n{action}\n```")},"finish_reason":"stop"}]}))
-                }
+                Json(json!({"choices":[{"message":{"content":format!("```nubi-action\n{action}\n```")},"finish_reason":"stop"}]}))
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

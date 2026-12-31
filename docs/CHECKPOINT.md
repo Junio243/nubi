@@ -76,12 +76,11 @@ Screenshots: `test-results/home-1440.png`, `test-results/home-390.png`,
 
 Being explicit, because the next session should not assume otherwise.
 
-1. **The coordinator is still keyword-driven.** `required_action`,
-   `asks_for_command`, `recurrence::requested` and
-   `explicit_automatic_memories` are phrase tables. The fix is to derive the
-   obligations from the plan the model actually emits, and to keep the tables
-   only as a floor. This is the single largest remaining piece of work and it
-   touches a 1 887-line state machine.
+0. **The semantic coordinator is in place (see §5).** `required_action`,
+   `asks_for_command` and `recurrence::requested` survive only as the floor used
+   when the interpreter cannot be reached, and that fallback is recorded in the
+   audit log. `explicit_automatic_memories` is untouched: it is a memory-writing
+   heuristic, not a coordinator.
 2. **No real-provider test.** Everything above runs against a loopback fixture.
    Nothing here proves behaviour against a hosted model.
 3. **The companion is one shared pose set.** The reference shows one large plush
@@ -112,3 +111,35 @@ database.
 `scripts/shot-home.mjs` and `scripts/a11y-check.mjs` log in to the running
 gateway and capture what the screen and the DOM actually look like, which is the
 check that "it compiles" cannot replace.
+
+## 5. Semantic coordinator
+
+`src-tauri/src/orchestrator/plan.rs` plus two async phases in `goals.rs`.
+
+| Phase | Who decides | Enforced by |
+| :--- | :--- | :--- |
+| intention | the configured model | `parse_intention` — closed requirement vocabulary |
+| planning | the configured model | `validate_plan` — real tool catalog and the agent's grants |
+| execution | `goal_loop` | unchanged policy and approval path |
+| verification | **`verify`, deterministic** | tool receipts only |
+
+The load-bearing rule: `verify` reads receipts and nothing else, so prose, a
+`finish` action and a plan that says "done" are all just text to it. A
+requirement may name its subject (`write_file report.md`, `web_source <url>`);
+`notes.md` does not satisfy `mynotes.md`, and a search hit is not a source.
+
+Guards: `MAX_NO_GAIN_ROUNDS` (3 rounds that satisfy nothing new end the run),
+`MAX_REPLANS` (1), `MAX_STEPS` (24), `MAX_REQUIREMENTS` (8). A plan that stays
+invalid is dropped — the requirement set is unchanged, so a bad plan never
+becomes a lower bar.
+
+Tests, Rust (`cargo test --lib`, 152 passing):
+`orchestrator::plan` — 18 unit tests over parsing, plan validation, verification
+and the guards. `orchestrator::semantic_tests` — 9 end-to-end runs through the
+real provider path and a scripted loopback server: differently worded requests
+judged identically, a claim with no receipt refused, a `finish` refused, a tool
+that fails leaving the requirement unproven, an invalid plan repaired once, an
+invalid plan that stays invalid not weakening anything, a plan naming a forbidden
+tool refused by name, and an unreachable interpreter degrading visibly.
+
+Not proven: behaviour against a hosted model. Every fixture is local.
