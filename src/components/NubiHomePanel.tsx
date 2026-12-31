@@ -12,6 +12,7 @@ import { nubiRpc } from "../api/bridge";
 import { PlushSceneStage } from "./PlushSceneStage";
 import { QuickConnectCard } from "./QuickConnectCard";
 import { detectIntentWhispers } from "./intentWhisper";
+import { formatUserError } from "./chatFeedback";
 import type { SanctuaryMood } from "./sanctuary3d";
 import type { ProviderConfig } from "../types/nubi";
 import { t, type Locale } from "../i18n/translations";
@@ -74,6 +75,7 @@ export const NubiHomePanel: React.FC<NubiHomePanelProps> = ({
     if (initialDraft) setDraft((prev) => prev || initialDraft);
   }, [initialDraft]);
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState("");
   const [uploading, setUploading] = useState(false);
   const [highlightConnect, setHighlightConnect] = useState(false);
   const [attachments, setAttachments] = useState<AttachedUpload[]>([]);
@@ -95,6 +97,7 @@ export const NubiHomePanel: React.FC<NubiHomePanelProps> = ({
 
   const handleChange = (val: string) => {
     setDraft(val);
+    if (sendError) setSendError("");
     onDraftChange?.(val);
     onTypingChange?.(val.trim().length > 0);
   };
@@ -151,6 +154,11 @@ export const NubiHomePanel: React.FC<NubiHomePanelProps> = ({
     if (!clean || sending) return;
     if (!hasReadyProvider && !isLocalRoutineIntent(clean)) {
       setHighlightConnect(true);
+      setSendError(
+        pt
+          ? "Conecte e verifique um provedor de IA antes de enviar seu pedido."
+          : "Connect and verify an AI provider before sending your request.",
+      );
       window.setTimeout(() => setHighlightConnect(false), 1800);
       return;
     }
@@ -165,12 +173,15 @@ export const NubiHomePanel: React.FC<NubiHomePanelProps> = ({
             .join("\n")}`
         : "";
     setSending(true);
+    setSendError("");
     try {
+      await onSubmitGoal(`${clean}${attachNote}`);
       setDraft("");
       onDraftChange?.("");
       setAttachments([]);
       onTypingChange?.(false);
-      await onSubmitGoal(`${clean}${attachNote}`);
+    } catch (err) {
+      setSendError(formatUserError(err, pt));
     } finally {
       setSending(false);
     }
@@ -302,6 +313,36 @@ export const NubiHomePanel: React.FC<NubiHomePanelProps> = ({
             <SendHorizontal size={18} strokeWidth={2.2} aria-hidden="true" />
           </button>
         </form>
+
+        {sendError && (
+          <div
+            className="nubi2-inline-error"
+            role="alert"
+            data-testid="home-send-error"
+            style={{
+              marginTop: 10,
+              padding: "10px 14px",
+              borderRadius: "var(--radius-sm)",
+              background: "rgba(217, 79, 108, 0.12)",
+              border: "1px solid rgba(217, 79, 108, 0.35)",
+              color: "var(--accent-rose-text, #a62642)",
+              fontSize: "0.84rem",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+            }}
+          >
+            <span>{sendError}</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-soft"
+              onClick={onOpenAdvancedProviders}
+            >
+              {pt ? "Provedores & IA" : "AI Providers"}
+            </button>
+          </div>
+        )}
 
         {whispers.length > 0 && (
           <div className="nubi2-whisper-row" role="status" aria-live="polite">

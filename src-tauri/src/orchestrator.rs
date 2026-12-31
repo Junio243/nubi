@@ -420,16 +420,6 @@ impl NubiCore {
 
         crate::storage::reject_secret(content)?;
         let room = self.db.get_room(room_id)?;
-        let user_msg =
-            self.db
-                .append_message(room_id, "user", None, "You", content.trim(), "{}", 0, 0)?;
-        self.emit_event("room.message", serde_json::to_value(&user_msg)?);
-        if self.db.get_setting("memory_off")?.as_deref() != Some("true") {
-            for (category, memory) in explicit_automatic_memories(content) {
-                self.db.upsert_automatic_memory(category, &memory)?;
-            }
-        }
-
         let all_agents = self.db.list_agents()?;
         let room_agents: Vec<AgentProfile> = all_agents
             .iter()
@@ -472,10 +462,26 @@ impl NubiCore {
             responders.push(room_agents[0].clone());
         }
 
+        let single_goal_id = (responders.len() == 1).then(|| uuid::Uuid::new_v4().to_string());
+        let user_meta = match single_goal_id.as_deref() {
+            Some(gid) => json!({ "goalId": gid }).to_string(),
+            None => "{}".to_string(),
+        };
+        let user_msg =
+            self.db
+                .append_message(room_id, "user", None, "You", content.trim(), &user_meta, 0, 0)?;
+        self.emit_event("room.message", serde_json::to_value(&user_msg)?);
+        if self.db.get_setting("memory_off")?.as_deref() != Some("true") {
+            for (category, memory) in explicit_automatic_memories(content) {
+                self.db.upsert_automatic_memory(category, &memory)?;
+            }
+        }
+
         let concurrency = self.budget()?.parallelism;
         let mut produced = vec![user_msg];
         let mut first_error = None;
         let mut join_set = JoinSet::new();
+        let extraction_agent = responders.first().cloned();
         for agent in responders {
             if join_set.len() >= concurrency {
                 if let Some(joined) = join_set.join_next().await {
@@ -486,9 +492,18 @@ impl NubiCore {
             let r_id = room_id.to_string();
             let user_text = content.trim().to_string();
             let teammates = room_agents.clone();
+            let gid = single_goal_id.clone();
             join_set.spawn(async move {
-                core.run_single_agent_in_room(&r_id, &agent, &teammates, &user_text, 0, None)
-                    .await
+                core.run_single_agent_in_room(
+                    &r_id,
+                    &agent,
+                    &teammates,
+                    &user_text,
+                    0,
+                    None,
+                    gid.as_deref(),
+                )
+                .await
             });
         }
 
@@ -499,10 +514,8 @@ impl NubiCore {
         // Persist deterministic heuristic memories synchronously so a preference stated
         // in Session A is immediately durable before `send_room_message` returns.
         if self.db.get_setting("memory_off")?.as_deref() != Some("true") {
-            let lead_id = produced
-                .iter()
-                .find(|m| m.sender_kind == "agent")
-                .and_then(|m| m.sender_id.clone());
+            let succeeded_agent_msg = produced.iter().find(|m| m.sender_kind == "agent");
+            let lead_id = succeeded_agent_msg.and_then(|m| m.sender_id.clone());
             let _ = self
                 .memory
                 .extract_facts_from_conversation(
@@ -512,15 +525,28 @@ impl NubiCore {
                     Some(room_id),
                 )
                 .await;
-            if self.ready_extraction_provider().ok().flatten().is_some() {
-                let core = self.clone();
-                let content_owned = content.trim().to_string();
-                let room_id_owned = room_id.to_string();
-                tokio::spawn(async move {
-                    let _ = core
-                        .extract_conversation_memories(&content_owned, Some(&room_id_owned))
-                        .await;
-                });
+            // Only invoke an LLM for background memory extraction when the turn itself
+            // succeeded using the room's own explicitly resolved provider (never an
+            // unrelated paid provider or after HTTP 402 / failure).
+            if succeeded_agent_msg.is_some() {
+                if let Some(agent_ref) = extraction_agent.as_ref() {
+                    if let Ok((prov, _)) = self.resolve_agent_provider(agent_ref) {
+                        if prov.enabled && prov.last_status == "ready" {
+                            let core = self.clone();
+                            let content_owned = content.trim().to_string();
+                            let room_id_owned = room_id.to_string();
+                            tokio::spawn(async move {
+                                let _ = core
+                                    .extract_conversation_memories_with(
+                                        &prov,
+                                        &content_owned,
+                                        Some(&room_id_owned),
+                                    )
+                                    .await;
+                            });
+                        }
+                    }
+                }
             }
         }
 
@@ -807,15 +833,30 @@ impl NubiCore {
         Ok(prompt)
     }
 
-    async fn extract_conversation_memories(
+    pub(crate) fn scoped_activity_key(
+        room_id: Option<&str>,
+        agent_id: &str,
+        goal_id: Option<&str>,
+    ) -> String {
+        if let Some(gid) = goal_id.filter(|s| !s.trim().is_empty()) {
+            format!("goal:{gid}")
+        } else if let Some(rid) = room_id.filter(|s| !s.trim().is_empty()) {
+            format!("room:{rid}:agent:{agent_id}")
+        } else {
+            agent_id.to_string()
+        }
+    }
+
+    async fn extract_conversation_memories_with(
         &self,
+        provider: &ProviderConfig,
         conversation_text: &str,
         room_id: Option<&str>,
     ) -> NubiResult<()> {
-        if let Some(provider) = self.ready_extraction_provider()? {
+        if provider.enabled && provider.last_status == "ready" {
             let workspace = self.workspaces.base_dir();
             if let Ok(facts) = crate::semantic::extract_facts_with_provider(
-                &provider,
+                provider,
                 &self.vault,
                 workspace,
                 conversation_text,
@@ -829,7 +870,7 @@ impl NubiCore {
                         .await?;
                     for memory in stored {
                         let (vector, source) = crate::semantic::embed_text(
-                            &provider,
+                            provider,
                             &self.vault,
                             &memory.content,
                         )
@@ -851,19 +892,6 @@ impl NubiCore {
                 .attach_embedding(&memory.id, &vector, "local-fallback");
         }
         Ok(())
-    }
-
-    fn ready_extraction_provider(&self) -> NubiResult<Option<ProviderConfig>> {
-        let providers = self.db.list_providers(|k| self.vault.has_secret(k))?;
-        Ok(providers.into_iter().find(|provider| {
-            provider.enabled
-                && (provider.last_status == "ready"
-                    || provider.last_status == "online"
-                    || self
-                        .vault
-                        .has_secret(&format!("provider:{}", provider.id))
-                    || matches!(provider.id.as_str(), "ollama" | "lm-studio"))
-        }))
     }
 
     /// Starts the background proactive & cron task scheduler loop.

@@ -20,7 +20,7 @@ import {
   subscribeNubiEvents,
 } from "../api/bridge";
 import { AgentAvatar } from "./MascotWidgets";
-import { actionSummary, chatError } from "./chatFeedback";
+import { actionSummary, chatError, formatUserError } from "./chatFeedback";
 import { GoalControls } from "./GoalControls";
 import { MessageContent } from "./MessageContent";
 import { NubiMascot, describeAvatar, type AccessoryKind, type Species } from "./NubiMascot";
@@ -158,8 +158,24 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const [editing,setEditing]=useState<MemoryEntry>();
   useEffect(()=>{nubiRpc<boolean>("memory_privacy").then(v=>setMemoryOff(v===true)).catch(()=>{});},[]);
   const [pending, setPending] = useState<string[]>([]);
-  const refreshApprovals = () => nubiRpc<PermissionRequest[]>("list_permission_requests")
-    .then(items => setPending(items.filter(item => item.status === "pending" && item.scope.startsWith("goal.")).map(item => item.id)));
+  const refreshApprovals = (targetRoom?: string) => {
+    const rid = targetRoom ?? roomIdRef.current;
+    return nubiRpc<PermissionRequest[]>(
+      "list_permission_requests",
+      rid ? { roomId: rid } : {},
+    ).then((items) =>
+      setPending(
+        (Array.isArray(items) ? items : [])
+          .filter(
+            (item) =>
+              item.status === "pending" &&
+              item.scope.startsWith("goal.") &&
+              (!rid || !item.roomId || item.roomId === rid),
+          )
+          .map((item) => item.id),
+      ),
+    );
+  };
   const ROUTINE_ALLOW_TOOLS = new Set([
     "run_command",
     "intelligent_search",
@@ -176,7 +192,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           nubiRpc("resolve_permission_request", { id, approved: true })
         )
       : nubiRpc("resolve_permission_request", { id, approved });
-    job.then(refreshApprovals).catch(err => {
+    job.then(() => refreshApprovals()).catch(err => {
       setFailure(String(err));
       void refreshApprovals().catch(err => setFailure(String(err)));
     }).finally(() => setDeciding(ids => ids.filter(x => x !== id)));
@@ -220,6 +236,17 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   // Messages that arrive as events before the room's history finished loading.
   const earlyMessages = useRef<RoomMessage[]>([]);
   const loadedRoom = useRef<string | null>(null);
+  const pendingSendRef = useRef<{ roomId: string; text: string } | null>(null);
+
+  const confirmSendReceipt = (targetRoom: string) => {
+    const pendingSend = pendingSendRef.current;
+    if (!pendingSend || pendingSend.roomId !== targetRoom) return;
+    pendingSendRef.current = null;
+    setAwaitingEcho(false);
+    setInput((prev) => (prev.trim() === pendingSend.text ? "" : prev));
+    if (personal) onSaveDraft?.("");
+    onTypingChange(false);
+  };
 
   const roomAgents = agents.filter((a) => activeRoom?.agentIds.includes(a.id));
   const liveAgentIds = Object.keys(drafts);
@@ -240,7 +267,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   // Loading a room: its history plus whatever turns are still running in it.
   useEffect(() => {
     if (!roomId) return;
-          void refreshApprovals().catch(err => setFailure(String(err)));
+          void refreshApprovals(roomId).catch(err => setFailure(formatUserError(err, pt)));
     let cancelled = false;
     loadedRoom.current = null;
     setMessages([]);
@@ -248,6 +275,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     earlyMessages.current = [];
     stickToBottom.current = true;
     setAwaitingEcho(false);
+    pendingSendRef.current = null;
     Promise.all([
       nubiRpc<RoomMessage[]>("list_messages", { roomId }),
       nubiRpc<ActiveTurn[]>("list_active_turns", { roomId }).catch(() => [] as ActiveTurn[]),
@@ -268,7 +296,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         setDrafts(restored);
       })
       .catch((err) => {
-        if (!cancelled) setFailure(String(err));
+        if (!cancelled) setFailure(formatUserError(err, pt));
       });
     return () => {
       cancelled = true;
@@ -284,11 +312,12 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       if (message) {
         if (message.roomId !== current) return;
         if (message.senderKind === "user") {
+          confirmSendReceipt(message.roomId);
           setAwaitingEcho(false);
           stickToBottom.current = true;
         }
         if (message.senderKind === "tool") {
-          if (parseMessageMeta(message.metadataJson).phase === "approval") void refreshApprovals().catch(() => {});
+          if (parseMessageMeta(message.metadataJson).phase === "approval") void refreshApprovals(current).catch(() => {});
           if (message.senderId) setDrafts(prev => prev[message.senderId!] ? {...prev, [message.senderId!]: {text:"",startedAt:Date.now()}} : prev);
         } else if (message.senderId) setDrafts((prev) => withoutDraft(prev, message.senderId as string));
         if (loadedRoom.current !== current) {
@@ -323,6 +352,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       if (turn) {
         if (turn.roomId !== current) return;
         if (turn.phase === "started") {
+          confirmSendReceipt(turn.roomId);
           stickToBottom.current = true;
           setDrafts((prev) =>
             prev[turn.agentId] ? prev : { ...prev, [turn.agentId]: { text: "", startedAt: Date.now() } }
@@ -375,16 +405,18 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
 
   const send = (text: string) => {
     if (!activeRoom) return;
+    const room = activeRoom.id;
     setFailure("");
     setAwaitingEcho(true);
+    pendingSendRef.current = { roomId: room, text: text.trim() };
     stickToBottom.current = true;
     if (echoTimer.current) window.clearTimeout(echoTimer.current);
     echoTimer.current = window.setTimeout(() => setAwaitingEcho(false), 4000);
     // Replies arrive as events; the promise resolves when every turn is done, which is the
     // moment to resync in case an event was missed, and reports immediate failures.
-    const room = activeRoom.id;
     nubiRpc("send_room_message", { roomId: room, content: text })
       .then(() => {
+        confirmSendReceipt(room);
         if (roomIdRef.current === room && loadedRoom.current === room) {
           return nubiRpc<RoomMessage[]>("list_messages", { roomId: room }).then((fresh) => {
             if (roomIdRef.current === room) setMessages(fresh);
@@ -394,8 +426,14 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       })
       .catch((err) => {
         if (roomIdRef.current !== room) return;
+        pendingSendRef.current = null;
         setAwaitingEcho(false);
-        setFailure((pt ? "Não consegui confirmar o envio. Confira o histórico antes de repetir. " : "Could not confirm delivery. Check the conversation before retrying. ") + String(err));
+        setFailure(
+          (pt
+            ? "Não consegui confirmar o envio. Seu texto foi mantido — confira antes de tentar novamente. "
+            : "Could not confirm delivery. Your text was kept — check before retrying. ") +
+            formatUserError(err, pt),
+        );
       });
   };
 
@@ -447,10 +485,15 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     if (!text || awaitingEcho) return;
     if (personal && (pendingSetup || !activeRoom)) {
       if (hasReadyProvider && onWakeSend) {
-        setInput("");
-        onSaveDraft?.("");
-        onTypingChange(false);
-        void onWakeSend(text).catch((err) => setFailure(String(err)));
+        setAwaitingEcho(true);
+        void onWakeSend(text)
+          .then(() => {
+            setInput("");
+            onSaveDraft?.("");
+            onTypingChange(false);
+          })
+          .catch((err) => setFailure(formatUserError(err, pt)))
+          .finally(() => setAwaitingEcho(false));
         return;
       }
       setHighlightConnect(true);
@@ -462,15 +505,24 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       });
       return;
     }
-    setInput("");
-    if (personal) onSaveDraft?.("");
-    onTypingChange(false);
     if(temporary && roomAgents[0]){
       const id=++ephemeralId.current;
       setEphemeral("…");
       nubiRpc<string>("temporary_message",{agentId:roomAgents[0].id,content:text})
-        .then(reply=>{if(id===ephemeralId.current)setEphemeral(reply)})
-        .catch(e=>{if(id===ephemeralId.current)setEphemeral(String(e))});
+        .then(reply=>{
+          if(id===ephemeralId.current){
+            setEphemeral(reply);
+            setInput("");
+            if (personal) onSaveDraft?.("");
+            onTypingChange(false);
+          }
+        })
+        .catch(e=>{
+          if(id===ephemeralId.current){
+            setEphemeral("");
+            setFailure(formatUserError(e, pt));
+          }
+        });
       return;
     }
     send(text);

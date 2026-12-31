@@ -23,6 +23,7 @@ pub struct ActiveTurn {
     cancel: CancelToken,
     started: Instant,
     chars: Arc<AtomicUsize>,
+    goal_id: Option<String>,
 }
 
 fn record_parallel_join(
@@ -68,6 +69,7 @@ impl ActiveTurn {
 pub struct ActiveTurnView {
     pub room_id: String,
     pub agent_id: String,
+    pub goal_id: Option<String>,
     pub elapsed_ms: u64,
     pub chars: usize,
 }
@@ -107,11 +109,28 @@ fn turn_scope(room_id: Option<&str>) -> &str {
 }
 
 impl NubiCore {
-    /// Stops every turn running in `room_id` (every task turn when `None`). Returns how many.
-    pub fn pause_room(&self,room:&str)->usize{
-        self.active_turns.lock().unwrap().iter().filter(|(k,_)|k.starts_with(&format!("{room}:"))).flat_map(|(_,v)|v).map(|t|t.cancel.pause()).count()
+    /// Stops every turn running in `room_id` (optionally limited to `goal_id`). Returns how many.
+    pub fn pause_room(&self, room: &str) -> usize {
+        self.pause_room_goal(room, None)
     }
+
+    pub fn pause_room_goal(&self, room: &str, goal_id: Option<&str>) -> usize {
+        self.active_turns
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k.starts_with(&format!("{room}:")))
+            .flat_map(|(_, v)| v)
+            .filter(|t| goal_id.is_none_or(|gid| t.goal_id.as_deref() == Some(gid)))
+            .map(|t| t.cancel.pause())
+            .count()
+    }
+
     pub fn cancel_turns(&self, room_id: Option<&str>) -> usize {
+        self.cancel_turns_scoped(room_id, None)
+    }
+
+    pub fn cancel_turns_scoped(&self, room_id: Option<&str>, goal_id: Option<&str>) -> usize {
         let prefix = format!("{}:", turn_scope(room_id));
         let count = self
             .active_turns
@@ -120,15 +139,22 @@ impl NubiCore {
             .iter()
             .filter(|(key, _)| key.starts_with(&prefix))
             .flat_map(|(_, turns)| turns)
+            .filter(|turn| goal_id.is_none_or(|gid| turn.goal_id.as_deref() == Some(gid)))
             .map(|turn| turn.cancel.cancel())
             .count();
         if let Some(rid) = room_id {
             if let Ok(list) = self.db.checkpoints(rid) {
                 for raw in list {
-                    if raw["status"].as_str() == Some("running") || raw["status"].as_str() == Some("paused") {
+                    let status = raw["status"].as_str();
+                    let cp_id = raw["id"].as_str().unwrap_or_default();
+                    let matches_goal = goal_id.is_none_or(|gid| cp_id == gid);
+                    if matches_goal && matches!(status, Some("running" | "paused" | "review")) {
                         if let Ok(mut cp) =
                             serde_json::from_value::<super::session::Checkpoint>(raw)
                         {
+                            let _ = self
+                                .db
+                                .resolve_pending_permissions_for_goal(&cp.id, "cancelled");
                             cp.status = "cancelled".into();
                             cp.pending = None;
                             let _ = self.save_run(&cp);
@@ -153,6 +179,7 @@ impl NubiCore {
                 ActiveTurnView {
                     room_id: room.to_string(),
                     agent_id: agent.to_string(),
+                    goal_id: turn.goal_id.clone(),
                     elapsed_ms: turn.started.elapsed().as_millis() as u64,
                     chars: turn.chars.load(Ordering::SeqCst),
                 }
@@ -176,10 +203,15 @@ impl NubiCore {
     /// Registers a running turn under `scope:agent`. Provider tests use the scope
     /// `provider-test`, so `cancel_turns(Some("provider-test"))` reaches them too.
     pub fn register_turn(&self, key: &str) -> ActiveTurn {
+        self.register_turn_for_goal(key, None)
+    }
+
+    pub fn register_turn_for_goal(&self, key: &str, goal_id: Option<String>) -> ActiveTurn {
         let turn = ActiveTurn {
             cancel: CancelToken::default(),
             started: Instant::now(),
             chars: Arc::new(AtomicUsize::new(0)),
+            goal_id,
         };
         self.active_turns
             .lock()
@@ -217,6 +249,7 @@ impl NubiCore {
 
     /// One turn of `agent` in `room_id`, answering `trigger_query` with the room's history.
     /// The agent's answer streams to the room as `agent.delta` events.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_single_agent_in_room<'a>(
         &'a self,
         room_id: &'a str,
@@ -225,11 +258,17 @@ impl NubiCore {
         trigger_query: &'a str,
         delegation_depth: u8,
         resume: Option<&'a str>,
+        explicit_goal_id: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = NubiResult<Vec<RoomMessage>>> + Send + 'a>> {
         Box::pin(async move {
+            let resolved_goal_id = resume
+                .or(explicit_goal_id)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
             let key = format!("{room_id}:{}", agent.id);
-            let mut turn = self.register_turn(&key);
-            turn.cancel.2=resume.map(str::to_owned);
+            let mut turn = self.register_turn_for_goal(&key, Some(resolved_goal_id.clone()));
+            turn.cancel.2 = resume.map(str::to_owned);
 
             // A delegated turn must never wait on a sibling that might be waiting for us.
             let gate = if delegation_depth == 0 {
@@ -239,7 +278,16 @@ impl NubiCore {
                     .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone().try_lock_owned().ok()
             };
             let result = if let Some(_guard) = gate {
-                self.answer_in_room(room_id, agent, teammates, trigger_query, &turn, delegation_depth).await
+                self.answer_in_room(
+                    room_id,
+                    agent,
+                    teammates,
+                    trigger_query,
+                    &turn,
+                    delegation_depth,
+                    &resolved_goal_id,
+                )
+                .await
             } else {
                 Err(NubiError::Validation("Teammate is busy".into()))
             };
@@ -257,22 +305,49 @@ impl NubiCore {
         trigger_query: &str,
         turn: &ActiveTurn,
         depth: u8,
+        goal_id: &str,
     ) -> NubiResult<Vec<RoomMessage>> {
         self.set_phase(agent, Some(room_id), "thinking", "thinking");
         self.emit_event(
             "agent.turn",
-            json!({ "roomId": room_id, "agentId": agent.id, "phase": "started" }),
+            json!({ "roomId": room_id, "agentId": agent.id, "goalId": goal_id, "phase": "started" }),
         );
 
         let plan = super::coordinator::plan_request(trigger_query);
         let mut effective_agent = self.ensure_personal_capabilities(agent, room_id);
+        let is_local_fast_path = depth == 0
+            && !teammates.is_empty()
+            && (super::goals::local_note(trigger_query).is_some()
+                || super::recurrence::parse(trigger_query).ok().flatten().is_some());
         let (provider, effective_model) =
             match self.resolve_turn_provider(&effective_agent, &plan) {
                 Ok(resolved) => resolved,
+                Err(_) if is_local_fast_path => (
+                    ProviderConfig {
+                        id: "local-deterministic".into(),
+                        display_name: "Local (no AI call)".into(),
+                        category: "local_runtime".into(),
+                        auth_mode: "local_no_auth".into(),
+                        base_url: String::new(),
+                        binary_command: String::new(),
+                        default_model: "local".into(),
+                        enabled: true,
+                        has_secret: false,
+                        official_docs_url: String::new(),
+                        last_status: "local".into(),
+                        last_checked_at: None,
+                        idle_timeout_secs: 30,
+                    },
+                    "local".into(),
+                ),
                 Err(err) => {
                     let reason = err.to_string();
+                    let failure_kind = crate::providers::classify_provider_error(&err);
+                    let error_code = failure_kind.map(|k| k.code());
                     let meta = json!({
                         "error": true,
+                        "errorCode": error_code,
+                        "goalId": goal_id,
                         "providerId": effective_agent.provider_id,
                         "model": effective_agent.model,
                         "reason": reason,
@@ -292,7 +367,14 @@ impl NubiCore {
                     self.set_phase(agent, Some(room_id), "idle", "alert");
                     self.emit_event(
                         "agent.turn",
-                        json!({ "roomId": room_id, "agentId": agent.id, "phase": "failed" }),
+                        json!({
+                            "roomId": room_id,
+                            "agentId": agent.id,
+                            "goalId": goal_id,
+                            "phase": "failed",
+                            "error": reason,
+                            "errorCode": error_code,
+                        }),
                     );
                     return Ok(vec![message]);
                 }
@@ -304,6 +386,7 @@ impl NubiCore {
             json!({
                 "roomId": room_id,
                 "agentId": agent.id,
+                "goalId": goal_id,
                 "plan": plan,
                 "providerId": provider.id,
                 "providerName": provider.display_name,
@@ -395,6 +478,7 @@ impl NubiCore {
                     json!({
                         "roomId": room_id,
                         "agentId": agent.id,
+                        "goalId": goal_id,
                         "text": text,
                         "chars": chars.load(Ordering::SeqCst)
                     }),
@@ -402,7 +486,7 @@ impl NubiCore {
             }
         };
 
-        let outcome = self.execute_goal(&effective_agent, &provider, turns, trigger_query, Some(room_id), teammates, depth, &turn.cancel, &on_delta).await;
+        let outcome = self.execute_goal(&effective_agent, &provider, turns, trigger_query, Some(room_id), teammates, depth, &turn.cancel, &on_delta, Some(goal_id)).await;
         match outcome {
             Ok(out) => {
                 let mut content = out.content;
@@ -417,6 +501,7 @@ impl NubiCore {
                     );
                 }
                 let meta = json!({
+                    "goalId": goal_id,
                     "providerId": provider.id,
                     "model": effective_agent.model,
                     "transport": out.transport_used,
@@ -444,6 +529,7 @@ impl NubiCore {
                     json!({
                         "roomId": room_id,
                         "agentId": agent.id,
+                        "goalId": goal_id,
                         "phase": if out.stopped { "stopped" } else if out.truncated { "failed" } else { "completed" }
                     }),
                 );
@@ -453,6 +539,7 @@ impl NubiCore {
                 let note = "Tarefa pausada. Clique em Retomar para continuar de onde parou.";
                 let meta = json!({
                     "paused": true,
+                    "goalId": goal_id,
                     "providerId": provider.id,
                     "model": effective_agent.model,
                     "durationMs": elapsed_ms()
@@ -471,7 +558,7 @@ impl NubiCore {
                 self.set_phase(agent, Some(room_id), "paused", "sleepy");
                 self.emit_event(
                     "agent.turn",
-                    json!({ "roomId": room_id, "agentId": agent.id, "phase": "paused" }),
+                    json!({ "roomId": room_id, "agentId": agent.id, "goalId": goal_id, "phase": "paused" }),
                 );
                 Ok(vec![message])
             }
@@ -479,6 +566,7 @@ impl NubiCore {
                 let note = "Tarefa cancelada.";
                 let meta = json!({
                     "stopped": true,
+                    "goalId": goal_id,
                     "providerId": provider.id,
                     "model": effective_agent.model,
                     "durationMs": elapsed_ms()
@@ -497,19 +585,45 @@ impl NubiCore {
                 self.set_phase(agent, Some(room_id), "idle", "idle");
                 self.emit_event(
                     "agent.turn",
-                    json!({ "roomId": room_id, "agentId": agent.id, "phase": "stopped" }),
+                    json!({ "roomId": room_id, "agentId": agent.id, "goalId": goal_id, "phase": "stopped" }),
                 );
                 Ok(vec![message])
             }
             Err(err) => {
                 // A real diagnostic, never a made-up answer: say exactly why the provider failed.
                 let reason = err.to_string();
-                let diagnostic = if matches!(err, NubiError::Provider(_)) {format!(
-                    "**{}** could not answer just now.\n\n{reason}\n\nOpen **AI Providers** to check **{}** (`{}`), then use **Test Conversation**.",
-                    agent.name, provider.display_name, effective_agent.model
-                )}else{reason.clone()};
+                let failure_kind = crate::providers::classify_provider_error(&err);
+                let error_code = failure_kind.map(|k| k.code());
+                match failure_kind {
+                    Some(crate::providers::ProviderFailureKind::BillingRequired) => {
+                        let _ = self.db.update_provider_health(&provider.id, "billing_required");
+                    }
+                    Some(crate::providers::ProviderFailureKind::ModelBlocked) => {
+                        let _ = self.db.update_provider_health(&provider.id, "blocked");
+                    }
+                    _ => {}
+                }
+                let diagnostic = if matches!(err, NubiError::Provider(_)) {
+                    match failure_kind {
+                        Some(crate::providers::ProviderFailureKind::BillingRequired)
+                        | Some(crate::providers::ProviderFailureKind::ModelBlocked) => {
+                            format!(
+                                "**{}** parou imediatamente para evitar novas tentativas sem efeito ({} · `{}`).\n\n{reason}",
+                                agent.name, provider.display_name, effective_agent.model
+                            )
+                        }
+                        _ => format!(
+                            "**{}** could not answer just now.\n\n{reason}\n\nOpen **AI Providers** to check **{}** (`{}`), then use **Test Conversation**.",
+                            agent.name, provider.display_name, effective_agent.model
+                        ),
+                    }
+                } else {
+                    reason.clone()
+                };
                 let meta = json!({
                     "error": true,
+                    "errorCode": error_code,
+                    "goalId": goal_id,
                     "providerId": provider.id,
                     "model": effective_agent.model,
                     "reason": reason,
@@ -529,7 +643,14 @@ impl NubiCore {
                 self.set_phase(agent, Some(room_id), "idle", "alert");
                 self.emit_event(
                     "agent.turn",
-                    json!({ "roomId": room_id, "agentId": agent.id, "phase": "failed" }),
+                    json!({
+                        "roomId": room_id,
+                        "agentId": agent.id,
+                        "goalId": goal_id,
+                        "phase": "failed",
+                        "error": reason,
+                        "errorCode": error_code,
+                    }),
                 );
                 Ok(vec![message])
             }
@@ -618,15 +739,16 @@ impl NubiCore {
                     }
                 };
 
-                let provider = core
-                    .db
-                    .get_provider(&agent.provider_id, |key| core.vault.has_secret(key));
+                let provider = core.resolve_agent_provider(&agent);
                 // How the task really ended, so the final event never claims more than happened.
                 let mut finished = "failed";
                 match provider {
-                    Ok(prov) => {
+                    Ok((prov, effective_model)) => {
+                        let mut effective_agent = agent.clone();
+                        effective_agent.provider_id = prov.id.clone();
+                        effective_agent.model = effective_model;
                         let result = match core.build_agent_system_prompt(
-                            &agent,
+                            &effective_agent,
                             &[],
                             &task.instructions,
                             room.as_deref(),
@@ -646,7 +768,7 @@ impl NubiCore {
                                     },
                                 ];
                                 core.execute_goal(
-                                    &agent,
+                                    &effective_agent,
                                     &prov,
                                     turns,
                                     &task.instructions,
@@ -655,6 +777,7 @@ impl NubiCore {
                                     0,
                                     &turn.cancel,
                                     &on_delta,
+                                    None,
                                 )
                                 .await
                             }

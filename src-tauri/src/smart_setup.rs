@@ -95,12 +95,8 @@ pub async fn scan_environment(core: &NubiCore, locale: &str) -> NubiResult<Envir
             core.db.update_provider_health(&provider.id, status)?;
         }
     }
-    let codex = core.db.get_provider("openai-codex", |_| false)?;
-    if codex.enabled && codex.auth_mode == "cli_account" && codex.binary_command == "codex"
-        && clis.iter().any(|cli| cli.binary == "codex" && cli.installed) {
-        let report = crate::providers::probe_provider_health(&codex, &core.vault).await;
-        core.db.update_provider_health(&codex.id, if report.reachable && report.auth_ready { "ready" } else { "needs_auth" })?;
-    }
+    // CLI installation alone does not prove an active account login or billing plan;
+    // users confirm CLI access explicitly from AI Providers (Test Connection / Test Conversation).
     let providers = core.db.list_providers(|k| core.vault.has_secret(k))?;
     let ready_provider_count = providers
         .iter()
@@ -681,9 +677,16 @@ pub fn diagnose_system(core: &NubiCore, locale: &str) -> NubiResult<SystemDiagno
 
     let mut issues = Vec::new();
 
-    let ready_provider = providers
-        .iter()
-        .find(|p| p.enabled && (p.last_status == "ready" || p.has_secret));
+    let is_provider_usable = |p: &ProviderConfig| {
+        p.enabled
+            && (p.last_status == "ready"
+                || (p.has_secret
+                    && !matches!(
+                        p.last_status.as_str(),
+                        "needs_auth" | "billing_required" | "blocked" | "error" | "offline"
+                    )))
+    };
+    let ready_provider = providers.iter().find(|p| is_provider_usable(p));
 
     if ready_provider.is_none() {
         issues.push(DiagnosticIssue {
@@ -718,7 +721,7 @@ pub fn diagnose_system(core: &NubiCore, locale: &str) -> NubiResult<SystemDiagno
             .filter(|a| {
                 !providers
                     .iter()
-                    .any(|p| p.id == a.provider_id && (p.last_status == "ready" || p.has_secret))
+                    .any(|p| p.id == a.provider_id && is_provider_usable(p))
             })
             .collect();
         if !stranded.is_empty() {
@@ -912,9 +915,16 @@ pub fn apply_diagnostic_fix(
             let agents = core.db.list_agents()?;
             let mut updated = 0usize;
             for ag in agents {
-                let is_ag_ready = providers
-                    .iter()
-                    .any(|p| p.id == ag.provider_id && (p.last_status == "ready" || p.has_secret));
+                let is_ag_ready = providers.iter().any(|p| {
+                    p.id == ag.provider_id
+                        && p.enabled
+                        && (p.last_status == "ready"
+                            || (p.has_secret
+                                && !matches!(
+                                    p.last_status.as_str(),
+                                    "needs_auth" | "billing_required" | "blocked" | "error" | "offline"
+                                )))
+                });
                 if !is_ag_ready {
                     core.db.update_agent(
                         &ag.id,
@@ -925,7 +935,8 @@ pub fn apply_diagnostic_fix(
                             avatar_variant: ag.avatar_variant,
                             accent_color: ag.accent_color,
                             provider_id: target.id.clone(),
-                            model: target.default_model.clone(),
+                            model: String::new(),
+                            inherit_provider_model: Some(true),
                             autonomy_level: ag.autonomy_level,
                             allowed_tools: ag.allowed_tools,
                             avatar_accessory: ag.avatar_accessory,

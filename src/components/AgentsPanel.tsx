@@ -109,19 +109,21 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     avatarAccessory: "headphones",
     avatarEyes: "round",
     accentColor: "#8B76F6",
-    providerId: providers[0]?.id || "ollama",
-    model: providers[0]?.defaultModel || "llama3.2",
+    providerId: providers.find((p) => p.enabled && p.lastStatus === "ready")?.id || "auto",
+    model: "",
+    inheritProviderModel: true,
     autonomyLevel: "balanced",
     allowedTools: DEFAULT_TOOLS,
   });
 
-  const defaults = () => ({
-    providerId: providers.find((p) => p.lastStatus === "ready")?.id ?? providers[0]?.id ?? "ollama",
-    model:
-      providers.find((p) => p.lastStatus === "ready")?.defaultModel ??
-      providers[0]?.defaultModel ??
-      "llama3.2",
-  });
+  const defaults = () => {
+    const ready = providers.find((p) => p.enabled && p.lastStatus === "ready");
+    return {
+      providerId: ready?.id ?? "auto",
+      model: ready?.defaultModel ?? "",
+      inheritProviderModel: true,
+    };
+  };
 
   const openCreate = () => {
     setEditingId(null);
@@ -148,6 +150,7 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     setEditingId(ag.id);
     setPreviewActivity(null);
     const look = describeAvatar(ag.avatarVariant, ag.avatarAccessory, ag.avatarEyes);
+    const inherit = ag.inheritProviderModel ?? (ag.providerId === "auto" || !ag.model.trim());
     setForm({
       name: ag.name,
       role: ag.role,
@@ -157,7 +160,8 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
       avatarEyes: look.eyes,
       accentColor: ag.accentColor,
       providerId: ag.providerId,
-      model: ag.model,
+      model: inherit ? "" : ag.model,
+      inheritProviderModel: inherit,
       autonomyLevel: ag.autonomyLevel,
       allowedTools: ag.allowedTools,
     });
@@ -193,12 +197,18 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
     e.preventDefault();
     if (!form.name.trim() || saving) return;
     setSaving(true);
+    const inherit = Boolean(form.inheritProviderModel || form.providerId === "auto" || !form.model.trim());
+    const payload: CreateAgentInput = {
+      ...form,
+      inheritProviderModel: inherit,
+      model: inherit ? "" : form.model.trim(),
+    };
     try {
       if (editingId) {
-        await onUpdateAgent(editingId, form);
-        onNotify(tr.agents.updated(form.name), "success");
+        await onUpdateAgent(editingId, payload);
+        onNotify(tr.agents.updated(payload.name), "success");
       } else {
-        await onCreateAgent(form);
+        await onCreateAgent(payload);
       }
       setModalOpen(false);
     } catch (err) {
@@ -345,7 +355,13 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
               <span className="badge badge-lavender">
-                {ag.providerId} · {ag.model}
+                {ag.providerId} · {ag.model || (locale === "pt-BR" ? "padrão" : "default")}
+                {" "}
+                <span style={{ opacity: 0.72, fontSize: "0.7em" }}>
+                  ({(ag.inheritProviderModel ?? (ag.providerId === "auto" || !ag.model.trim()))
+                    ? (locale === "pt-BR" ? "padrão" : "default")
+                    : "custom"})
+                </span>
               </span>
               <span className="badge badge-sky">
                 <ShieldCheck size={12} aria-hidden="true" />
@@ -635,14 +651,20 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                     className="select"
                     value={form.providerId}
                     onChange={(e) => {
-                      const prov = providers.find((p) => p.id === e.target.value);
+                      const nextId = e.target.value;
+                      const prov = providers.find((p) => p.id === nextId);
+                      const nextInherit = nextId === "auto" ? true : Boolean(form.inheritProviderModel ?? true);
                       setForm({
                         ...form,
-                        providerId: e.target.value,
-                        model: prov?.defaultModel || form.model,
+                        providerId: nextId,
+                        inheritProviderModel: nextInherit,
+                        model: nextInherit ? "" : prov?.defaultModel || form.model,
                       });
                     }}
                   >
+                    <option value="auto">
+                      {locale === "pt-BR" ? "Automático (provedor pronto)" : "Automatic (ready provider)"}
+                    </option>
                     {providers.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.displayName}
@@ -658,9 +680,58 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({
                   <input
                     id="agent-model"
                     className="input"
-                    value={form.model}
-                    onChange={(e) => setForm({ ...form, model: e.target.value })}
+                    data-testid="input-agent-model"
+                    disabled={Boolean(form.inheritProviderModel || form.providerId === "auto")}
+                    placeholder={
+                      providers.find((p) => p.id === form.providerId)?.defaultModel ||
+                      (locale === "pt-BR" ? "Padrão do provedor" : "Provider default")
+                    }
+                    value={
+                      form.inheritProviderModel || form.providerId === "auto"
+                        ? providers.find((p) => p.id === form.providerId)?.defaultModel || ""
+                        : form.model
+                    }
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        inheritProviderModel: false,
+                        model: e.target.value,
+                      })
+                    }
                   />
+                  {form.providerId !== "auto" && (
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        fontSize: "0.76rem",
+                        color: "var(--text-secondary)",
+                        marginTop: 6,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid="toggle-inherit-model"
+                        checked={Boolean(form.inheritProviderModel)}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          const prov = providers.find((p) => p.id === form.providerId);
+                          setForm({
+                            ...form,
+                            inheritProviderModel: checked,
+                            model: checked ? "" : prov?.defaultModel || form.model,
+                          });
+                        }}
+                      />
+                      <span>
+                        {locale === "pt-BR"
+                          ? "Usar modelo padrão do provedor (herdar)"
+                          : "Use provider default model (inherit)"}
+                      </span>
+                    </label>
+                  )}
                 </div>
               </div>
 

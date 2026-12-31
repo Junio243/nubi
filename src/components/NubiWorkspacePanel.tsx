@@ -29,12 +29,14 @@ import { nubiRpc } from "../api/bridge";
 import { PlushSceneStage } from "./PlushSceneStage";
 import { ActivityCapsule } from "./ActivityCapsule";
 import { detectIntentWhispers } from "./intentWhisper";
+import { formatUserError, isProviderIssue } from "./chatFeedback";
 import {
   parseMessageMeta,
   type AgentProfile,
   type BrowserActivitySnapshot,
   type ChatRoom,
   type CoordinatorPlanEvent,
+  type GoalRunSummary,
   type Notify,
   type PermissionRequest,
   type RoomMessage,
@@ -52,6 +54,9 @@ interface NubiWorkspacePanelProps {
   hasReadyProvider: boolean;
   room: ChatRoom | null;
   agent: AgentProfile | null;
+  activeGoalId?: string | null;
+  pausedGoals?: GoalRunSummary[];
+  turnError?: { message: string; errorCode?: string | null } | null;
   activePlan: CoordinatorPlanEvent | null;
   browserActivity: BrowserActivitySnapshot | null;
   terminalLines: string[];
@@ -62,6 +67,8 @@ interface NubiWorkspacePanelProps {
   onRefreshCore: () => Promise<void>;
   onSendGuidance: (text: string) => Promise<void>;
   onNewTask: () => void;
+  onSelectPausedGoal?: (goalId: string) => void;
+  onOpenProviders?: () => void;
   onNotify: Notify;
   onTypingChange?: (typing: boolean) => void;
 }
@@ -108,6 +115,9 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   hasReadyProvider,
   room,
   agent,
+  activeGoalId,
+  pausedGoals = [],
+  turnError,
   activePlan,
   browserActivity,
   terminalLines,
@@ -118,6 +128,8 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   onRefreshCore,
   onSendGuidance,
   onNewTask,
+  onSelectPausedGoal,
+  onOpenProviders,
   onNotify,
   onTypingChange,
 }) => {
@@ -130,6 +142,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   const [fullscreen, setFullscreen] = useState(false);
   const [activeBrowserTab, setActiveBrowserTab] = useState(0);
   const [messages, setMessages] = useState<RoomMessage[]>([]);
+  const [goalRuns, setGoalRuns] = useState<GoalRunSummary[]>([]);
   const [files, setFiles] = useState<WorkspaceFileEntry[]>(fallbackFiles);
   const [selectedFile, setSelectedFile] = useState<string>("");
   const [fileContent, setFileContent] = useState<string>("");
@@ -143,8 +156,8 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   );
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState("");
   const [paused, setPaused] = useState(false);
-  const [hasPausedCheckpoint, setHasPausedCheckpoint] = useState(false);
   const [deciding, setDeciding] = useState<string[]>([]);
   const prevBrowserUpdated = useRef<string>("");
   const prevTermLen = useRef<number>(0);
@@ -156,9 +169,40 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   });
   const attachRef = useRef<HTMLInputElement | null>(null);
 
+  const allRuns = useMemo(() => {
+    const map = new Map<string, GoalRunSummary>();
+    for (const r of pausedGoals) {
+      if (r?.id) map.set(r.id, r);
+    }
+    for (const r of goalRuns) {
+      if (r?.id) map.set(r.id, r);
+    }
+    return Array.from(map.values());
+  }, [pausedGoals, goalRuns]);
+
+  const isCurrentGoalPaused = useMemo(() => {
+    if (activeGoalId) {
+      return allRuns.some(
+        (r) => r.id === activeGoalId && (r.status === "paused" || r.status === "review"),
+      );
+    }
+    if (activeGoalId === null) {
+      return false;
+    }
+    return allRuns.some((r) => r.status === "paused");
+  }, [activeGoalId, allRuns]);
+
+  const otherPausedRuns = useMemo(
+    () =>
+      allRuns.filter(
+        (r) => (r.status === "paused" || r.status === "review") && r.id !== activeGoalId,
+      ),
+    [allRuns, activeGoalId],
+  );
+
   useEffect(() => {
-    setPaused(turnPhase === "paused" || hasPausedCheckpoint);
-  }, [turnPhase, hasPausedCheckpoint]);
+    setPaused(turnPhase === "paused" || isCurrentGoalPaused);
+  }, [turnPhase, isCurrentGoalPaused]);
 
   useEffect(() => {
     if (fallbackFiles.length > 0) {
@@ -171,14 +215,12 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
     try {
       const [msgs, runs] = await Promise.all([
         nubiRpc<RoomMessage[]>("list_messages", { roomId: room.id }),
-        nubiRpc<Array<{ id: string; status: string }>>("goal_runs", { roomId: room.id }).catch(
-          () => [],
+        nubiRpc<GoalRunSummary[]>("goal_runs", { roomId: room.id }).catch(
+          () => [] as GoalRunSummary[],
         ),
       ]);
       setMessages(Array.isArray(msgs) ? msgs : []);
-      setHasPausedCheckpoint(
-        Array.isArray(runs) && runs.some((r) => r.status === "paused"),
-      );
+      setGoalRuns(Array.isArray(runs) ? runs : []);
     } catch {
       // ignore transient error during load
     }
@@ -218,7 +260,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
 
   useEffect(() => {
     void loadRoomData();
-  }, [loadRoomData, turnPhase, liveSteps.length]);
+  }, [loadRoomData, turnPhase, liveSteps.length, activeGoalId]);
 
   useEffect(() => {
     void loadFiles();
@@ -286,7 +328,42 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
       agent?.status === "working" ||
       browserActivity?.status === "loading");
 
+  const scopedPendingApprovals = useMemo(() => {
+    if (activeGoalId === null) return [];
+    if (!activeGoalId) return pendingApprovals;
+    return pendingApprovals.filter(
+      (p) =>
+        p.status === "pending" &&
+        (!room || !p.roomId || p.roomId === room.id) &&
+        p.goalId === activeGoalId,
+    );
+  }, [activeGoalId, pendingApprovals, room]);
+
+  const scopedMessages = useMemo(() => {
+    if (activeGoalId === null) return [];
+    if (!activeGoalId) return messages;
+    return messages.filter((m) => parseMessageMeta(m.metadataJson).goalId === activeGoalId);
+  }, [activeGoalId, messages]);
+
   const goalTitle = useMemo(() => {
+    if (activeGoalId) {
+      const matchedMsg = [...messages]
+        .reverse()
+        .find((m) => m.senderKind === "user" && parseMessageMeta(m.metadataJson).goalId === activeGoalId);
+      if (matchedMsg?.content) {
+        const line = matchedMsg.content.split("\n")[0].trim();
+        if (line.length > 0) return line.length > 68 ? `${line.slice(0, 65)}…` : line;
+      }
+      const matchedRun = allRuns.find((r) => r.id === activeGoalId);
+      if (matchedRun?.goal) {
+        const line = matchedRun.goal.split("\n")[0].trim();
+        if (line.length > 0) return line.length > 68 ? `${line.slice(0, 65)}…` : line;
+      }
+      return tw.defaultGoal;
+    }
+    if (activeGoalId === null) {
+      return tw.defaultGoal;
+    }
     const lastUser = [...messages].reverse().find((m) => m.senderKind === "user");
     if (lastUser?.content) {
       const line = lastUser.content.split("\n")[0].trim();
@@ -298,20 +375,35 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
     if (browserActivity?.query) return browserActivity.query;
     if (room?.title && room.title !== "Nubi") return room.title;
     return tw.defaultGoal;
-  }, [room, messages, browserActivity?.query, tw.defaultGoal]);
+  }, [activeGoalId, allRuns, room, messages, browserActivity?.query, tw.defaultGoal]);
 
   const helpers = activePlan?.plan.helpers ?? [];
 
+  const effectiveTurnError = useMemo(() => {
+    if (turnError?.message) return turnError;
+    if (turnPhase !== "failed") return null;
+    const errMsg = [...scopedMessages]
+      .reverse()
+      .find((m) => m.senderKind === "system" && parseMessageMeta(m.metadataJson).error);
+    if (!errMsg) return null;
+    const meta = parseMessageMeta(errMsg.metadataJson);
+    return {
+      message: meta.reason || errMsg.content,
+      errorCode: meta.errorCode ?? null,
+    };
+  }, [turnError, turnPhase, scopedMessages]);
+
   const hasFailedStep = useMemo(
     () =>
+      Boolean(effectiveTurnError) ||
       turnPhase === "failed" ||
       liveSteps.some((s) => s.phase === "failed") ||
       browserActivity?.status === "error",
-    [turnPhase, liveSteps, browserActivity?.status],
+    [effectiveTurnError, turnPhase, liveSteps, browserActivity?.status],
   );
 
   const companionState = useMemo(() => {
-    if (pendingApprovals.length > 0) return "approval";
+    if (scopedPendingApprovals.length > 0) return "approval";
     if (hasFailedStep) return "error";
     if (paused || turnPhase === "paused") return "resting";
     if (!hasReadyProvider) return "resting";
@@ -328,7 +420,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
     if (browserActivity?.url) return "researching";
     return "resting";
   }, [
-    pendingApprovals.length,
+    scopedPendingApprovals.length,
     hasFailedStep,
     paused,
     turnPhase,
@@ -340,7 +432,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   ]);
 
   const timelineSteps = useMemo(() => {
-    const toolMsgs = messages.filter((m) => m.senderKind === "tool");
+    const toolMsgs = scopedMessages.filter((m) => m.senderKind === "tool");
     const planned = activePlan?.plan.steps ?? [];
     if (planned.length > 0) {
       return planned.map((s, idx) => {
@@ -379,7 +471,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
       return toolMsgs.slice(-5).map((m, idx, arr) => {
         const meta = parseMessageMeta(m.metadataJson);
         const label =
-          (meta as { plan?: string }).plan ||
+          meta.plan ||
           toolLabels[meta.tool ?? ""] ||
           meta.tool ||
           m.content.slice(0, 44);
@@ -409,7 +501,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
           ? ("running" as const)
           : ("pending" as const),
     }));
-  }, [activePlan, messages, liveSteps, isBusy, turnPhase, pt, tw.stepDefaults, toolLabels, browserActivity?.url]);
+  }, [activePlan, scopedMessages, liveSteps, isBusy, turnPhase, pt, tw.stepDefaults, toolLabels, browserActivity?.url]);
 
   const whispers = useMemo(() => detectIntentWhispers(guidance), [guidance]);
 
@@ -417,40 +509,57 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
     if (!room) return;
     if (!paused) {
       try {
-        await nubiRpc("pause_goal", { roomId: room.id });
+        await nubiRpc("pause_goal", {
+          roomId: room.id,
+          ...(activeGoalId ? { goalId: activeGoalId } : {}),
+        });
         setPaused(true);
-        setHasPausedCheckpoint(true);
         onNotify(pt ? "Tarefa pausada com segurança." : "Task safely paused.", "info");
+        await onRefreshCore();
         await loadRoomData();
       } catch (err) {
-        onNotify(String(err), "error");
+        onNotify(formatUserError(err, pt), "error");
       }
     } else {
       try {
         setPaused(false);
-        setHasPausedCheckpoint(false);
-        await nubiRpc("resume_goal", { roomId: room.id });
+        await nubiRpc(
+          "resume_goal",
+          activeGoalId ? { id: activeGoalId } : { roomId: room.id },
+        );
         await onRefreshCore();
         await loadRoomData();
       } catch (err) {
         setPaused(true);
-        setHasPausedCheckpoint(true);
-        onNotify(String(err), "error");
+        onNotify(formatUserError(err, pt), "error");
       }
+    }
+  };
+
+  const handleResumeSpecificGoal = async (goalId: string) => {
+    try {
+      onSelectPausedGoal?.(goalId);
+      await nubiRpc("resume_goal", { id: goalId });
+      await onRefreshCore();
+      await loadRoomData();
+    } catch (err) {
+      onNotify(formatUserError(err, pt), "error");
     }
   };
 
   const handleCancel = async () => {
     if (!room) return;
     try {
-      await nubiRpc("cancel_turns", { roomId: room.id });
+      await nubiRpc("cancel_turns", {
+        roomId: room.id,
+        ...(activeGoalId ? { goalId: activeGoalId } : {}),
+      });
       setPaused(false);
-      setHasPausedCheckpoint(false);
       onNotify(pt ? "Tarefa cancelada." : "Task cancelled.", "info");
       await onRefreshCore();
       await loadRoomData();
     } catch (err) {
-      onNotify(String(err), "error");
+      onNotify(formatUserError(err, pt), "error");
     }
   };
 
@@ -492,14 +601,16 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
         }`
       : clean;
     setSending(true);
-    setPaused(false);
-    setHasPausedCheckpoint(false);
+    setSendError("");
     try {
+      await onSendGuidance(payload);
       setGuidance("");
       setGuidanceFile(null);
+      setPaused(false);
       onTypingChange?.(false);
-      await onSendGuidance(payload);
       await loadRoomData();
+    } catch (err) {
+      setSendError(formatUserError(err, pt));
     } finally {
       setSending(false);
     }
@@ -623,7 +734,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   const activeTabObj = browserTabs[activeBrowserTab] ?? browserTabs[0];
   const currentUrl = activeTabObj?.url || browserActivity?.url || "";
   const stateLabel =
-    pendingApprovals.length > 0
+    scopedPendingApprovals.length > 0
       ? pt
         ? "Aguardando autorização"
         : "Awaiting approval"
@@ -651,11 +762,11 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
       ? "Descansando"
       : "Resting";
 
-  const toolMessages = messages.filter((m) => m.senderKind === "tool");
+  const toolMessages = scopedMessages.filter((m) => m.senderKind === "tool");
   const verifiedReceipts = toolMessages.filter(
     (m) => parseMessageMeta(m.metadataJson).phase === "verified",
   );
-  const pendingApprovalIds = pendingApprovals.map((p) => p.id);
+  const pendingApprovalIds = scopedPendingApprovals.map((p) => p.id);
   const hasScreenshot = Boolean(browserActivity?.screenshotBase64);
 
   return (
@@ -678,7 +789,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
             className="nubi2-ws-pill-btn"
             data-testid="btn-workspace-pause"
             onClick={() => void handlePauseToggle()}
-            disabled={!room}
+            disabled={!room || (activeGoalId === null && !paused && !isBusy)}
           >
             {paused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
             <span>{paused ? tw.resume : tw.pause}</span>
@@ -705,6 +816,77 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
           </button>
         </div>
       </header>
+
+      {effectiveTurnError && (
+        <div
+          className="nubi2-inline-error"
+          role="alert"
+          data-testid="workspace-turn-error"
+          style={{
+            marginBottom: 12,
+            padding: "12px 14px",
+            borderRadius: "var(--radius-sm)",
+            background: "rgba(217, 79, 108, 0.12)",
+            border: "1px solid rgba(217, 79, 108, 0.35)",
+            color: "var(--accent-rose-text, #a62642)",
+            fontSize: "0.86rem",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <span>{formatUserError(effectiveTurnError.message, pt, effectiveTurnError.errorCode)}</span>
+          {onOpenProviders && isProviderIssue(effectiveTurnError.errorCode, effectiveTurnError.message) && (
+            <button
+              type="button"
+              className="btn btn-sm btn-soft"
+              data-testid="btn-open-providers-from-error"
+              onClick={onOpenProviders}
+            >
+              {pt ? "Abrir Provedores & IA" : "Open AI Providers"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {otherPausedRuns.length > 0 && (
+        <div
+          className="nubi2-other-paused-bar"
+          data-testid="workspace-other-paused"
+          style={{
+            marginBottom: 12,
+            padding: "8px 12px",
+            borderRadius: "var(--radius-sm)",
+            background: "var(--bg-surface-subtle)",
+            border: "1px solid var(--border-subtle, rgba(139,118,246,0.2))",
+            fontSize: "0.8rem",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+          }}
+        >
+          <span style={{ color: "var(--text-secondary)" }}>
+            {pt
+              ? `Outras tarefas pausadas (${otherPausedRuns.length}): `
+              : `Other paused tasks (${otherPausedRuns.length}): `}
+            <strong>
+              {(otherPausedRuns[0].goal || otherPausedRuns[0].id).slice(0, 48)}
+            </strong>
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm btn-soft"
+            onClick={() => void handleResumeSpecificGoal(otherPausedRuns[0].id)}
+          >
+            <Play size={12} aria-hidden="true" />
+            {pt ? "Retomar essa tarefa" : "Resume that task"}
+          </button>
+        </div>
+      )}
 
       <div className="nubi2-ws-grid">
         <aside className="nubi2-ws-left">
@@ -738,13 +920,13 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
             ))}
           </ol>
 
-          {pendingApprovals.length > 0 && (
+          {scopedPendingApprovals.length > 0 && (
             <div className="nubi2-approval-card" role="alert" data-testid="workspace-approvals">
               <div className="nubi2-approval-head">
                 <ShieldAlert size={16} aria-hidden="true" />
                 <strong>{tw.approvalsTitle}</strong>
               </div>
-              {pendingApprovals.slice(0, 3).map((req) => {
+              {scopedPendingApprovals.slice(0, 3).map((req) => {
                 const toolName = req.scope.replace(/^goal\./, "");
                 return (
                   <div key={req.id} className="nubi2-approval-item">
@@ -1269,6 +1451,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
           value={guidance}
           onChange={(e) => {
             setGuidance(e.target.value);
+            if (sendError) setSendError("");
             onTypingChange?.(e.target.value.trim().length > 0);
           }}
           placeholder={tw.sendGuidance}
@@ -1297,6 +1480,24 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
           <SendHorizontal size={16} strokeWidth={2.2} aria-hidden="true" />
         </button>
       </form>
+      {sendError && (
+        <div
+          className="nubi2-inline-error"
+          role="alert"
+          data-testid="workspace-send-error"
+          style={{
+            marginTop: 8,
+            padding: "8px 12px",
+            borderRadius: "var(--radius-sm)",
+            background: "rgba(217, 79, 108, 0.12)",
+            border: "1px solid rgba(217, 79, 108, 0.35)",
+            color: "var(--accent-rose-text, #a62642)",
+            fontSize: "0.82rem",
+          }}
+        >
+          {sendError}
+        </div>
+      )}
     </section>
   );
 };

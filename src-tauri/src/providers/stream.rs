@@ -262,6 +262,19 @@ pub(crate) async fn run_wire(
             let body = resp.text().await.unwrap_or_default();
             trace!("error body: {}", redact(char_prefix(&body, MAX_TRACE_CHARS), ctx.secret));
             let code = status.as_u16();
+            let quick = waited < limits.retry_window;
+            // Billing (402 / quota exhausted), authentication (401), and blocked-model (403)
+            // failures must stop immediately on attempt 1 with zero retries or silent downgrades.
+            if matches!(code, 401 | 402 | 403)
+                || is_billing_error_body(status, &body)
+                || is_blocked_model_body(status, &body)
+            {
+                trace!("fatal non-retryable HTTP {code} (billing/auth/blocked): stopping immediately");
+                return Err(provider_err(redact(
+                    &http_message(status, &body, waited, quick),
+                    ctx.secret,
+                )));
+            }
             if matches!(code, 400 | 415 | 422 | 501) && level < 2 {
                 level += 1;
                 attempt -= 1;
@@ -270,7 +283,6 @@ pub(crate) async fn run_wire(
             }
             // Retrying a failure that only showed up after a long wait would make the user wait
             // that long again, so only quick failures get a second chance.
-            let quick = waited < limits.retry_window;
             if RETRYABLE_STATUSES.contains(&code) && attempt < MAX_ATTEMPTS && quick {
                 trace!("a quick HTTP {code} is worth another attempt");
                 tokio::time::sleep(backoff_delay(limits, attempt, retry_after)).await;
@@ -672,23 +684,73 @@ pub(crate) fn transport_message(
     }
 }
 
+pub(crate) fn is_billing_error_body(status: StatusCode, body: &str) -> bool {
+    if status.as_u16() == 402 {
+        return true;
+    }
+    let lower = body.to_lowercase();
+    [
+        "payment required",
+        "insufficient credits",
+        "insufficient_quota",
+        "exceeded your current quota",
+        "credit balance",
+        "add credits",
+        "billing",
+        "spend limit",
+        "requires credits",
+        "no credits",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+pub(crate) fn is_blocked_model_body(status: StatusCode, body: &str) -> bool {
+    if status.as_u16() == 403 {
+        return true;
+    }
+    let lower = body.to_lowercase();
+    [
+        "model is not available",
+        "model not allowed",
+        "not allowed to use this model",
+        "model_not_found",
+        "does not exist",
+        "access denied",
+        "not authorized for model",
+        "policy violation",
+        "region not supported",
+        "decommissioned",
+        "deprecated",
+        "not enabled for your",
+        "model is blocked",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 /// Explains a failed HTTP status. `quick` tells whether it came back fast: a gateway timeout
 /// after a long silence means the model itself never answered, not a momentary hiccup.
 fn http_message(status: StatusCode, body: &str, waited: Duration, quick: bool) -> String {
     let extracted = extract_error_detail(body);
     let detail = char_prefix(&extracted, MAX_ERROR_DETAIL_CHARS);
-    let hint = match status.as_u16() {
-        401 => "Check the API key saved for this provider.",
-        403 => "This key is not allowed to use this model or endpoint (plan, region or permission).",
-        404 => "Check the base URL and the model name.",
-        408 => "The provider took too long to answer. Try again.",
-        413 => "The conversation is too long for this model. Start a new conversation or pick a model with a larger context window.",
-        429 => "Rate limit or quota reached. Wait a moment, or check your plan and credits.",
-        502..=504 if !quick => {
-            "The model did not answer in time on the provider's side. Pick another model from this provider, or try again later."
+    let hint = if is_billing_error_body(status, body) {
+        "Payment or credits required for this provider/model (HTTP 402). Pick a free or available model in AI Providers, or add credits on your provider account. Nubi stopped immediately with no automatic retries or model switches."
+    } else if status.as_u16() == 403 || is_blocked_model_body(status, body) {
+        "This model or endpoint is blocked for your API key/plan/region (HTTP 403). Choose an allowed model in AI Providers or check your account permissions. Nubi stopped immediately with no automatic retries."
+    } else {
+        match status.as_u16() {
+            401 => "Check the API key saved for this provider.",
+            404 => "Check the base URL and the model name.",
+            408 => "The provider took too long to answer. Try again.",
+            413 => "The conversation is too long for this model. Start a new conversation or pick a model with a larger context window.",
+            429 => "Rate limit or quota reached. Wait a moment, or check your plan and credits.",
+            502..=504 if !quick => {
+                "The model did not answer in time on the provider's side. Pick another model from this provider, or try again later."
+            }
+            500..=599 => "The provider is having trouble right now. Try again in a moment.",
+            _ => "Check the model name and this provider's settings.",
         }
-        500..=599 => "The provider is having trouble right now. Try again in a moment.",
-        _ => "Check the model name and this provider's settings.",
     };
     let secs = whole_secs(waited);
     let after = if secs >= 5 {

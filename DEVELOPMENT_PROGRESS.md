@@ -1,5 +1,45 @@
 # Nubi — diário de engenharia
 
+## 31/12/2026 · correções P1–P7 dos testes manuais Windows (PR #34)
+
+Branch: `feat/alxia-nubi-core-and-studio-rebuild` (PR #34, sem merge na `main`, sem publicação de release).
+
+### Causas raízes corrigidas
+1. **P1 — Herança de modelo por provedor (`models.rs`, `storage.rs`, `coordinator.rs`, `AgentsPanel.tsx`, `FirstRunPanel.tsx`)**:
+   - Adicionado `inherit_provider_model` em `agents` / `AgentProfile` / `CreateAgentInput` com migração única idempotente `app_settings['agent_model_inheritance_v1']` (preservando agentes com modelo customizado explícito).
+   - `list_agents` e `resolve_turn_provider` resolvem `providers.default_model` para agentes que herdam; `update_provider` e `clear_provider_secret` emitem `agents.changed`; `AgentsPanel` exibe toggle `toggle-inherit-model`, opção `"auto"` e selo `padrão`/`custom`.
+2. **P2 — Sem failover silencioso nem seleção oculta de provedores (`coordinator.rs`, `orchestrator.rs`, `creator.rs`, `smart_setup.rs`, `automations.rs`, `providers/mod.rs`, `gateway.rs`, `App.tsx`)**:
+   - Removidos failover silencioso, `providers.first()` alfabético, `"ollama"` fixo, `codex` auto-pronto apenas por `--version` e extração de memória em provedor não relacionado.
+   - `clear_provider_secret` reseta `last_status` para `"unverified"`; `hasReadyProvider` exige `lastStatus === "ready"`.
+   - Fast-paths determinísticos locais (`local_note` / `recurrence::parse`) preservados em `turns.rs` sem exigir provedor nem realizar chamadas externas.
+3. **P3 — Isolamento estrito por `goalId`, `roomId` e `agentId` (`models.rs`, `storage.rs`, `session.rs`, `turns.rs`, `goals.rs`, `gateway.rs`, `NubiWorkspacePanel.tsx`, `App.tsx`)**:
+   - `room_id`/`goal_id` persistidos em `permission_requests`; `sanctuary_summary`, `browserActivity`, `terminalLines`, eventos `goal.changed`/`progress`/`agent.turn`/`agent.delta`/`browser.session.updated` e `pausedGoals` isolados por chave escopada (`goal:{goalId}`).
+   - Cancelar/concluir/falhar uma meta resolve aprovações pendentes residuais para `"cancelled" | "expired"`; clicar em `Nova tarefa` limpa o contexto ativo e desabilita `Pausar`.
+4. **P4 — Confirmação de recebimento antes de limpar compositores (`NubiHomePanel.tsx`, `NubiWorkspacePanel.tsx`, `ChatRoomsPanel.tsx`, `App.tsx`, `chatFeedback.ts`)**:
+   - Rascunhos e anexos só são limpos após confirmação (`room.message` do usuário, `agent.turn` `started` ou resolução do RPC). Falhas preservam o texto e exibem erros legíveis via `formatUserError`.
+5. **P5 — HTTP 402 e modelos bloqueados sem retries (`providers/stream.rs`, `providers/mod.rs`, `goals.rs`, `turns.rs`, `automations.rs`, `gateway.rs`, `ProvidersPanel.tsx`, `chatFeedback.ts`)**:
+   - `run_wire` interrompe imediatamente na tentativa 1 para `401 | 402 | 403` e corpo `insufficient_quota`/billing/model-blocked, sem downgrade de compatibilidade, sem retry e sem fallback para `KeywordFloor`.
+   - Provedor atualizado para `billing_required` / `blocked` com alertas claros e botão `Abrir Provedores & IA`.
+6. **P6 — Unificação de Rotinas e Automações (`RoutinesSanctuaryPanel.tsx`, `AutomationsPanel.tsx`, `AutomationAndGovernancePanels.tsx`, `gateway.rs`, `goals.rs`, `translations.ts`)**:
+   - `RoutinesSanctuaryPanel` passa a listar `list_schedules` e `list_workflows` (sem dados de exemplo quando vazio), ouve eventos `schedule.updated`/`schedule.executed`/`workflow.updated` e abre o construtor com o fluxo selecionado ao clicar em `Editar`.
+7. **P7 — Prevenção de agentes pessoais duplicados (`storage.rs`, `gateway.rs`, `App.tsx`)**:
+   - `ensure_personal_room_atomic` evita duplicação concorrente e reutiliza sala/agente pessoal existente.
+
+### Validação local atualizada
+- `cargo audit` (`src-tauri`): **0 vulnerabilidades** (2 avisos permitidos: `chrono`, `fxhash`).
+- `cargo test --lib` (`NUBI_TERMINAL_NO_SANDBOX=1` no shell local): **157 passaram, 5 falharam** (somente testes que removem a variável explicitamente para exigir LSM Landlock, ausente neste kernel de container), **2 ignorados**.
+- `cargo test --test integration_flow --test real_scenarios --test usability_regressions` (`NUBI_TERMINAL_NO_SANDBOX=1`): **`integration_flow` 1/1**, **`real_scenarios` 10/10** (`scenario_1` atualizado para validar chave escopada `browser_activity:goal:{goalId}`), **`usability_regressions` 5/5** (P1 DB pré-migração, P2 sem failover/extração oculta, P3 isolamento + cancelamento, P5 HTTP 402/403/429 cota com 1 requisição, P7 8 criações concorrentes).
+- `npm test` (Vitest): **19/19 arquivos, 79/79 passaram** (incl. `usability-regressions.test.tsx`).
+- `npm run lint` (`tsc --noEmit`): **0 erros**.
+- `npm run build` (`tsc && vite build`): **ok** (`5,61s`).
+- `npm audit --omit=dev`: **0 vulnerabilidades**.
+- `node --test e2e/browser-acceptance.cjs`: **3/3 passaram**.
+- Playwright E2E (`npm run test:e2e`, `nubi-daemon` limpo, `CI=1`, `NUBI_TERMINAL_NO_SANDBOX=1` apenas neste container sem Landlock): **12/12 passaram** (`3,2m`), incluindo teste 8 (rotina diária offline), teste 11 (fluxo de pesquisa + anti-alucinação + axe) e novo teste 12 (P4 preservação de rascunho, P5 HTTP 402 com 1 chamada após `probe_provider`, P3 `Nova tarefa` isolada, P6 rotinas + fluxos).
+
+### Limitações honestas
+- Nenhuma chave de API ou CLI externa de LLM (`ollama`, `codex`, `claude`, `gemini`, `opencode`, `cursor`) está disponível neste ambiente; testes de protocolo e HTTP 402/403/429 usam servidores HTTP locais de conformidade.
+- O kernel deste container não expõe Landlock (5.13+); os 5 testes unitários que exigem Landlock real e o teste de terminal com sandbox OS são validados no runner Ubuntu 24.04 da CI.
+
 ## 31/12/2026 · revisão da PR #34: coordenador semântico por IA, relevância de evidências, zbus e correções de CI
 
 Branch: `feat/alxia-nubi-core-and-studio-rebuild` (PR #34, sem merge na `main`, sem publicação de release).

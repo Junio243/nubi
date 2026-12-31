@@ -6,6 +6,7 @@ import {
   ChatRoom,
   CoordinatorPlanEvent,
   CreateAgentInput,
+  GoalRunSummary,
   MemoryEntry,
   NotificationItem,
   Notify,
@@ -38,6 +39,7 @@ import { NubiWorkspacePanel } from "./components/NubiWorkspacePanel";
 import { MemorySanctuaryPanel } from "./components/MemorySanctuaryPanel";
 import { RoutinesSanctuaryPanel } from "./components/RoutinesSanctuaryPanel";
 import { SettingsHubPanel } from "./components/SettingsHubPanel";
+import { formatUserError } from "./components/chatFeedback";
 import { TurnPulse } from "./hooks/useAppMood";
 import { AgentsPanel } from "./components/AgentsPanel";
 import { AgentCreatorPanel } from "./components/AgentCreatorPanel";
@@ -224,9 +226,18 @@ export const App: React.FC = () => {
   const [recentFiles, setRecentFiles] = useState<WorkspaceFileEntry[]>([]);
   const [recentMemories, setRecentMemories] = useState<MemoryEntry[]>([]);
   const [recentSchedules, setRecentSchedules] = useState<ScheduledJob[]>([]);
+  const [activeGoalId, setActiveGoalId] = useState<string | null>(null);
+  const activeGoalIdRef = useRef<string | null>(null);
+  activeGoalIdRef.current = activeGoalId;
+  const [pausedGoals, setPausedGoals] = useState<GoalRunSummary[]>([]);
+  const [turnError, setTurnError] = useState<{ message: string; errorCode?: string | null } | null>(null);
+  const [routinesTarget, setRoutinesTarget] = useState<{ tab?: "builder" | "classic"; workflowId?: string | null } | null>(null);
   const [liveSteps, setLiveSteps] = useState<WorkspaceStepEvent[]>([]);
   const [turnPhase, setTurnPhase] = useState<"idle" | "started" | "paused" | "completed" | "failed" | "stopped">("idle");
   const autoRoomTried = useRef(false);
+  const personalRoomPromiseRef = useRef<Promise<ChatRoom> | null>(null);
+  const personalRef = useRef<ChatRoom | null | undefined>(undefined);
+  personalRef.current = personal;
   const [connectionError, setConnectionError] = useState("");
   const [opening, setOpening] = useState(false);
   const [creatorState, setCreatorState] = useState<"describe" | "generating" | "review">("describe");
@@ -263,7 +274,14 @@ export const App: React.FC = () => {
 
   const tr = t(locale);
   const hasReadyProvider = providers.some(
-    (p) => p.enabled && (p.lastStatus === "ready" || p.hasSecret),
+    (p) =>
+      p.enabled &&
+      Boolean(p.defaultModel?.trim()) &&
+      (p.lastStatus === "ready" ||
+        (p.hasSecret &&
+          !["billing_required", "blocked", "offline", "needs_auth", "error"].includes(
+            p.lastStatus,
+          ))),
   );
   const paletteAccent = PALETTE_SWATCHES.find((s) => s.id === palette)?.color ?? "#8B76F6";
 
@@ -297,6 +315,11 @@ export const App: React.FC = () => {
 
   const refreshCoreState = useCallback(async () => {
     try {
+      const currentRoom = personalRef.current?.id;
+      const summaryArgs: Record<string, unknown> = {};
+      if (currentRoom) summaryArgs.roomId = currentRoom;
+      if (activeGoalIdRef.current) summaryArgs.goalId = activeGoalIdRef.current;
+
       const [ag, pr, rm, tk, pm, nf, sn, home, summary] = await Promise.all([
         nubiRpc<AgentProfile[]>("list_agents"),
         nubiRpc<ProviderConfig[]>("list_providers"),
@@ -306,10 +329,11 @@ export const App: React.FC = () => {
         nubiRpc<NotificationItem[]>("list_notifications"),
         nubiRpc<SystemSnapshot>("get_system_snapshot"),
         nubiRpc<ChatRoom | null>("personal_room", { existingOnly: true }),
-        nubiRpc<SanctuarySummary | null>("sanctuary_summary").catch(() => null),
+        nubiRpc<SanctuarySummary | null>("sanctuary_summary", summaryArgs).catch(() => null),
       ]);
       setNeedsRemoteLogin(false);
       setPersonal(home);
+      personalRef.current = home;
       setConnectionError("");
       setAgents(ag);
       setProviders(pr);
@@ -321,16 +345,34 @@ export const App: React.FC = () => {
       setTokenSummary(tk);
       const pendingFromPerms = Array.isArray(pm) ? pm.filter((p) => p.status === "pending") : [];
       if (summary && !Array.isArray(summary)) {
+        if (Array.isArray(summary.pausedGoals)) {
+          setPausedGoals(summary.pausedGoals);
+        }
+        if (summary.activeGoalId && !activeGoalIdRef.current) {
+          setActiveGoalId(summary.activeGoalId);
+        }
         if (summary.browserActivity) {
           setBrowserActivity((prev) => {
+            if (!activeGoalIdRef.current && summary.activeGoalId == null) return null;
             if (!prev) return summary.browserActivity ?? null;
+            const sameGoal =
+              !summary.browserActivity?.goalId ||
+              !activeGoalIdRef.current ||
+              summary.browserActivity.goalId === activeGoalIdRef.current;
+            if (!sameGoal) return prev;
             const prevTs = prev.updatedAt || "";
             const nextTs = summary.browserActivity?.updatedAt || "";
             return nextTs >= prevTs ? summary.browserActivity ?? prev : prev;
           });
+        } else if (activeGoalIdRef.current === null) {
+          setBrowserActivity(null);
         }
-        if (Array.isArray(summary.terminalLines) && summary.terminalLines.length > 0) {
-          setTerminalLines((prev) => (prev.length === 0 ? summary.terminalLines ?? [] : prev));
+        if (Array.isArray(summary.terminalLines)) {
+          if (summary.terminalLines.length > 0 && (activeGoalIdRef.current || summary.activeGoalId)) {
+            setTerminalLines((prev) => (prev.length === 0 ? summary.terminalLines ?? [] : prev));
+          } else if (activeGoalIdRef.current === null) {
+            setTerminalLines([]);
+          }
         }
         if (Array.isArray(summary.recentFiles)) {
           setRecentFiles(summary.recentFiles);
@@ -341,10 +383,7 @@ export const App: React.FC = () => {
         if (Array.isArray(summary.schedules)) {
           setRecentSchedules(summary.schedules);
         }
-        const fromSummary = Array.isArray(summary.pendingApprovals)
-          ? summary.pendingApprovals.filter((p) => p.status === "pending")
-          : [];
-        setPendingPerms(pendingFromPerms.length > 0 ? pendingFromPerms : fromSummary);
+        setPendingPerms(pendingFromPerms);
       } else {
         setPendingPerms(pendingFromPerms);
       }
@@ -358,21 +397,47 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const ensurePersonalRoom = useCallback(async (): Promise<ChatRoom> => {
+    if (personalRef.current?.id) return personalRef.current;
+    if (personalRoomPromiseRef.current) return personalRoomPromiseRef.current;
+    const req = nubiRpc<ChatRoom>("personal_room").then((room) => {
+      if (room && room.id) {
+        setPersonal(room);
+        personalRef.current = room;
+        setActiveRoomId(room.id);
+      }
+      return room;
+    });
+    personalRoomPromiseRef.current = req;
+    try {
+      return await req;
+    } finally {
+      if (personalRoomPromiseRef.current === req) {
+        personalRoomPromiseRef.current = null;
+      }
+    }
+  }, []);
+
   useEffect(() => {
-    if (needsRemoteLogin || personal !== null || !hasReadyProvider || autoRoomTried.current) return;
+    if (
+      needsRemoteLogin ||
+      personal !== null ||
+      !hasReadyProvider ||
+      autoRoomTried.current ||
+      agents.length === 0 ||
+      nav === "overview" ||
+      nav === "integrations" ||
+      nav === "settingsView"
+    ) {
+      return;
+    }
     autoRoomTried.current = true;
-    void nubiRpc<ChatRoom>("personal_room")
-      .then((room) => {
-        if (room && room.id) {
-          setPersonal(room);
-          setActiveRoomId(room.id);
-          void refreshCoreState();
-        }
-      })
+    void ensurePersonalRoom()
+      .then(() => refreshCoreState())
       .catch(() => {
         autoRoomTried.current = false;
       });
-  }, [needsRemoteLogin, personal, hasReadyProvider, refreshCoreState]);
+  }, [needsRemoteLogin, personal, hasReadyProvider, agents.length, nav, ensurePersonalRoom, refreshCoreState]);
 
   useEffect(() => {
     if (needsRemoteLogin) return;
@@ -386,45 +451,93 @@ export const App: React.FC = () => {
       }, 180);
     };
     const unsubscribe = subscribeNubiEvents((ev) => {
+      const targetPersonalRoom = personalRef.current?.id;
+      const matchesPersonalRoom = (rid?: string | null) =>
+        Boolean(targetPersonalRoom && rid && rid === targetPersonalRoom);
+      const matchesActiveGoal = (gid?: string | null) => {
+        const cur = activeGoalIdRef.current;
+        if (!gid) return !cur;
+        return cur === gid;
+      };
+
       if (ev.topic === "coordinator.plan" && ev.payload) {
-        setActivePlan(ev.payload as CoordinatorPlanPayload);
+        const planEv = ev.payload as CoordinatorPlanPayload;
+        if (matchesPersonalRoom(planEv.roomId) && matchesActiveGoal(planEv.goalId)) {
+          setActivePlan(planEv);
+        }
         return;
       }
       if (ev.topic === "browser.activity" && ev.payload) {
-        setBrowserActivity(ev.payload as BrowserActivitySnapshot);
+        const snap = ev.payload as BrowserActivitySnapshot;
+        if (matchesPersonalRoom(snap.roomId) && matchesActiveGoal(snap.goalId)) {
+          setBrowserActivity(snap);
+        }
         return;
       }
       if (ev.topic === "terminal.output" && ev.payload) {
         const termEv = ev.payload as TerminalOutputEvent;
-        const lines = (termEv.chunk || "")
-          .split(/\r?\n/)
-          .filter((l) => l.length > 0);
-        if (lines.length > 0) {
-          setTerminalLines((prev) => [...prev, ...lines].slice(-120));
+        if (matchesPersonalRoom(termEv.roomId) && matchesActiveGoal(termEv.goalId)) {
+          const lines = (termEv.chunk || "")
+            .split(/\r?\n/)
+            .filter((l) => l.length > 0);
+          if (lines.length > 0) {
+            setTerminalLines((prev) => [...prev, ...lines].slice(-120));
+          }
         }
         return;
       }
       if (ev.topic === "workspace.step" && ev.payload) {
         const stepEv = ev.payload as WorkspaceStepEvent;
-        setLiveSteps((prev) => {
-          const idx = prev.findIndex((s) => s.tool === stepEv.tool && s.label === stepEv.label);
-          if (idx >= 0) {
-            const copy = [...prev];
-            copy[idx] = stepEv;
-            return copy;
-          }
-          return [...prev, stepEv].slice(-8);
-        });
+        if (matchesPersonalRoom(stepEv.roomId) && matchesActiveGoal(stepEv.goalId)) {
+          setLiveSteps((prev) => {
+            const idx = prev.findIndex((s) => s.tool === stepEv.tool && s.label === stepEv.label);
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = stepEv;
+              return copy;
+            }
+            return [...prev, stepEv].slice(-8);
+          });
+        }
         return;
       }
       if (ev.topic === "agent.turn" && ev.payload) {
         const turn = ev.payload as AgentTurnPayload;
-        setTurnPhase(turn.phase);
         setPulse({ agentId: turn.agentId, phase: turn.phase, at: Date.now() });
+        if (matchesPersonalRoom(turn.roomId)) {
+          if (turn.phase === "started") {
+            if (turn.goalId && turn.goalId !== activeGoalIdRef.current) {
+              setActiveGoalId(turn.goalId);
+              activeGoalIdRef.current = turn.goalId;
+              setActivePlan(null);
+              setBrowserActivity(null);
+              setTerminalLines([]);
+              setLiveSteps([]);
+              setTurnError(null);
+            }
+            setTurnPhase("started");
+          } else if (matchesActiveGoal(turn.goalId)) {
+            setTurnPhase(turn.phase);
+            if (turn.phase === "failed") {
+              setTurnError({
+                message:
+                  turn.error ||
+                  (pt ? "A tarefa falhou sem concluir." : "The task failed before finishing."),
+                errorCode: turn.errorCode ?? null,
+              });
+            } else if (turn.phase === "completed" || turn.phase === "stopped") {
+              setTurnError(null);
+            }
+          }
+        }
         if (turn.phase !== "started") scheduleRefresh();
         return;
       }
       if (ev.topic === "agent.delta") return;
+      if (ev.topic === "goal.changed") {
+        scheduleRefresh();
+        return;
+      }
       if (ev.topic === "agent.status" && ev.payload) {
         const phase = ev.payload as AgentStatusPayload;
         setLiveRooms((previous) => {
@@ -448,7 +561,7 @@ export const App: React.FC = () => {
       unsubscribe();
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [refreshCoreState, needsRemoteLogin]);
+  }, [refreshCoreState, needsRemoteLogin, pt]);
 
   const handleRemoteLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -557,43 +670,113 @@ export const App: React.FC = () => {
   };
 
   const openPersonal = async (text = "", sendNow = false) => {
-    if (opening) return;
+    if (opening) {
+      if (sendNow) throw new Error(pt ? "Aguarde o envio atual terminar." : "Please wait for the current send to finish.");
+      return;
+    }
     setOpening(true);
+    let receiptConfirmed = false;
+    let unsubReceipt: (() => void) | null = null;
     try {
-      const room = await nubiRpc<ChatRoom>("personal_room");
+      const room = await ensurePersonalRoom();
       await refreshCoreState();
-      setPersonal(room);
-      setActiveRoomId(room.id);
       if (text && !sendNow) {
         setFirstMessage({ room: room.id, text });
         setPersonalDraft({ room: room.id, text });
+        setNav("personal");
+        return;
       }
       if (text && sendNow) {
-        setPersonalDraft(undefined);
-        setLiveSteps([]);
-        setTurnPhase("started");
-        setNav("workspaceView");
-        await nubiRpc("send_room_message", { roomId: room.id, content: text });
+        let resolveReceipt: (() => void) | null = null;
+        const receiptPromise = new Promise<void>((resolve) => {
+          resolveReceipt = resolve;
+        });
+        const markConfirmed = (gid?: string | null) => {
+          if (receiptConfirmed) return;
+          receiptConfirmed = true;
+          if (gid) {
+            setActiveGoalId(gid);
+            activeGoalIdRef.current = gid;
+          }
+          setPersonalDraft(undefined);
+          setActivePlan(null);
+          setBrowserActivity(null);
+          setTerminalLines([]);
+          setLiveSteps([]);
+          setTurnError(null);
+          setTurnPhase("started");
+          setNav("workspaceView");
+          resolveReceipt?.();
+        };
+        unsubReceipt = subscribeNubiEvents((ev) => {
+          if (ev.topic === "room.message" && ev.payload) {
+            const msg = ev.payload as { roomId?: string; senderKind?: string; metadataJson?: string };
+            if (msg.roomId === room.id && msg.senderKind === "user") {
+              let gid: string | null = null;
+              try {
+                gid = (JSON.parse(msg.metadataJson || "{}") as { goalId?: string }).goalId ?? null;
+              } catch {
+                gid = null;
+              }
+              markConfirmed(gid);
+            }
+          } else if (ev.topic === "agent.turn" && ev.payload) {
+            const tEv = ev.payload as AgentTurnPayload;
+            if (tEv.roomId === room.id && tEv.phase === "started") {
+              markConfirmed(tEv.goalId ?? null);
+            }
+          }
+        });
+        const rpcPromise = nubiRpc("send_room_message", { roomId: room.id, content: text }).then(
+          () => {
+            markConfirmed();
+          },
+        );
+        // Prevent unhandled rejections if the RPC fails after receipt already unlocked the composer.
+        rpcPromise.catch((err) => {
+          if (!receiptConfirmed) return;
+          const formatted = formatUserError(err, pt);
+          setTurnError({ message: String(err), errorCode: null });
+          setTurnPhase("failed");
+          pushToast(formatted, "error");
+        });
+        await Promise.race([receiptPromise, rpcPromise]);
       } else {
         setNav("personal");
       }
     } catch (err) {
-      if (text) setPersonalDraft({ room: personal?.id ?? "__pending__", text });
-      pushToast(String(err), "error");
+      const formatted = formatUserError(err, pt);
+      if (text) setPersonalDraft({ room: personalRef.current?.id ?? "__pending__", text });
+      pushToast(formatted, "error");
+      if (sendNow && !receiptConfirmed) {
+        throw err;
+      }
     } finally {
+      unsubReceipt?.();
       setOpening(false);
     }
   };
 
-  const runningTasks = agents.filter((a) => a.status === "thinking" || a.status === "working").length;
-  const tasksBadge = runningTasks + pendingPerms.length;
-  const activePersonalRoom = personal ?? rooms[0] ?? null;
+  const activePersonalRoom = personal ?? null;
   const personalAgent =
     (activePersonalRoom?.agentIds?.[0]
       ? agents.find((a) => a.id === activePersonalRoom.agentIds[0])
       : undefined) ??
+    agents.find((a) => a.name === "Nubi" && a.avatarVariant === "nubi-core") ??
     agents[0] ??
     null;
+  const workspacePendingApprovals =
+    activePersonalRoom && personalAgent && activeGoalId
+      ? pendingPerms.filter(
+          (p) =>
+            p.status === "pending" &&
+            p.agentId === personalAgent.id &&
+            p.roomId === activePersonalRoom.id &&
+            p.goalId === activeGoalId,
+        )
+      : [];
+  const runningTasks = agents.filter((a) => a.status === "thinking" || a.status === "working").length;
+  const tasksBadge = runningTasks + workspacePendingApprovals.length;
 
   const openCreatorWithPrompt = (prompt: string) => {
     setInitialCreatorPrompt(prompt);
@@ -944,16 +1127,35 @@ export const App: React.FC = () => {
             hasReadyProvider={hasReadyProvider}
             room={activePersonalRoom}
             agent={personalAgent}
+            activeGoalId={activeGoalId}
+            pausedGoals={pausedGoals}
+            turnError={turnError}
             activePlan={activePlan}
             browserActivity={browserActivity}
             terminalLines={terminalLines}
             liveSteps={liveSteps}
-            pendingApprovals={pendingPerms}
+            pendingApprovals={workspacePendingApprovals}
             fallbackFiles={recentFiles}
             turnPhase={turnPhase}
             onRefreshCore={refreshCoreState}
             onSendGuidance={(text) => openPersonal(text, true)}
-            onNewTask={() => setNav("personal")}
+            onNewTask={() => {
+              setActiveGoalId(null);
+              activeGoalIdRef.current = null;
+              setActivePlan(null);
+              setBrowserActivity(null);
+              setTerminalLines([]);
+              setLiveSteps([]);
+              setTurnError(null);
+              setTurnPhase("idle");
+              setNav("personal");
+            }}
+            onSelectPausedGoal={(gid) => {
+              setActiveGoalId(gid);
+              activeGoalIdRef.current = gid;
+              setTurnError(null);
+            }}
+            onOpenProviders={() => setNav("integrations")}
             onNotify={pushToast}
             onTypingChange={setTyping}
           />
@@ -974,7 +1176,11 @@ export const App: React.FC = () => {
             agentId={personalAgent?.id ?? null}
             roomId={activePersonalRoom?.id ?? null}
             fallbackSchedules={recentSchedules}
-            onOpenFullAutomations={() => setNav("automation")}
+            onRefreshCore={refreshCoreState}
+            onOpenFullAutomations={(target) => {
+              setRoutinesTarget(target ?? null);
+              setNav("automation");
+            }}
             onNotify={pushToast}
           />
         )}
@@ -1128,6 +1334,9 @@ export const App: React.FC = () => {
                 agents={agents}
                 rooms={rooms}
                 providers={providers}
+                initialTab={routinesTarget?.tab}
+                initialWorkflowId={routinesTarget?.workflowId ?? null}
+                onClearInitialSelection={() => setRoutinesTarget(null)}
                 onRefreshCore={refreshCoreState}
                 onOpenCreatorWithPrompt={openCreatorWithPrompt}
                 onNotify={pushToast}

@@ -682,6 +682,7 @@ test("Nubi 2.0 research flow, anti-hallucination gate, axe WCAG audit, and respo
       binaryCommand: "",
       defaultModel: "audit-model",
     });
+    await rpc("probe_provider", { id: "lm-studio" });
     const room = await rpc("personal_room");
     const agents = await rpc("list_agents");
     const lead = agents.find((a: { id: string }) => a.id === room.agentIds[0]);
@@ -789,3 +790,163 @@ test("Nubi 2.0 research flow, anti-hallucination gate, axe WCAG audit, and respo
     }
   }
 });
+
+test("manual usability regressions: P4 draft preservation, P5 HTTP 402 zero-retry, P3 isolation, and P6 routines/workflows", async ({ page }) => {
+  test.slow();
+  const rpc = client(page.request);
+  let llmHits = 0;
+  const billingServer = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      if (req.url?.endsWith("/models")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "billing-test-model" }] }));
+        return;
+      }
+      llmHits += 1;
+      res.writeHead(402, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "Insufficient credits. Please add credits to continue." } }));
+    });
+  });
+  await new Promise<void>((resolve) => billingServer.listen(0, "127.0.0.1", resolve));
+  const billingPort = (billingServer.address() as { port: number }).port;
+
+  const origProvider = (await rpc("list_providers")).find((p: { id: string }) => p.id === "lm-studio");
+  const room = await rpc("personal_room");
+  const agents = await rpc("list_agents");
+  const lead = agents.find((a: { id: string }) => a.id === room.agentIds[0]);
+  const origLead = lead ? { ...lead } : null;
+  let createdScheduleId: string | null = null;
+  let createdWorkflowId: string | null = null;
+
+  try {
+    await rpc("update_provider", {
+      id: "lm-studio",
+      authMode: "local_no_auth",
+      enabled: true,
+      baseUrl: `http://127.0.0.1:${billingPort}`,
+      binaryCommand: "",
+      defaultModel: "billing-test-model",
+    });
+    await rpc("probe_provider", { id: "lm-studio" });
+    if (lead) {
+      await rpc("update_agent", {
+        id: lead.id,
+        input: {
+          ...lead,
+          providerId: "lm-studio",
+          model: "",
+          inheritProviderModel: true,
+        },
+      });
+    }
+
+    // P4: simulate a failed send_room_message and confirm Home preserves draft text & shows alert.
+    const failRoute = async (route: import("@playwright/test").Route) => {
+      const postData = route.request().postData() || "";
+      if (postData.includes('"send_room_message"')) {
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ ok: false, error: "Gateway unavailable for E2E draft check" }),
+        });
+        return;
+      }
+      await route.continue();
+    };
+    await page.route("**/api/rpc", failRoute);
+    await page.reload();
+    await expect(page.getByTestId("sanctuary-welcome")).toBeVisible();
+    const preservedPrompt = "Texto que nao pode sumir se o envio falhar";
+    await page.getByTestId("chat-composer-input").fill(preservedPrompt);
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("home-send-error")).toBeVisible();
+    await expect(page.getByTestId("chat-composer-input")).toHaveValue(preservedPrompt);
+    await page.unroute("**/api/rpc", failRoute);
+
+    // P5: send a real goal against the local HTTP 402 server -> exactly 1 request, clear error & Open Providers action.
+    llmHits = 0;
+    await page.getByTestId("chat-composer-input").fill("Crie o arquivo teste_402.md com notas");
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("nubi-workspace-panel")).toBeVisible();
+    await expect(page.getByTestId("workspace-turn-error")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId("workspace-turn-error")).toContainText(/402|créditos|credits/i);
+    await expect(page.getByTestId("workspace-turn-error")).toContainText(/sem novas tentativas|no (?:automatic )?retries|without retrying/i);
+    await expect(page.getByTestId("btn-open-providers-from-error")).toBeVisible();
+    await page.waitForTimeout(400);
+    expect(llmHits, "HTTP 402 must never retry or issue redundant calls").toBe(1);
+
+    // P3: clicking New Task returns to a clean Home with no leaked approvals or active goal errors.
+    await page.getByRole("button", { name: /Nova tarefa|New task/i }).click();
+    await expect(page.getByTestId("sanctuary-welcome")).toBeVisible();
+    await page.getByTestId("nav-workspace-view").click();
+    await expect(page.getByTestId("workspace-approvals")).toHaveCount(0);
+    await expect(page.getByTestId("workspace-turn-error")).toHaveCount(0);
+    await expect(page.getByTestId("btn-workspace-pause")).toBeDisabled();
+
+    // P6: create both a schedule and a workflow via RPC, confirm both appear in Routines, and Edit jumps to Builder.
+    if (lead) {
+      const sched = await rpc("create_schedule", {
+        name: "E2E Morning Digest",
+        cronExpr: "0 9 * * *",
+        intervalSeconds: 86400,
+        agentId: lead.id,
+        roomId: room.id,
+        prompt: "Resumo diario E2E",
+        proactive: false,
+      });
+      createdScheduleId = sched.id;
+      const wf = await rpc("create_workflow", {
+        name: "E2E Visual Flow",
+        description: "Fluxo E2E para checar unificacao",
+        goal: "Gerar resumo E2E",
+        triggerKind: "manual",
+        roomId: room.id,
+        steps: [
+          {
+            id: "step-1",
+            name: "Resumo",
+            kind: "notify",
+            agentId: lead.id,
+            instructions: "Emitir notificacao E2E",
+          },
+        ],
+        enabled: true,
+        proactive: false,
+      });
+      createdWorkflowId = wf.id;
+
+      await page.getByTestId("nav-routines-view").click();
+      await expect(page.getByTestId("routines-sanctuary-panel")).toBeVisible();
+      await expect(page.getByTestId("routines-sanctuary-panel")).toContainText("E2E Morning Digest");
+      await expect(page.getByTestId("routines-workflows-section")).toContainText("E2E Visual Flow");
+
+      const wfCard = page.locator(".nubi2-routine-card", { hasText: "E2E Visual Flow" });
+      await wfCard.getByRole("button", { name: /Editar|Edit/i }).click();
+      await expect(page.getByTestId("tab-automations-builder")).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByTestId("workflow-name-input")).toHaveValue("E2E Visual Flow");
+    }
+  } finally {
+    billingServer.close();
+    if (createdScheduleId) {
+      await rpc("delete_schedule", { id: createdScheduleId }).catch(() => {});
+    }
+    if (createdWorkflowId) {
+      await rpc("delete_workflow", { id: createdWorkflowId }).catch(() => {});
+    }
+    if (origLead) {
+      await rpc("update_agent", { id: origLead.id, input: origLead }).catch(() => {});
+    }
+    if (origProvider) {
+      await rpc("update_provider", {
+        id: origProvider.id,
+        authMode: origProvider.authMode,
+        enabled: origProvider.enabled,
+        baseUrl: origProvider.baseUrl,
+        binaryCommand: origProvider.binaryCommand,
+        defaultModel: origProvider.defaultModel,
+      }).catch(() => {});
+    }
+  }
+});
+

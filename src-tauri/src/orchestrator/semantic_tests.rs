@@ -138,6 +138,7 @@ async fn run(
         0,
         &cancel,
         &|_| {},
+        None,
     )
     .await
 }
@@ -389,7 +390,7 @@ async fn an_unreachable_interpreter_degrades_visibly_instead_of_silently() {
     let (core, agent, provider, _script, _tmp) = harness(
         &["write_file"],
         vec![
-            Err(401),
+            Err(409),
             Ok(plan(json!([
                 {"action": "write_file", "purpose": "Save", "satisfies": ["floor-0"]}
             ]))),

@@ -575,107 +575,116 @@ pub fn plan_request(message: &str) -> CoordinationPlan {
     }
 }
 
-fn is_ready_candidate(p: &ProviderConfig) -> bool {
-    p.enabled && (p.last_status == "ready" || p.has_secret)
-}
-
-fn is_explicitly_usable(p: &ProviderConfig) -> bool {
-    p.enabled
-        && !matches!(p.last_status.as_str(), "offline" | "needs_auth" | "error")
-        && (p.last_status == "ready"
-            || p.has_secret
-            || p.auth_mode == "local_no_auth"
-            || p.last_status == "unverified")
+fn is_verified_ready(p: &ProviderConfig) -> bool {
+    p.enabled && p.last_status == "ready" && !p.default_model.trim().is_empty()
 }
 
 impl NubiCore {
-    /// Selects the best ready provider/model for the current turn, honoring an
-    /// explicitly usable provider configured on the agent and failing over
-    /// seamlessly when `provider_id == "auto"` or the configured one is offline.
+    /// Resolves the provider/model using a default general plan.
+    pub fn resolve_agent_provider(
+        &self,
+        agent: &AgentProfile,
+    ) -> NubiResult<(ProviderConfig, String)> {
+        self.resolve_turn_provider(agent, &plan_request(""))
+    }
+
+    /// Resolves the provider/model for the current turn without silently switching
+    /// away from an explicit provider or picking unverified/paid models behind the user's back.
     pub fn resolve_turn_provider(
         &self,
         agent: &AgentProfile,
-        plan: &CoordinationPlan,
+        _plan: &CoordinationPlan,
     ) -> NubiResult<(ProviderConfig, String)> {
         let providers = self.db.list_providers(|k| self.vault.has_secret(k))?;
 
         if agent.provider_id != "auto" {
-            if let Some(configured) = providers.iter().find(|p| p.id == agent.provider_id) {
-                if is_explicitly_usable(configured) {
-                    let model = if !agent.model.trim().is_empty() {
-                        agent.model.clone()
-                    } else {
-                        configured.default_model.clone()
-                    };
-                    return Ok((configured.clone(), model));
-                }
-            }
-        }
-
-        let preference: &[&str] = match plan.purpose.as_str() {
-            "coding_tools" => &[
-                "openai-codex",
-                "claude-code",
-                "gemini",
-                "opencode",
-                "cursor",
-                "openai-compatible",
-                "ollama",
-                "lm-studio",
-            ],
-            "creative" => &[
-                "claude-code",
-                "gemini",
-                "openai-codex",
-                "openai-compatible",
-                "ollama",
-                "lm-studio",
-            ],
-            _ => &[
-                "gemini",
-                "ollama",
-                "lm-studio",
-                "openai-codex",
-                "claude-code",
-                "openai-compatible",
-                "grok",
-            ],
-        };
-
-        for preferred_id in preference {
-            if let Some(found) = providers
+            let configured = providers
                 .iter()
-                .find(|p| p.id == *preferred_id && is_ready_candidate(p))
+                .find(|p| p.id == agent.provider_id)
+                .ok_or_else(|| {
+                    NubiError::Provider(format!(
+                        "Configured provider '{}' was not found. Select a valid provider in AI Providers.",
+                        agent.provider_id
+                    ))
+                })?;
+            if !configured.enabled {
+                return Err(NubiError::Provider(format!(
+                    "{} is disabled. Enable it or choose another provider in AI Providers.",
+                    configured.display_name
+                )));
+            }
+            match configured.last_status.as_str() {
+                "billing_required" => {
+                    return Err(NubiError::Provider(format!(
+                        "{} requires credits or billing (HTTP 402). Pick a free or available model, or add credits in AI Providers.",
+                        configured.display_name
+                    )));
+                }
+                "blocked" => {
+                    return Err(NubiError::Provider(format!(
+                        "The configured model on {} is blocked or unavailable for this account (HTTP 403). Choose an allowed model in AI Providers.",
+                        configured.display_name
+                    )));
+                }
+                "offline" => {
+                    return Err(NubiError::Provider(format!(
+                        "{} is offline. Check the local server or connection in AI Providers (Nubi will not switch providers silently).",
+                        configured.display_name
+                    )));
+                }
+                "needs_auth" => {
+                    return Err(NubiError::Provider(format!(
+                        "{} needs valid authentication. Check your API key or CLI login in AI Providers.",
+                        configured.display_name
+                    )));
+                }
+                _ => {}
+            }
+            if configured.auth_mode == "api_key" && !configured.has_secret {
+                return Err(NubiError::Provider(format!(
+                    "{} needs an API key. Add one in AI Providers.",
+                    configured.display_name
+                )));
+            }
+            let effective_model = if agent.inherit_provider_model || agent.model.trim().is_empty() {
+                configured.default_model.trim().to_string()
+            } else {
+                agent.model.trim().to_string()
+            };
+            if effective_model.is_empty() {
+                return Err(NubiError::Provider(format!(
+                    "No model is configured for {}. Choose a model in AI Providers.",
+                    configured.display_name
+                )));
+            }
+            return Ok((configured.clone(), effective_model));
+        }
+
+        // Auto mode: honor explicit default_provider_id first if it is verified ready.
+        if let Some(default_id) = self.db.get_setting("default_provider_id").ok().flatten() {
+            if let Some(preferred) = providers
+                .iter()
+                .find(|p| p.id == default_id && is_verified_ready(p))
             {
-                return Ok((found.clone(), found.default_model.clone()));
+                return Ok((preferred.clone(), preferred.default_model.trim().to_string()));
             }
         }
 
-        if let Some(any_ready) = providers.iter().find(|p| is_ready_candidate(p)) {
-            return Ok((any_ready.clone(), any_ready.default_model.clone()));
-        }
-
+        // Next prefer free local runtimes that are genuinely verified ready.
         if let Some(local) = providers
             .iter()
-            .find(|p| p.enabled && p.auth_mode == "local_no_auth" && p.last_status != "offline")
+            .find(|p| p.auth_mode == "local_no_auth" && is_verified_ready(p))
         {
-            return Ok((local.clone(), local.default_model.clone()));
+            return Ok((local.clone(), local.default_model.trim().to_string()));
         }
 
-        if agent.provider_id != "auto" {
-            let fallback = self
-                .db
-                .get_provider(&agent.provider_id, |k| self.vault.has_secret(k))?;
-            let model = if !agent.model.trim().is_empty() {
-                agent.model.clone()
-            } else {
-                fallback.default_model.clone()
-            };
-            return Ok((fallback, model));
+        // Finally fall back only to a provider explicitly verified ready by the user.
+        if let Some(ready) = providers.iter().find(|p| is_verified_ready(p)) {
+            return Ok((ready.clone(), ready.default_model.trim().to_string()));
         }
 
         Err(NubiError::Provider(
-            "No AI connection is ready yet. Connect an AI in one click to wake Nubi up.".into(),
+            "No AI connection is ready yet. Connect and verify an AI provider in AI Providers or Quick Connect.".into(),
         ))
     }
 
@@ -711,7 +720,12 @@ impl NubiCore {
             avatar_variant: agent.avatar_variant.clone(),
             accent_color: agent.accent_color.clone(),
             provider_id: agent.provider_id.clone(),
-            model: agent.model.clone(),
+            model: if agent.inherit_provider_model {
+                String::new()
+            } else {
+                agent.model.clone()
+            },
+            inherit_provider_model: Some(agent.inherit_provider_model),
             autonomy_level: agent.autonomy_level.clone(),
             allowed_tools: tools,
             avatar_accessory: agent.avatar_accessory.clone(),
@@ -808,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn resolves_auto_provider_failover_and_preserves_explicit_local() {
+    fn resolves_auto_provider_and_never_silently_fails_over_explicit_provider() {
         std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
         let tmp = tempfile::tempdir().unwrap();
         let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
@@ -826,22 +840,24 @@ mod tests {
                 idle_timeout_secs: None,
             })
             .unwrap();
+        core.vault.set_secret("provider:gemini", "test-key").unwrap();
         core.db.update_provider_health("gemini", "ready").unwrap();
 
         let mut auto_agent = core.db.test_agent(&core.workspaces);
         auto_agent.provider_id = "auto".into();
         auto_agent.model.clear();
+        auto_agent.inherit_provider_model = true;
         let plan = plan_request("Pesquise sobre café especial");
         let (picked, model) = core.resolve_turn_provider(&auto_agent, &plan).unwrap();
         assert_eq!(picked.id, "gemini");
         assert_eq!(model, "gemini-2.5-flash");
 
-        // Fail over from offline explicit provider to ready provider.
+        // Explicit offline provider MUST return an explicit error instead of silently using gemini.
         core.db.update_provider_health("ollama", "offline").unwrap();
         let mut offline_agent = auto_agent.clone();
         offline_agent.provider_id = "ollama".into();
-        let (picked, _) = core.resolve_turn_provider(&offline_agent, &plan).unwrap();
-        assert_eq!(picked.id, "gemini");
+        let offline_err = core.resolve_turn_provider(&offline_agent, &plan).unwrap_err();
+        assert!(offline_err.to_string().contains("offline"));
 
         // Preserve explicit enabled local_no_auth provider even when unverified.
         core.db
@@ -861,9 +877,17 @@ mod tests {
             .unwrap();
         let mut local_agent = auto_agent;
         local_agent.provider_id = "lm-studio".into();
-        local_agent.model = "fixture-model".into();
+        local_agent.inherit_provider_model = true;
+        local_agent.model = "stale-model".into();
         let (picked, model) = core.resolve_turn_provider(&local_agent, &plan).unwrap();
         assert_eq!(picked.id, "lm-studio");
         assert_eq!(model, "fixture-model");
+
+        // Explicit custom model overrides provider default.
+        local_agent.inherit_provider_model = false;
+        local_agent.model = "custom-pinned-model".into();
+        let (picked, model) = core.resolve_turn_provider(&local_agent, &plan).unwrap();
+        assert_eq!(picked.id, "lm-studio");
+        assert_eq!(model, "custom-pinned-model");
     }
 }

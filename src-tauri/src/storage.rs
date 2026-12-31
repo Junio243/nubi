@@ -426,8 +426,72 @@ impl Database {
         Self::add_column_if_missing(&conn, "providers", "idle_timeout_secs", "INTEGER NOT NULL DEFAULT 120")?;
         Self::add_column_if_missing(&conn, "agents", "avatar_accessory", "TEXT NOT NULL DEFAULT 'none'")?;
         Self::add_column_if_missing(&conn, "agents", "avatar_eyes", "TEXT NOT NULL DEFAULT 'round'")?;
+        Self::add_column_if_missing(&conn, "agents", "inherit_provider_model", "INTEGER NOT NULL DEFAULT 1")?;
         Self::add_column_if_missing(&conn, "cognitive_memories", "embedding_json", "TEXT")?;
         Self::add_column_if_missing(&conn, "cognitive_memories", "embedding_source", "TEXT")?;
+        Self::add_column_if_missing(&conn, "permission_requests", "room_id", "TEXT")?;
+        Self::add_column_if_missing(&conn, "permission_requests", "goal_id", "TEXT")?;
+
+        let inheritance_migrated = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='agent_model_inheritance_v1'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if inheritance_migrated.as_deref() != Some("1") {
+            let personal_agent_id: Option<String> = conn
+                .query_row(
+                    "SELECT r.agent_ids_json
+                     FROM app_settings s
+                     JOIN rooms r ON r.id = s.value
+                     WHERE s.key='personal_room'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                .and_then(|ids| ids.into_iter().next());
+            let tx = conn.unchecked_transaction()?;
+            // Preserve explicit custom models; only mark agents inheriting when their stored
+            // model is empty, on 'auto', matches the provider's current default, or (for the
+            // personal agent) matches a known factory-seeded default copied by older builds.
+            tx.execute(
+                "UPDATE agents SET inherit_provider_model = 0",
+                [],
+            )?;
+            tx.execute(
+                "UPDATE agents
+                 SET inherit_provider_model = 1, model = ''
+                 WHERE TRIM(model) = ''
+                    OR provider_id = 'auto'
+                    OR TRIM(model) = COALESCE(
+                        (SELECT TRIM(p.default_model) FROM providers p WHERE p.id = agents.provider_id),
+                        ''
+                    )",
+                [],
+            )?;
+            if let Some(pid) = personal_agent_id {
+                tx.execute(
+                    "UPDATE agents
+                     SET inherit_provider_model = 1, model = ''
+                     WHERE id = ?1
+                       AND TRIM(model) IN (
+                           'codex-mini-latest', 'claude-sonnet-4-20250514', 'gemini-2.5-flash',
+                           'grok-4.7', 'hermes-3-llama-3.1-8b', 'opencode-default', 'glm-4.5',
+                           'gpt-4o', 'cursor-default', 'llama3.2', 'local-model', 'gpt-4o-mini',
+                           'kimi-k2.5', 'antigravity-default'
+                       )",
+                    params![pid],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('agent_model_inheritance_v1', '1')
+                 ON CONFLICT(key) DO UPDATE SET value='1'",
+                [],
+            )?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -813,14 +877,27 @@ impl Database {
     pub fn list_agents(&self) -> NubiResult<Vec<AgentProfile>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model,
-                    workspace_path, autonomy_level, allowed_tools_json, status, created_at, updated_at,
-                    avatar_accessory, avatar_eyes
-             FROM agents ORDER BY created_at ASC",
+            "SELECT a.id, a.name, a.role, a.personality, a.avatar_variant, a.accent_color, a.mood, a.provider_id, a.model,
+                    a.workspace_path, a.autonomy_level, a.allowed_tools_json, a.status, a.created_at, a.updated_at,
+                    a.avatar_accessory, a.avatar_eyes, a.inherit_provider_model, p.default_model
+             FROM agents a
+             LEFT JOIN providers p ON p.id = a.provider_id
+             ORDER BY a.created_at ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             let tools_raw: String = row.get(11)?;
             let allowed_tools: Vec<String> = serde_json::from_str(&tools_raw).unwrap_or_default();
+            let raw_model: String = row.get(8)?;
+            let inherit_provider_model = row.get::<_, i64>(17).unwrap_or(1) != 0;
+            let provider_default: Option<String> = row.get(18).ok();
+            let effective_model = if inherit_provider_model {
+                provider_default
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| raw_model.clone())
+            } else {
+                raw_model
+            };
             Ok(AgentProfile {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -830,7 +907,8 @@ impl Database {
                 accent_color: row.get(5)?,
                 mood: row.get(6)?,
                 provider_id: row.get(7)?,
-                model: row.get(8)?,
+                model: effective_model,
+                inherit_provider_model,
                 workspace_path: row.get(9)?,
                 autonomy_level: row.get(10)?,
                 allowed_tools,
@@ -875,6 +953,44 @@ impl Database {
         self.insert_agent(input, workspaces, Some(nickname))
     }
 
+    fn resolve_agent_model_storage(
+        conn: &Connection,
+        provider_id: &str,
+        raw_model: &str,
+        inherit_hint: Option<bool>,
+    ) -> (i64, String) {
+        let trimmed = raw_model.trim();
+        match inherit_hint {
+            Some(true) => (1, String::new()),
+            Some(false) => {
+                if trimmed.is_empty() {
+                    (1, String::new())
+                } else {
+                    (0, trimmed.to_string())
+                }
+            }
+            None => {
+                let provider_default = conn
+                    .query_row(
+                        "SELECT default_model FROM providers WHERE id=?1",
+                        params![provider_id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                let matches_default = provider_default
+                    .as_deref()
+                    .is_some_and(|d| d.trim() == trimmed);
+                if trimmed.is_empty() || provider_id == "auto" || matches_default {
+                    (1, String::new())
+                } else {
+                    (0, trimmed.to_string())
+                }
+            }
+        }
+    }
+
     fn insert_agent(
         &self,
         input: CreateAgentInput,
@@ -896,11 +1012,17 @@ impl Database {
             if first.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM agents)", [], |r| r.get::<_, bool>(0))? {
                 return Err(NubiError::Validation("Setup already completed".into()));
             }
+            let (inherit_flag, stored_model) = Self::resolve_agent_model_storage(
+                &tx,
+                &input.provider_id,
+                &input.model,
+                input.inherit_provider_model,
+            );
             let ws = workspaces.provision_agent_workspace(&id, input.name.trim())?;
             tx.execute(
                 "INSERT INTO agents
-                 (id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model, workspace_path, autonomy_level, allowed_tools_json, status, avatar_accessory, avatar_eyes, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'happy', ?7, ?8, ?9, ?10, ?11, 'idle', ?12, ?13, ?14, ?14)",
+                 (id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model, inherit_provider_model, workspace_path, autonomy_level, allowed_tools_json, status, avatar_accessory, avatar_eyes, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'happy', ?7, ?8, ?9, ?10, ?11, ?12, 'idle', ?13, ?14, ?15, ?15)",
                 params![
                     id,
                     input.name.trim(),
@@ -909,7 +1031,8 @@ impl Database {
                     input.avatar_variant,
                     input.accent_color,
                     input.provider_id,
-                    input.model.trim(),
+                    stored_model,
+                    inherit_flag,
                     ws.to_string_lossy().to_string(),
                     input.autonomy_level,
                     tools_json,
@@ -956,10 +1079,16 @@ impl Database {
         let eyes = avatar_choice(&input.avatar_eyes, "round");
         {
             let conn = self.conn.lock().unwrap();
+            let (inherit_flag, stored_model) = Self::resolve_agent_model_storage(
+                &conn,
+                &input.provider_id,
+                &input.model,
+                input.inherit_provider_model,
+            );
             conn.execute(
                 "UPDATE agents SET name=?2, role=?3, personality=?4, avatar_variant=?5, accent_color=?6,
-                 provider_id=?7, model=?8, autonomy_level=?9, allowed_tools_json=?10, avatar_accessory=?11,
-                 avatar_eyes=?12, updated_at=?13
+                 provider_id=?7, model=?8, inherit_provider_model=?9, autonomy_level=?10, allowed_tools_json=?11, avatar_accessory=?12,
+                 avatar_eyes=?13, updated_at=?14
                  WHERE id=?1",
                 params![
                     id,
@@ -969,7 +1098,8 @@ impl Database {
                     input.avatar_variant,
                     input.accent_color,
                     input.provider_id,
-                    input.model.trim(),
+                    stored_model,
+                    inherit_flag,
                     input.autonomy_level,
                     tools_json,
                     accessory,
@@ -1040,6 +1170,43 @@ impl Database {
 
     pub fn update_provider(&self, input: &UpdateProviderInput) -> NubiResult<()> {
         let conn = self.conn.lock().unwrap();
+        let prev: Option<(String, String, String, String, i64, String)> = conn
+            .query_row(
+                "SELECT auth_mode, base_url, binary_command, default_model, enabled, last_status
+                 FROM providers WHERE id=?1",
+                params![input.id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let new_status = if let Some((auth_mode, base_url, binary_command, default_model, _enabled, last_status)) = prev {
+            let secret_changed = input.api_secret.as_deref().is_some_and(|s| !s.trim().is_empty());
+            let endpoint_changed = auth_mode != input.auth_mode
+                || base_url.trim() != input.base_url.trim()
+                || binary_command.trim() != input.binary_command.trim()
+                || secret_changed
+                || !input.enabled;
+            let model_changed = default_model.trim() != input.default_model.trim();
+            if endpoint_changed {
+                "unverified".to_string()
+            } else if model_changed
+                && matches!(last_status.as_str(), "billing_required" | "blocked" | "error")
+            {
+                "unverified".to_string()
+            } else {
+                last_status
+            }
+        } else {
+            "unverified".to_string()
+        };
         if let Some(idle_timeout) = input.idle_timeout_secs {
             conn.execute(
                 "UPDATE providers SET idle_timeout_secs=?2 WHERE id=?1",
@@ -1047,7 +1214,7 @@ impl Database {
             )?;
         }
         conn.execute(
-            "UPDATE providers SET auth_mode=?2, base_url=?3, binary_command=?4, default_model=?5, enabled=?6
+            "UPDATE providers SET auth_mode=?2, base_url=?3, binary_command=?4, default_model=?5, enabled=?6, last_status=?7
              WHERE id=?1",
             params![
                 input.id,
@@ -1055,7 +1222,8 @@ impl Database {
                 input.base_url.trim(),
                 input.binary_command.trim(),
                 input.default_model.trim(),
-                if input.enabled { 1 } else { 0 }
+                if input.enabled { 1 } else { 0 },
+                new_status
             ],
         )?;
         Ok(())
@@ -1994,14 +2162,28 @@ impl Database {
         target: &str,
         reason: &str,
     ) -> NubiResult<PermissionRequest> {
+        self.create_permission_request_scoped(agent_id, agent_name, scope, target, reason, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_permission_request_scoped(
+        &self,
+        agent_id: &str,
+        agent_name: &str,
+        scope: &str,
+        target: &str,
+        reason: &str,
+        room_id: Option<&str>,
+        goal_id: Option<&str>,
+    ) -> NubiResult<PermissionRequest> {
         let id = format!("perm-{}", &Uuid::new_v4().to_string()[..8]);
         let now = Utc::now().to_rfc3339();
         {
             let conn = self.conn.lock().unwrap();
             conn.execute(
-                "INSERT INTO permission_requests (id, agent_id, agent_name, scope, target, reason, status, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
-                params![id, agent_id, agent_name, scope, target, reason, now],
+                "INSERT INTO permission_requests (id, agent_id, agent_name, room_id, goal_id, scope, target, reason, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9)",
+                params![id, agent_id, agent_name, room_id, goal_id, scope, target, reason, now],
             )?;
         }
         self.push_notification(
@@ -2013,6 +2195,8 @@ impl Database {
             id,
             agent_id: agent_id.into(),
             agent_name: agent_name.into(),
+            room_id: room_id.map(ToString::to_string),
+            goal_id: goal_id.map(ToString::to_string),
             scope: scope.into(),
             target: target.into(),
             reason: reason.into(),
@@ -2020,6 +2204,21 @@ impl Database {
             created_at: now,
             resolved_at: None,
         })
+    }
+
+    pub fn resolve_pending_permissions_for_goal(
+        &self,
+        goal_id: &str,
+        new_status: &str,
+    ) -> NubiResult<usize> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE permission_requests SET status=?2, resolved_at=?3
+             WHERE goal_id=?1 AND status='pending'",
+            params![goal_id, new_status, now],
+        )?;
+        Ok(changed)
     }
 
     pub fn approval_state(&self, id: &str) -> NubiResult<String> {
@@ -2063,25 +2262,222 @@ impl Database {
     }
 
     pub fn list_permission_requests(&self) -> NubiResult<Vec<PermissionRequest>> {
+        self.list_permission_requests_scoped(None, None, None)
+    }
+
+    pub fn list_permission_requests_scoped(
+        &self,
+        room_id: Option<&str>,
+        agent_id: Option<&str>,
+        goal_id: Option<&str>,
+    ) -> NubiResult<Vec<PermissionRequest>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, agent_id, agent_name, scope, target, reason, status, created_at, resolved_at
-             FROM permission_requests ORDER BY created_at DESC LIMIT 100",
+            "SELECT id, agent_id, agent_name, room_id, goal_id, scope, target, reason, status, created_at, resolved_at
+             FROM permission_requests
+             WHERE (?1 IS NULL OR room_id = ?1)
+               AND (?2 IS NULL OR agent_id = ?2)
+               AND (?3 IS NULL OR goal_id = ?3)
+             ORDER BY created_at DESC LIMIT 100",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params![room_id, agent_id, goal_id], |row| {
             Ok(PermissionRequest {
                 id: row.get(0)?,
                 agent_id: row.get(1)?,
                 agent_name: row.get(2)?,
-                scope: row.get(3)?,
-                target: row.get(4)?,
-                reason: row.get(5)?,
-                status: row.get(6)?,
-                created_at: row.get(7)?,
-                resolved_at: row.get(8)?,
+                room_id: row.get(3)?,
+                goal_id: row.get(4)?,
+                scope: row.get(5)?,
+                target: row.get(6)?,
+                reason: row.get(7)?,
+                status: row.get(8)?,
+                created_at: row.get(9)?,
+                resolved_at: row.get(10)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Atomically returns the existing personal room/agent or creates one under the DB mutex.
+    /// Prevents concurrent calls from creating duplicate personal Nubi agents, and repairs a
+    /// missing or dangling `personal_room` setting by reusing an existing personal agent/room.
+    pub fn ensure_personal_room_atomic(
+        &self,
+        workspaces: &WorkspaceManager,
+        provider_id: &str,
+        allowed_tools: &[String],
+    ) -> NubiResult<(ChatRoom, bool)> {
+        let now = Utc::now().to_rfc3339();
+        let tools_json = serde_json::to_string(allowed_tools)?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let load_room = |tx: &rusqlite::Transaction<'_>, room_id: &str| -> NubiResult<Option<ChatRoom>> {
+            let row = tx
+                .query_row(
+                    "SELECT id, title, kind, goal, agent_ids_json, created_at, updated_at
+                     FROM rooms WHERE id=?1",
+                    params![room_id],
+                    |r| {
+                        let ids_raw: String = r.get(4)?;
+                        Ok(ChatRoom {
+                            id: r.get(0)?,
+                            title: r.get(1)?,
+                            kind: r.get(2)?,
+                            goal: r.get(3)?,
+                            agent_ids: serde_json::from_str(&ids_raw).unwrap_or_default(),
+                            created_at: r.get(5)?,
+                            updated_at: r.get(6)?,
+                        })
+                    },
+                )
+                .optional()?;
+            if let Some(room) = row {
+                let first_exists = room.agent_ids.first().is_some_and(|aid| {
+                    tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1)",
+                        params![aid],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap_or(false)
+                });
+                if first_exists {
+                    return Ok(Some(room));
+                }
+            }
+            Ok(None)
+        };
+
+        // 1. Existing valid `personal_room` setting.
+        if let Some(id) = tx
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='personal_room'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            if let Some(room) = load_room(&tx, &id)? {
+                tx.commit()?;
+                return Ok((room, false));
+            }
+        }
+
+        // 2. Existing direct personal room whose primary agent still exists.
+        let direct_rooms: Vec<ChatRoom> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, title, kind, goal, agent_ids_json, created_at, updated_at
+                 FROM rooms WHERE kind='direct' ORDER BY created_at ASC",
+            )?;
+            let mapped = stmt.query_map([], |r| {
+                let ids_raw: String = r.get(4)?;
+                Ok(ChatRoom {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    kind: r.get(2)?,
+                    goal: r.get(3)?,
+                    agent_ids: serde_json::from_str(&ids_raw).unwrap_or_default(),
+                    created_at: r.get(5)?,
+                    updated_at: r.get(6)?,
+                })
+            })?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut fallback_single_direct: Option<ChatRoom> = None;
+        for candidate in &direct_rooms {
+            let Some(aid) = candidate.agent_ids.first() else {
+                continue;
+            };
+            let agent_meta: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT name, role, avatar_variant FROM agents WHERE id=?1",
+                    params![aid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((name, role, variant)) = agent_meta else {
+                continue;
+            };
+            let is_personal = name.eq_ignore_ascii_case("Nubi")
+                || role.eq_ignore_ascii_case("Personal assistant")
+                || variant == "nubi-core";
+            if is_personal {
+                tx.execute(
+                    "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('personal_room', ?1)",
+                    params![candidate.id],
+                )?;
+                tx.commit()?;
+                return Ok((candidate.clone(), false));
+            }
+            if direct_rooms.len() == 1 {
+                fallback_single_direct = Some(candidate.clone());
+            }
+        }
+        if let Some(room) = fallback_single_direct {
+            tx.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('personal_room', ?1)",
+                params![room.id],
+            )?;
+            tx.commit()?;
+            return Ok((room, false));
+        }
+
+        // 3. Existing personal agent without a valid room (reuse agent, never duplicate it).
+        let existing_agent_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM agents
+                 WHERE LOWER(name) = 'nubi'
+                    AND (LOWER(role) = 'personal assistant' OR avatar_variant = 'nubi-core')
+                 ORDER BY created_at ASC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let agent_id = if let Some(aid) = existing_agent_id {
+            aid
+        } else {
+            let aid = format!("agent-{}", &Uuid::new_v4().to_string()[..8]);
+            let ws = workspaces.provision_agent_workspace(&aid, "Nubi")?;
+            tx.execute(
+                "INSERT INTO agents
+                 (id, name, role, personality, avatar_variant, accent_color, mood, provider_id, model, inherit_provider_model, workspace_path, autonomy_level, allowed_tools_json, status, avatar_accessory, avatar_eyes, created_at, updated_at)
+                 VALUES (?1, 'Nubi', 'Personal assistant', 'Warm, clear, proactive coordinator. Never ask the user to manually configure agents, models, or tools. Ask for clarification only when details are missing.', 'nubi-core', '#8B76F6', 'happy', ?2, '', 1, ?3, 'balanced', ?4, 'idle', 'antenna', 'round', ?5, ?5)",
+                params![
+                    aid,
+                    provider_id,
+                    ws.to_string_lossy().to_string(),
+                    tools_json,
+                    now
+                ],
+            )?;
+            aid
+        };
+
+        let room_id = format!("room-{}", &Uuid::new_v4().to_string()[..8]);
+        let agent_ids = vec![agent_id];
+        let ids_json = serde_json::to_string(&agent_ids)?;
+        tx.execute(
+            "INSERT INTO rooms (id, title, kind, goal, agent_ids_json, created_at, updated_at)
+             VALUES (?1, 'Nubi', 'direct', '', ?2, ?3, ?3)",
+            params![room_id, ids_json, now],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('personal_room', ?1)",
+            params![room_id],
+        )?;
+        tx.commit()?;
+        Ok((
+            ChatRoom {
+                id: room_id,
+                title: "Nubi".into(),
+                kind: "direct".into(),
+                goal: String::new(),
+                agent_ids,
+                created_at: now.clone(),
+                updated_at: now,
+            },
+            true,
+        ))
     }
 
     pub fn record_token_usage(

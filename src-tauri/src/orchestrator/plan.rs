@@ -976,6 +976,7 @@ mod tests {
             mood: "happy".into(),
             provider_id: "local".into(),
             model: "unused".into(),
+            inherit_provider_model: false,
             workspace_path: ".".into(),
             autonomy_level: "balanced".into(),
             allowed_tools: tools.iter().map(|t| t.to_string()).collect(),

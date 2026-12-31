@@ -13,6 +13,7 @@ export interface AgentProfile {
   avatarEyes?: EyeStyle;
   providerId: string;
   model: string;
+  inheritProviderModel?: boolean;
   workspacePath: string;
   autonomyLevel: "supervised" | "balanced" | "autonomous";
   allowedTools: string[];
@@ -31,6 +32,7 @@ export interface CreateAgentInput {
   avatarEyes?: EyeStyle;
   providerId: string;
   model: string;
+  inheritProviderModel?: boolean;
   autonomyLevel: "supervised" | "balanced" | "autonomous";
   allowedTools: string[];
 }
@@ -58,6 +60,7 @@ export interface ProviderTurnTest {
   model: string;
   reply?: string;
   error?: string;
+  errorCode?: string | null;
   /** The user pressed Stop: not a failure of the provider. */
   stopped?: boolean;
   transport?: string;
@@ -71,6 +74,7 @@ export interface ProviderTurnTest {
 export interface ActiveTurn {
   roomId: string;
   agentId: string;
+  goalId?: string | null;
   elapsedMs: number;
   chars: number;
 }
@@ -111,7 +115,9 @@ export interface RoomMessage {
 
 /** The structured part of a chat message, as the Rust core wrote it. */
 export interface MessageMeta {
+  goalId?: string | null;
   tool?: string;
+  plan?: string;
   phase?: "running" | "approval" | "verified" | "failed";
   approval?: string;
   providerId?: string;
@@ -121,7 +127,9 @@ export interface MessageMeta {
   firstTokenMs?: number;
   truncated?: boolean;
   stopped?: boolean;
+  paused?: boolean;
   error?: boolean;
+  errorCode?: string | null;
   reason?: string;
   actions?: Array<{ action: string; target?: string; title?: string | null }>;
   unparsedActions?: number;
@@ -229,10 +237,12 @@ export interface PermissionRequest {
   id: string;
   agentId: string;
   agentName: string;
+  roomId?: string | null;
+  goalId?: string | null;
   scope: string;
   target: string;
   reason: string;
-  status: "pending" | "approved" | "denied";
+  status: "pending" | "approved" | "denied" | "cancelled" | "expired";
   createdAt: string;
   resolvedAt?: string | null;
 }
@@ -669,6 +679,7 @@ export interface CoordinationPlan {
 export interface CoordinatorPlanEvent {
   roomId: string;
   agentId: string;
+  goalId?: string | null;
   plan: CoordinationPlan;
   providerId: string;
   providerName: string;
@@ -702,6 +713,7 @@ export interface BrowserCitation {
 export interface BrowserActivitySnapshot {
   agentId: string;
   roomId?: string | null;
+  goalId?: string | null;
   action: "search" | "navigate" | "browser" | "inspect" | string;
   status: "loading" | "ready" | "error" | string;
   query?: string;
@@ -721,6 +733,7 @@ export interface BrowserActivitySnapshot {
 export interface WorkspaceStepEvent {
   roomId?: string | null;
   agentId: string;
+  goalId?: string | null;
   phase: "running" | "approval" | "verified" | "failed" | string;
   tool: string;
   label: string;
@@ -731,9 +744,21 @@ export interface WorkspaceStepEvent {
 export interface TerminalOutputEvent {
   agentId: string;
   roomId?: string | null;
+  goalId?: string | null;
   command: string;
   chunk: string;
   stream: "stdout" | "stderr" | "system" | string;
+}
+
+export interface GoalRunSummary {
+  id: string;
+  room?: string;
+  agent?: string;
+  goal: string;
+  status: string;
+  calls?: number;
+  tokens?: number;
+  elapsedMs?: number;
 }
 
 export interface NubiAppearancePrefs {
@@ -748,6 +773,9 @@ export interface NubiAppearancePrefs {
 export interface SanctuarySummary {
   room: ChatRoom | null;
   agent: AgentProfile | null;
+  activeGoalId?: string | null;
+  pausedGoals?: GoalRunSummary[];
+  otherPendingApprovalsCount?: number;
   readyProvidersCount: number;
   activeProviderName?: string | null;
   schedules: ScheduledJob[];

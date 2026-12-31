@@ -14,6 +14,7 @@ import {
   WorkflowStep,
   WorkflowStepKind,
   WorkflowTriggerKind,
+  ScheduledJob,
 } from "../types/nubi";
 import { isEvent, nubiRpc, subscribeNubiEvents } from "../api/bridge";
 import { Locale, t } from "../i18n/translations";
@@ -55,7 +56,10 @@ interface AutomationsPanelProps {
   rooms: ChatRoom[];
   providers: ProviderConfig[];
   initialGoal?: string;
+  initialTab?: TabId;
+  initialWorkflowId?: string | null;
   onClearInitialGoal?: () => void;
+  onClearInitialSelection?: () => void;
   onRefreshCore: () => Promise<void>;
   onOpenCreatorWithPrompt: (prompt: string) => void;
   onNotify: Notify;
@@ -97,18 +101,22 @@ export const AutomationsPanel: React.FC<AutomationsPanelProps> = ({
   rooms,
   providers,
   initialGoal,
+  initialTab,
+  initialWorkflowId,
   onClearInitialGoal,
+  onClearInitialSelection,
   onRefreshCore,
   onOpenCreatorWithPrompt,
   onNotify,
 }) => {
   const tr = t(locale);
-  const [tab, setTab] = useState<TabId>("builder");
+  const [tab, setTab] = useState<TabId>(initialTab ?? "builder");
   const [workflows, setWorkflows] = useState<AutomationWorkflow[]>([]);
   const [runs, setRuns] = useState<WorkflowRunRecord[]>([]);
   const [templates, setTemplates] = useState<ReusableTemplate[]>([]);
+  const [schedulesCount, setSchedulesCount] = useState(0);
 
-  const defaultAgentId = agents[0]?.id ?? "agent-nubi-lead";
+  const defaultAgentId = agents[0]?.id ?? "";
   const defaultRoomId = rooms[0]?.id ?? null;
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -129,6 +137,22 @@ export const AutomationsPanel: React.FC<AutomationsPanelProps> = ({
   >({});
 
   useEffect(() => {
+    if (!defaultAgentId) return;
+    setDraft((prev) => {
+      const needsFix = prev.steps.some((s) => !s.agentId || !agents.some((a) => a.id === s.agentId));
+      if (!needsFix) return prev;
+      return {
+        ...prev,
+        steps: prev.steps.map((s) =>
+          !s.agentId || !agents.some((a) => a.id === s.agentId)
+            ? { ...s, agentId: defaultAgentId }
+            : s,
+        ),
+      };
+    });
+  }, [defaultAgentId, agents]);
+
+  useEffect(() => {
     if (initialGoal && initialGoal.trim()) {
       setNlGoal(initialGoal);
       setTab("builder");
@@ -136,19 +160,39 @@ export const AutomationsPanel: React.FC<AutomationsPanelProps> = ({
     }
   }, [initialGoal, onClearInitialGoal]);
 
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+    if (initialWorkflowId && workflows.length > 0) {
+      const found = workflows.find((w) => w.id === initialWorkflowId);
+      if (found) {
+        selectWorkflow(found);
+        setTab("builder");
+        onClearInitialSelection?.();
+      }
+    } else if (initialTab && !initialWorkflowId) {
+      onClearInitialSelection?.();
+    }
+  }, [initialTab, initialWorkflowId, workflows, onClearInitialSelection]);
+
   const loadAll = useCallback(async () => {
     try {
-      const [wf, rn, tpl] = await Promise.all([
+      const [wf, rn, tpl, sch] = await Promise.all([
         nubiRpc<AutomationWorkflow[]>("list_workflows"),
         nubiRpc<WorkflowRunRecord[]>("list_workflow_runs", { limit: 40 }),
         nubiRpc<ReusableTemplate[]>("list_templates"),
+        nubiRpc<ScheduledJob[]>("list_schedules").catch(() => [] as ScheduledJob[]),
       ]);
       const safeWf = Array.isArray(wf) ? wf : [];
       setWorkflows(safeWf);
       setRuns(Array.isArray(rn) ? rn : []);
       setTemplates(Array.isArray(tpl) ? tpl : []);
+      setSchedulesCount(Array.isArray(sch) ? sch.length : 0);
       if (!selectedId && safeWf.length > 0) {
-        const first = safeWf[0];
+        const first = initialWorkflowId
+          ? safeWf.find((w) => w.id === initialWorkflowId) ?? safeWf[0]
+          : safeWf[0];
         setSelectedId(first.id);
         setDraft({
           name: first.name,
@@ -166,7 +210,7 @@ export const AutomationsPanel: React.FC<AutomationsPanelProps> = ({
     } catch (err) {
       onNotify(String(err), "error");
     }
-  }, [onNotify, selectedId]);
+  }, [onNotify, selectedId, initialWorkflowId]);
 
   useEffect(() => {
     void loadAll();
@@ -179,7 +223,11 @@ export const AutomationsPanel: React.FC<AutomationsPanelProps> = ({
         }));
         return;
       }
-      if (ev.topic === "workflow.updated") {
+      if (
+        ev.topic === "workflow.updated" ||
+        ev.topic === "schedule.updated" ||
+        ev.topic === "schedule.executed"
+      ) {
         void loadAll();
       }
     });
@@ -331,7 +379,7 @@ export const AutomationsPanel: React.FC<AutomationsPanelProps> = ({
         return;
       }
       if (tpl.kind === "agent") {
-        const readyProv = providers.find((p) => p.lastStatus === "ready") ?? providers[0];
+        const readyProv = providers.find((p) => p.enabled && p.lastStatus === "ready");
         await nubiRpc("create_agent", {
           name: String(payload.name ?? tpl.name),
           role: String(payload.role ?? tpl.description),
@@ -340,8 +388,9 @@ export const AutomationsPanel: React.FC<AutomationsPanelProps> = ({
           avatarAccessory: String(payload.avatarAccessory ?? "none"),
           avatarEyes: String(payload.avatarEyes ?? "round"),
           accentColor: String(payload.accentColor ?? tpl.accentColor),
-          providerId: readyProv?.id ?? "ollama",
-          model: readyProv?.defaultModel ?? "llama3.2",
+          providerId: readyProv?.id ?? "auto",
+          model: "",
+          inheritProviderModel: true,
           autonomyLevel: String(payload.autonomyLevel ?? "balanced"),
           allowedTools: Array.isArray(payload.allowedTools)
             ? payload.allowedTools
@@ -453,7 +502,7 @@ export const AutomationsPanel: React.FC<AutomationsPanelProps> = ({
             onClick={() => setTab("classic")}
           >
             <CalendarClock size={14} aria-hidden="true" />
-            {tr.automations.tabClassic}
+            {tr.automations.tabClassic} ({schedulesCount})
           </button>
         </div>
       </div>
@@ -1039,6 +1088,7 @@ export const AutomationsPanel: React.FC<AutomationsPanelProps> = ({
           locale={locale}
           agents={agents}
           rooms={rooms}
+          onRefreshCore={onRefreshCore}
           onNotify={(m) => onNotify(m, "info")}
         />
       )}

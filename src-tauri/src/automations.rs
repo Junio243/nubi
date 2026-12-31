@@ -276,6 +276,7 @@ pub async fn execute_workflow(
                             break;
                         }
                         Err(err @ (NubiError::PermissionDenied(_) | NubiError::Cancelled)) => { abort = true; last_err=err.to_string(); break; }
+                        Err(err) if crate::providers::classify_provider_error(&err).is_some() => { abort = true; last_err = err.to_string(); break; }
                         Err(err) => {
                             last_err = err.to_string();
                         }
@@ -460,10 +461,11 @@ async fn run_agent_step(
     prompt: &str,
     room_id: Option<&str>,
 ) -> NubiResult<String> {
-    let provider = core
-        .db
-        .get_provider(&agent.provider_id, |k| core.vault.has_secret(k))?;
-    let sys = core.build_agent_system_prompt(agent, &[], prompt, room_id)?;
+    let (provider, effective_model) = core.resolve_agent_provider(agent)?;
+    let mut effective_agent = agent.clone();
+    effective_agent.provider_id = provider.id.clone();
+    effective_agent.model = effective_model;
+    let sys = core.build_agent_system_prompt(&effective_agent, &[], prompt, room_id)?;
     let turns = vec![
         ChatTurn {
             role: "system".into(),
@@ -476,7 +478,7 @@ async fn run_agent_step(
     ];
     let key = format!("{}:{}", room_id.unwrap_or("tasks"), agent.id);
     let turn = core.register_turn(&key);
-    let result = core.execute_goal(agent, &provider, turns, prompt, room_id, &[], 0, turn.cancel_token(), &|_| {}).await;
+    let result = core.execute_goal(&effective_agent, &provider, turns, prompt, room_id, &[], 0, turn.cancel_token(), &|_| {}, None).await;
     core.release_turn(&key, turn.cancel_token());
     let out = result?;
     if out.stopped || out.truncated {return Err(NubiError::Cancelled);}
@@ -505,7 +507,16 @@ pub async fn generate_workflow_blueprint(
         providers
             .iter()
             .find(|p| p.enabled && p.last_status == "ready")
-            .or_else(|| providers.iter().find(|p| p.enabled && p.has_secret))
+            .or_else(|| {
+                providers.iter().find(|p| {
+                    p.enabled
+                        && p.has_secret
+                        && !matches!(
+                            p.last_status.as_str(),
+                            "needs_auth" | "billing_required" | "blocked" | "error" | "offline"
+                        )
+                })
+            })
     };
 
     if let Some(provider) = chosen_provider {

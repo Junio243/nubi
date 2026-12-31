@@ -111,7 +111,14 @@ impl NubiCore {
             .save_checkpoint(&c.id, &c.room, &serde_json::to_string(c)?)?;
         self.emit_event(
             "goal.changed",
-            serde_json::json!({"roomId":c.room,"id":c.id,"status":c.status}),
+            serde_json::json!({
+                "roomId": c.room,
+                "id": c.id,
+                "goalId": c.id,
+                "agentId": c.agent,
+                "goal": c.goal,
+                "status": c.status,
+            }),
         );
         Ok(())
     }
@@ -149,7 +156,7 @@ impl NubiCore {
             .iter()
             .find(|a| a.id == c.agent)
             .ok_or_else(|| NubiError::Validation("Agent no longer in room".into()))?;
-        self.run_single_agent_in_room(&c.room, agent, &agents, &c.goal, 0, Some(id))
+        self.run_single_agent_in_room(&c.room, agent, &agents, &c.goal, 0, Some(id), Some(id))
             .await
     }
 
@@ -165,13 +172,17 @@ impl NubiCore {
         depth: u8,
         cancel: &CancelToken,
         sink: crate::providers::DeltaSink<'_>,
+        explicit_goal_id: Option<&str>,
     ) -> NubiResult<crate::providers::InferenceOutput> {
         let limits = self.budget()?;
         let mut c = if let Some(id) = cancel.resume_id() {
             serde_json::from_str::<Checkpoint>(&self.db.load_checkpoint(id)?)?
         } else {
             Checkpoint {
-                id: uuid::Uuid::new_v4().to_string(),
+                id: explicit_goal_id
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
                 room: room
                     .filter(|_| !team.is_empty() && depth == 0)
                     .unwrap_or_default()
@@ -228,6 +239,16 @@ impl NubiCore {
             "failed"
         }
         .into();
+        if matches!(c.status.as_str(), "done" | "failed" | "cancelled") {
+            let target_state = if c.status == "cancelled" {
+                "cancelled"
+            } else {
+                "expired"
+            };
+            let _ = self
+                .db
+                .resolve_pending_permissions_for_goal(&c.id, target_state);
+        }
         self.save_run(&c)?;
         result
     }
@@ -275,7 +296,13 @@ mod tests {
         std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
         let tmp = tempfile::tempdir().unwrap();
         let core = NubiCore::initialize(tmp.path().to_owned()).unwrap();
-        let a = core.db.test_agent(&core.workspaces);
+        let mut a = core.db.test_agent(&core.workspaces);
+        a.provider_id = "lm-studio".into();
+        a.model = "local-model".into();
+        let a = core
+            .db
+            .update_agent(&a.id, serde_json::from_value(serde_json::json!(a)).unwrap())
+            .unwrap();
         let room = core
             .db
             .create_room(CreateRoomInput {

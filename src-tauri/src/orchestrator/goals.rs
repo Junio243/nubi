@@ -85,24 +85,47 @@ impl NubiCore {
         Ok(())
     }
 
-    pub(crate) fn record_browser_activity(&self, agent_id: &str, payload: Value) {
+    pub(crate) fn record_browser_activity(
+        &self,
+        agent_id: &str,
+        room_id: Option<&str>,
+        goal_id: Option<&str>,
+        mut payload: Value,
+    ) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("goalId".into(), json!(goal_id));
+            if !obj.contains_key("roomId") {
+                obj.insert("roomId".into(), json!(room_id));
+            }
+        }
+        let key = Self::scoped_activity_key(room_id, agent_id, goal_id);
         if let Ok(mut map) = self.browser_activities.lock() {
-            map.insert(agent_id.to_string(), payload.clone());
+            map.insert(key.clone(), payload.clone());
         }
         if let Ok(serialized) = serde_json::to_string(&payload) {
             let _ = self
                 .db
-                .set_setting(&format!("browser_activity:{agent_id}"), &serialized);
+                .set_setting(&format!("browser_activity:{key}"), &serialized);
         }
         self.emit_event("browser.activity", payload);
     }
 
-    pub(crate) fn record_terminal_line(&self, agent_id: &str, room_id: Option<&str>, command: &str, chunk: &str, stream: &str) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_terminal_line(
+        &self,
+        agent_id: &str,
+        room_id: Option<&str>,
+        goal_id: Option<&str>,
+        command: &str,
+        chunk: &str,
+        stream: &str,
+    ) {
         if chunk.is_empty() {
             return;
         }
+        let key = Self::scoped_activity_key(room_id, agent_id, goal_id);
         if let Ok(mut map) = self.terminal_logs.lock() {
-            let entry = map.entry(agent_id.to_string()).or_default();
+            let entry = map.entry(key).or_default();
             for line in chunk.replace("\r\n", "\n").split('\n') {
                 if !line.is_empty() {
                     entry.push(line.to_string());
@@ -118,6 +141,7 @@ impl NubiCore {
             json!({
                 "agentId": agent_id,
                 "roomId": room_id,
+                "goalId": goal_id,
                 "command": command,
                 "chunk": chunk,
                 "stream": stream,
@@ -181,7 +205,7 @@ fn specific_operations_require_specific_receipts() {
         vec!["github.branch", "github.pr"]
     );
 }
-fn local_note(goal: &str) -> Option<(&str, &str)> {
+pub(super) fn local_note(goal: &str) -> Option<(&str, &str)> {
     if let Some(raw) = goal.strip_prefix("/note ") {
         return raw.split_once('\n');
     }
@@ -338,6 +362,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         &self,
         a: &AgentProfile,
         room: Option<&str>,
+        goal_id: Option<&str>,
         phase: &str,
         name: &str,
         detail: &str,
@@ -356,6 +381,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             json!({
                 "roomId": room,
                 "agentId": a.id,
+                "goalId": goal_id,
                 "phase": phase,
                 "tool": name,
                 "label": plan.unwrap_or(name),
@@ -364,7 +390,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             }),
         );
         if let Some(r) = room {
-            let meta = json!({"phase":phase,"tool":name,"approval":approval,"plan":plan});
+            let meta = json!({"phase":phase,"tool":name,"approval":approval,"plan":plan,"goalId":goal_id});
             let m = self.db.append_message(
                 r,
                 "tool",
@@ -389,11 +415,13 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             if !c.plan_steps.is_empty() {
                 plan.steps = c.plan_steps.clone();
             }
+            let gid = (!c.id.is_empty()).then_some(c.id.as_str());
             self.emit_event(
                 "coordinator.plan",
                 json!({
                     "roomId": rid,
                     "agentId": a.id,
+                    "goalId": gid,
                     "plan": plan,
                     "providerId": a.provider_id,
                     "model": a.model,
@@ -405,7 +433,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
     /// Phase 1 — semantic interpretation using the user's configured AI provider.
     /// Keyword/fallback obligations are used ONLY when the interpreter cannot be
     /// reached or returns an invalid contract, and the audit log records which
-    /// source answered so degraded runs are never silent.
+    /// source answered so degraded runs are never silent. Fatal provider failures
+    /// (billing/HTTP 402, blocked model/HTTP 403, auth/HTTP 401, unavailable) abort immediately.
     #[allow(clippy::too_many_arguments)]
     async fn interpret_goal(
         &self,
@@ -460,6 +489,16 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 super::plan::parse_intention(&out.content)
             }
             Ok(Err(NubiError::Cancelled)) => return Err(NubiError::Cancelled),
+            Ok(Err(error)) if crate::providers::classify_provider_error(&error).is_some() => {
+                let _ = self.db.record_audit(
+                    &a.name,
+                    "goal.intention",
+                    "abort",
+                    &error.to_string(),
+                    "warning",
+                );
+                return Err(error);
+            }
             Ok(Err(error)) => Err(error.to_string()),
             Err(_) => Err("the interpreter timed out".into()),
         };
@@ -492,7 +531,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
 
     /// Phase 2 — structured planning validated by `plan::validate_plan`.
     /// Permits at most one repair carrying the exact rejection reason; if planning
-    /// still fails, execution continues with the original unweakened requirements.
+    /// fails softly (timeout or invalid JSON), returns `Ok(None)` so execution continues
+    /// with unweakened requirements. Fatal provider errors return `Err` to abort immediately.
     #[allow(clippy::too_many_arguments)]
     async fn plan_goal(
         &self,
@@ -503,12 +543,12 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         limits: &Budget,
         c: &mut Checkpoint,
         price: f64,
-    ) -> Result<super::plan::Plan, String> {
+    ) -> NubiResult<Option<(super::plan::Plan, String)>> {
         let mut turns = super::plan::planning_prompt(intention, a);
         let mut progress = super::plan::Progress::default();
         loop {
             if cancel.is_cancelled() {
-                return Err("cancelled".into());
+                return Err(NubiError::Cancelled);
             }
             let estimate = turns
                 .iter()
@@ -517,9 +557,10 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             if c.tokens + estimate > limits.tokens
                 || (price > 0.0 && c.usd + estimate as f64 * price > limits.usd)
             {
-                return Err("budget reached before planning".into());
+                let _ = self.db.record_audit(&a.name, "goal.plan", "unplanned", "budget reached before planning", "warning");
+                return Ok(None);
             }
-            let out = tokio::time::timeout(
+            let bounded = tokio::time::timeout(
                 Duration::from_secs(30),
                 execute_provider_turn(
                     p,
@@ -531,9 +572,22 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     &|_| {},
                 ),
             )
-            .await
-            .map_err(|_| "the planner timed out".to_string())?
-            .map_err(|error| error.to_string())?;
+            .await;
+            let out = match bounded {
+                Ok(Ok(out)) => out,
+                Ok(Err(NubiError::Cancelled)) => return Err(NubiError::Cancelled),
+                Ok(Err(error)) if crate::providers::classify_provider_error(&error).is_some() => {
+                    return Err(error);
+                }
+                Ok(Err(error)) => {
+                    let _ = self.db.record_audit(&a.name, "goal.plan", "unplanned", &error.to_string(), "warning");
+                    return Ok(None);
+                }
+                Err(_) => {
+                    let _ = self.db.record_audit(&a.name, "goal.plan", "unplanned", "the planner timed out", "warning");
+                    return Ok(None);
+                }
+            };
             let used = if out.prompt_tokens > 0 {
                 out.prompt_tokens as u64
             } else {
@@ -546,7 +600,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             c.tokens = c.tokens.saturating_add(used);
             c.usd += used as f64 * price;
             match super::plan::validate_plan(&out.content, intention, a) {
-                Ok(plan) => return Ok(plan),
+                Ok(plan) => return Ok(Some((plan, String::new()))),
                 Err(error) if progress.may_replan() => {
                     let _ = self.db.record_audit(
                         &a.name,
@@ -557,7 +611,10 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     );
                     turns = super::plan::repair_prompt(intention, a, &error);
                 }
-                Err(error) => return Err(error.message()),
+                Err(error) => {
+                    let _ = self.db.record_audit(&a.name, "goal.plan", "unplanned", &error.message(), "warning");
+                    return Ok(None);
+                }
             }
         }
     }
@@ -667,7 +724,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             c.pending = Some(d.action.clone());
             c.calls += 1;
             self.save_run(c)?;
-            let outcome = self.step(a, &d, room, team, depth, cancel).await;
+            let gid = (!c.id.is_empty()).then_some(c.id.as_str());
+            let outcome = self.step(a, &d, room, gid, team, depth, cancel).await;
             c.pending = None;
             let result = outcome?;
             let vr = super::evidence::build_receipt(
@@ -723,14 +781,15 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             }
         }
 
-        // Phase 2 — structured planning (reused on resume; failure never weakens requirements).
+        // Phase 2 — structured planning (reused on resume; soft failure never weakens requirements;
+        // fatal provider errors abort immediately with zero extra calls).
         if c.planned_outline.is_none()
             && intention.work
             && !requirements.is_empty()
             && c.tokens < limits.tokens
         {
-            match self.plan_goal(a, p, &intention, cancel, limits, c, price).await {
-                Ok(plan) => {
+            match self.plan_goal(a, p, &intention, cancel, limits, c, price).await? {
+                Some((plan, _)) => {
                     let outline = plan
                         .steps
                         .iter()
@@ -755,14 +814,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     self.emit_plan_update(a, room, goal, c);
                     let _ = self.save_run(c);
                 }
-                Err(reason) => {
-                    let _ = self.db.record_audit(
-                        &a.name,
-                        "goal.plan",
-                        "unplanned",
-                        &reason,
-                        "warning",
-                    );
+                None => {
                     if c.plan_steps.is_empty() {
                         c.plan_steps =
                             super::coordinator::plan_from_intention(&intention, None).steps;
@@ -1076,7 +1128,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     );
                     self.save_run(c)?;
                     c.elapsed_ms = before;
-                    let result = self.step(a, &d, room, team, depth, cancel).await;
+                    let gid = (!c.id.is_empty()).then_some(c.id.as_str());
+                    let result = self.step(a, &d, room, gid, team, depth, cancel).await;
                     c.pending = None;
                     if cancel.paused() && matches!(result, Err(NubiError::Cancelled)) {
                         if matches!(
@@ -1384,6 +1437,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         a: &AgentProfile,
         d: &Action,
         room: Option<&str>,
+        goal_id: Option<&str>,
         team: &[AgentProfile],
         depth: u8,
         cancel: &CancelToken,
@@ -1395,7 +1449,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         if !current.allowed_tools.iter().any(|t| t == permission)
             || !a.allowed_tools.iter().any(|t| t == permission)
         {
-            self.progress(a, room, "failed", name, "Permission denied", None, d.plan.as_deref())?;
+            self.progress(a, room, goal_id, "failed", name, "Permission denied", None, d.plan.as_deref())?;
             return Err(NubiError::PermissionDenied(name.into()));
         }
         if cancel.is_cancelled() {
@@ -1509,7 +1563,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             overwrite,
         );
         if decision == crate::policy::Decision::Deny {
-            self.progress(a, room, "failed", name, "Blocked by your policy", None, d.plan.as_deref())?;
+            self.progress(a, room, goal_id, "failed", name, "Blocked by your policy", None, d.plan.as_deref())?;
             return Err(NubiError::PermissionDenied(format!(
                 "{name} is blocked by your policy"
             )));
@@ -1518,7 +1572,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             if target.len() > 16384 {
                 return Err(NubiError::Validation("Approval preview too long".into()));
             }
-            let req = self.db.create_permission_request(
+            let req = self.db.create_permission_request_scoped(
                 &a.id,
                 &a.name,
                 &format!("goal.{name}"),
@@ -1528,9 +1582,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 } else {
                     "Approve this action once. Change standing permissions separately in settings."
                 },
+                room,
+                goal_id,
             )?;
             self.set_phase(a, room, "waiting_approval", "curious");
-            self.progress(a, room, "approval", name, &target, Some(&req.id), d.plan.as_deref())?;
+            self.progress(a, room, goal_id, "approval", name, &target, Some(&req.id), d.plan.as_deref())?;
             let answer = tokio::time::timeout(Duration::from_secs(900), async {
                 loop {
                     if cancel.is_cancelled() {
@@ -1553,7 +1609,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             });
             if let Err(e) = answer {
                 if self.db.approval_state(&req.id)? != "pending" {
-                    self.progress(a, room, "failed", name, &e.to_string(), None, d.plan.as_deref())?;
+                    self.progress(a, room, goal_id, "failed", name, &e.to_string(), None, d.plan.as_deref())?;
                 }
                 return Err(e);
             }
@@ -1588,6 +1644,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         self.progress(
             a,
             room,
+            goal_id,
             "running",
             name,
             &d.plan
@@ -1606,18 +1663,18 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 .create_workflow(wf)
                 .map(|w| json!({"workflow":w.id,"enabled":w.enabled}).to_string())
         } else if name == "delegate_task" {
-            self.invoke_action(a, d, room, team, depth, cancel).await
+            self.invoke_action(a, d, room, goal_id, team, depth, cancel).await
         } else {
             tokio::select! {
             _=stopped(cancel)=>Err(NubiError::Cancelled),
-            r=self.invoke_action(a,d,room,team,depth,cancel)=>r
+            r=self.invoke_action(a,d,room,goal_id,team,depth,cancel)=>r
             }
         };
         match &result {
             Ok(v) if name == "run_command" && !command_succeeded(v) => {
                 // Keep stdout and stderr available for recovery, but never mark
                 // a failed process as verified or learn it as a successful skill.
-                self.progress(a, room, "failed", name, "Command did not complete successfully", None, d.plan.as_deref())?;
+                self.progress(a, room, goal_id, "failed", name, "Command did not complete successfully", None, d.plan.as_deref())?;
                 return result;
             }
             Ok(v) if name == "browser" => {
@@ -1625,6 +1682,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 self.progress(
                     a,
                     room,
+                    goal_id,
                     "verified",
                     name,
                     &json!({"source":info["source"],"files":info["files"]}).to_string(),
@@ -1635,6 +1693,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             Ok(v) => self.progress(
                 a,
                 room,
+                goal_id,
                 "verified",
                 name,
                 if matches!(
@@ -1654,7 +1713,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 None,
                 d.plan.as_deref(),
             )?,
-            Err(_) => self.progress(a, room, "failed", name, "No verified result", None, d.plan.as_deref())?,
+            Err(_) => self.progress(a, room, goal_id, "failed", name, "No verified result", None, d.plan.as_deref())?,
         }
         // Re-check after the call: privacy may have changed while awaiting approval.
         if self.db.get_setting("memory_off")?.as_deref() == Some("true") {
@@ -1673,11 +1732,13 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn invoke_action(
         &self,
         a: &AgentProfile,
         d: &Action,
         room: Option<&str>,
+        goal_id: Option<&str>,
         team: &[AgentProfile],
         depth: u8,
         cancel: &CancelToken,
@@ -1786,7 +1847,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     .get(&a.workspace_path)
                     .cloned()
                     .unwrap_or_else(|| ws.to_path_buf());
-                self.record_terminal_line(&a.id, room, cmd_str, &format!("$ {cmd_str}\n"), "stdout");
+                self.record_terminal_line(&a.id, room, goal_id, cmd_str, &format!("$ {cmd_str}\n"), "stdout");
                 let r = crate::system_tools::run_workspace_terminal_session(
                     ws,
                     &cwd,
@@ -1794,13 +1855,14 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     cancel,
                     None,
                     &|stream, chunk| {
-                        self.record_terminal_line(&a.id, room, cmd_str, chunk, stream);
+                        self.record_terminal_line(&a.id, room, goal_id, cmd_str, chunk, stream);
                     },
                 )
                 .await?;
                 self.record_terminal_line(
                     &a.id,
                     room,
+                    goal_id,
                     cmd_str,
                     &format!("\n[exit {}]\n", r.exit_code),
                     if r.exit_code == 0 { "stdout" } else { "stderr" },
@@ -1840,6 +1902,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 let target_url = args.get("url").and_then(Value::as_str).unwrap_or("").to_string();
                 self.record_browser_activity(
                     &a.id,
+                    room,
+                    goal_id,
                     json!({
                         "agentId": a.id,
                         "roomId": room,
@@ -1859,6 +1923,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 let result = crate::browser::run(ws, args).await?;
                 self.record_browser_activity(
                     &a.id,
+                    room,
+                    goal_id,
                     json!({
                         "agentId": a.id,
                         "roomId": room,
@@ -1877,7 +1943,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                         "updatedAt": chrono::Utc::now().to_rfc3339(),
                     }),
                 );
-                self.emit_event("browser.session.updated", json!({"agentId":a.id}));
+                self.emit_event("browser.session.updated", json!({"agentId":a.id,"roomId":room,"goalId":goal_id}));
                 Ok(result.to_string())
             }
             "intelligent_search" => {
@@ -1905,6 +1971,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     .unwrap_or_default();
                 self.record_browser_activity(
                     &a.id,
+                    room,
+                    goal_id,
                     json!({
                         "agentId": a.id,
                         "roomId": room,
@@ -1937,6 +2005,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     .collect();
                 self.record_browser_activity(
                     &a.id,
+                    room,
+                    goal_id,
                     json!({
                         "agentId": a.id,
                         "roomId": room,
@@ -1954,7 +2024,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                         "updatedAt": chrono::Utc::now().to_rfc3339(),
                     }),
                 );
-                self.emit_event("browser.session.updated", json!({"agentId":a.id}));
+                self.emit_event("browser.session.updated", json!({"agentId":a.id,"roomId":room,"goalId":goal_id}));
                 Ok(result.to_string())
             }
             "intelligent_navigate" => {
@@ -1966,6 +2036,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     .ok_or_else(|| NubiError::Validation("Missing tool argument".into()))?;
                 self.record_browser_activity(
                     &a.id,
+                    room,
+                    goal_id,
                     json!({
                         "agentId": a.id,
                         "roomId": room,
@@ -2004,6 +2076,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     Err(err) => {
                         self.record_browser_activity(
                             &a.id,
+                            room,
+                            goal_id,
                             json!({
                                 "agentId": a.id,
                                 "roomId": room,
@@ -2024,11 +2098,12 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     }
                 };
                 let page_title = result["title"].as_str().unwrap_or(url).to_string();
+                let activity_key = Self::scoped_activity_key(room, &a.id, goal_id);
                 let mut tabs = self
                     .browser_activities
                     .lock()
                     .ok()
-                    .and_then(|map| map.get(&a.id).cloned())
+                    .and_then(|map| map.get(&activity_key).cloned())
                     .and_then(|v| v["tabs"].as_array().cloned())
                     .unwrap_or_default();
                 if !tabs.iter().any(|t| t["url"].as_str() == Some(url)) {
@@ -2037,6 +2112,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 }
                 self.record_browser_activity(
                     &a.id,
+                    room,
+                    goal_id,
                     json!({
                         "agentId": a.id,
                         "roomId": room,
@@ -2055,7 +2132,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                         "updatedAt": chrono::Utc::now().to_rfc3339(),
                     }),
                 );
-                self.emit_event("browser.session.updated", json!({"agentId":a.id}));
+                self.emit_event("browser.session.updated", json!({"agentId":a.id,"roomId":room,"goalId":goal_id}));
                 Ok(result.to_string())
             }
             "browser_inspect" => {
@@ -2067,6 +2144,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 }
                 self.record_browser_activity(
                     &a.id,
+                    room,
+                    goal_id,
                     json!({
                         "agentId": a.id,
                         "roomId": room,
@@ -2089,6 +2168,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 }
                 self.record_browser_activity(
                     &a.id,
+                    room,
+                    goal_id,
                     json!({
                         "agentId": a.id,
                         "roomId": room,
@@ -2186,6 +2267,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     true,
                 )?;
                 self.db.set_setting(&format!("monitor:{}", job.id), repo)?;
+                self.emit_event("schedule.updated", json!({ "scheduleId": job.id }));
                 Ok(format!("{title} · {} · 5 min", job.id))
             }
             "manage_schedule" => {
@@ -2209,6 +2291,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     "delete" => self.db.delete_schedule(&job.id)?,
                     _ => return Err(failed()),
                 }
+                self.emit_event("schedule.updated", json!({ "scheduleId": job.id, "op": op }));
                 Ok(format!("{} · {op} ✓", job.name))
             }
             "create_schedule" => {
@@ -2247,6 +2330,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     required(&d.instructions)?,
                     true,
                 )?;
+                self.emit_event("schedule.updated", json!({ "scheduleId": job.id }));
                 Ok(format!(
                     "{} · {} · {}",
                     job.id,
@@ -2295,7 +2379,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     self.db.update_task_state(&task.id, "running", None)?;
                     let prompt = format!("Delegated by {}. {}", a.name, instructions);
                     let result = self
-                        .run_single_agent_in_room(room, &target, team, &prompt, depth + 1, None)
+                        .run_single_agent_in_room(room, &target, team, &prompt, depth + 1, None, None)
                         .await;
                     let answer = result
                         .as_ref()
@@ -2345,9 +2429,9 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     None,
                 )?;
                 self.db.update_task_state(&task.id, "running", None)?;
-                let provider = self
-                    .db
-                    .get_provider(&specialist.provider_id, |k| self.vault.has_secret(k))?;
+                let (provider, effective_model) = self.resolve_agent_provider(&specialist)?;
+                specialist.provider_id = provider.id.clone();
+                specialist.model = effective_model;
                 let sys = self.build_agent_system_prompt(&specialist, team, instructions, Some(room))?;
                 let sub_turns = vec![
                     ChatTurn { role: "system".into(), content: sys },
@@ -2363,6 +2447,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     depth + 1,
                     cancel,
                     &|_| {},
+                    None,
                 ))
                 .await;
                 let answer = result.as_ref().ok().map(|out| out.content.clone());
@@ -2431,7 +2516,7 @@ mod tests {
             let d: Action =
                 serde_json::from_value(json!({"action":"run_command","command":cmd})).unwrap();
             let cancel = CancelToken::default();
-            let call = core.step(&a, &d, None, &[], 0, &cancel);
+            let call = core.step(&a, &d, None, None, &[], 0, &cancel);
             let approval = async {
                 for _ in 0..100 {
                     if let Some(p) = core
@@ -2471,7 +2556,7 @@ mod tests {
         let d: Action =
             serde_json::from_value(json!({"action":"run_command","command":"echo GRANTED"})).unwrap();
         let out = core
-            .step(&balanced, &d, None, &[], 0, &CancelToken::default())
+            .step(&balanced, &d, None, None, &[], 0, &CancelToken::default())
             .await
             .unwrap();
         assert!(out.contains("GRANTED"));
@@ -2534,6 +2619,7 @@ mod tests {
                 0,
                 &CancelToken::default(),
                 &|_| {},
+                None,
             )
             .await
             .unwrap();
@@ -2615,6 +2701,7 @@ mod tests {
                 0,
                 &CancelToken::default(),
                 &|_| {},
+                None,
             )
             .await;
         server.abort();
@@ -2696,6 +2783,7 @@ mod tests {
                 0,
                 &CancelToken::default(),
                 &|_| {},
+                None,
             )
             .await;
         server.abort();
@@ -2780,6 +2868,7 @@ mod tests {
                 0,
                 &CancelToken::default(),
                 &|_| {},
+                None,
             )
             .await
             .unwrap();
@@ -2800,7 +2889,7 @@ mod tests {
             serde_json::from_value(json!({"action":"run_command","command":"echo denied"}))
                 .unwrap();
         assert!(matches!(
-            core.step(&a, &cmd, None, &[], 0, &CancelToken::default())
+            core.step(&a, &cmd, None, None, &[], 0, &CancelToken::default())
                 .await,
             Err(NubiError::PermissionDenied(_))
         ));
@@ -2811,7 +2900,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            core.step(&a, &write, None, &[], 0, &token).await,
+            core.step(&a, &write, None, None, &[], 0, &token).await,
             Err(NubiError::Cancelled)
         ));
         assert!(!Path::new(&a.workspace_path).join("later.md").exists());

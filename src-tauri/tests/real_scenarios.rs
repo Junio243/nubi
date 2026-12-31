@@ -69,6 +69,7 @@ fn create_test_agent(
                 accent_color: "#7C3AED".into(),
                 provider_id: "lm-studio".into(),
                 model: "local-test-model".into(),
+                inherit_provider_model: Some(false),
                 autonomy_level: autonomy.into(),
                 allowed_tools: tools.into_iter().map(String::from).collect(),
                 avatar_accessory: String::new(),
@@ -256,11 +257,19 @@ async fn scenario_1_research_free_ai_apis_and_save_verified_report() {
     assert!(report.contains(&target_url), "report must cite verified URL: {report}");
     assert!(report.contains("Gemini Flash"));
 
+    let goal_key = msgs
+        .iter()
+        .find_map(|m| {
+            serde_json::from_str::<Value>(&m.metadata_json)
+                .ok()
+                .and_then(|v| v["goalId"].as_str().map(|gid| format!("goal:{gid}")))
+        })
+        .unwrap_or_else(|| format!("room:{}:agent:{}", room.id, agent.id));
     let activity_raw = core
         .db
-        .get_setting(&format!("browser_activity:{}", agent.id))
+        .get_setting(&format!("browser_activity:{goal_key}"))
         .unwrap()
-        .expect("browser activity must be recorded");
+        .expect("browser activity must be recorded under scoped goal key");
     let activity: Value = serde_json::from_str(&activity_raw).unwrap();
     assert_eq!(activity["url"], target_url);
     assert!(
@@ -447,17 +456,21 @@ async fn scenario_3_terminal_command_verifies_stdout_and_exit_code() {
         .find(|m| m.sender_kind == "tool" && m.metadata_json.contains("\"phase\":\"verified\""))
         .expect("must record real verified tool receipt");
     assert!(tool_msg.metadata_json.contains("\"tool\":\"run_command\""));
+    let goal_key = serde_json::from_str::<serde_json::Value>(&tool_msg.metadata_json)
+        .ok()
+        .and_then(|v| v["goalId"].as_str().map(|gid| format!("goal:{gid}")))
+        .unwrap_or_else(|| format!("room:{}:agent:{}", room.id, agent.id));
     let logs = core
         .terminal_logs
         .lock()
         .unwrap()
-        .get(&agent.id)
+        .get(&goal_key)
         .cloned()
         .unwrap_or_default()
         .join("\n");
     assert!(
         logs.contains("nubi-real-check-ok"),
-        "expected real command stdout in terminal_logs, got: {logs}"
+        "expected real command stdout in terminal_logs (key={goal_key}), got: {logs}"
     );
     assert!(
         messages

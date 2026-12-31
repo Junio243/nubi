@@ -93,6 +93,7 @@ export interface AgentStatusPayload {
 export interface AgentDeltaPayload {
   roomId?: string | null;
   taskId?: string | null;
+  goalId?: string | null;
   agentId: string;
   text: string;
   chars: number;
@@ -102,7 +103,10 @@ export interface AgentDeltaPayload {
 export interface AgentTurnPayload {
   roomId: string;
   agentId: string;
+  goalId?: string | null;
   phase: "started" | "paused" | "completed" | "failed" | "stopped";
+  error?: string | null;
+  errorCode?: string | null;
 }
 
 /** `coordinator.plan`: live automatic intent routing & mini-helper selection. */

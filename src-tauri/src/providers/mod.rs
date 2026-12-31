@@ -207,7 +207,93 @@ fn local_hint(base_url: &str, specific: Option<&'static str>) -> Option<&'static
 }
 
 fn is_auth_failure(status: StatusCode) -> bool {
-    matches!(status.as_u16(), 401 | 403)
+    matches!(status.as_u16(), 401 | 402 | 403)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFailureKind {
+    BillingRequired,
+    ModelBlocked,
+    AuthInvalid,
+    ModelUnavailable,
+    ProviderUnavailable,
+}
+
+impl ProviderFailureKind {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::BillingRequired => "billing_required",
+            Self::ModelBlocked => "model_blocked",
+            Self::AuthInvalid => "auth_invalid",
+            Self::ModelUnavailable => "model_unavailable",
+            Self::ProviderUnavailable => "provider_unavailable",
+        }
+    }
+}
+
+pub fn classify_provider_error(err: &NubiError) -> Option<ProviderFailureKind> {
+    let NubiError::Provider(msg) = err else {
+        return None;
+    };
+    let lower = msg.to_lowercase();
+    if lower.contains("http 402")
+        || lower.contains("402 payment required")
+        || lower.contains("requires credits")
+        || lower.contains("payment or credits required")
+        || lower.contains("insufficient credits")
+        || lower.contains("insufficient_quota")
+        || lower.contains("exceeded your current quota")
+        || lower.contains("credit balance")
+        || lower.contains("add credits")
+        || lower.contains("billing required")
+        || lower.contains("spend limit")
+        || lower.contains("no credits")
+    {
+        return Some(ProviderFailureKind::BillingRequired);
+    }
+    if lower.contains("http 403")
+        || lower.contains("blocked for your api key")
+        || lower.contains("model is not available")
+        || lower.contains("model not allowed")
+        || lower.contains("not allowed to use this model")
+        || lower.contains("not authorized for model")
+        || lower.contains("region not supported")
+        || lower.contains("access denied")
+        || lower.contains("policy violation")
+        || lower.contains("not enabled for your")
+        || lower.contains("decommissioned")
+        || lower.contains("model is blocked")
+    {
+        return Some(ProviderFailureKind::ModelBlocked);
+    }
+    if lower.contains("http 401")
+        || lower.contains("needs an api key")
+        || lower.contains("needs valid authentication")
+        || lower.contains("check the api key")
+        || lower.contains("invalid api key")
+        || lower.contains("unauthorized")
+    {
+        return Some(ProviderFailureKind::AuthInvalid);
+    }
+    if lower.contains("http 404")
+        || lower.contains("model_not_found")
+        || lower.contains("model not found")
+        || lower.contains("no model is configured")
+    {
+        return Some(ProviderFailureKind::ModelUnavailable);
+    }
+    if lower.contains("is disabled")
+        || lower.contains("is switched off")
+        || lower.contains("is offline")
+        || lower.contains("no ai connection is ready")
+        || lower.contains("is not set up")
+        || lower.contains("was not found on path")
+        || lower.contains("needs the official")
+        || lower.contains("needs the `")
+    {
+        return Some(ProviderFailureKind::ProviderUnavailable);
+    }
+    None
 }
 
 fn extract_openai_model_ids(body: &Value) -> Vec<String> {
@@ -382,12 +468,19 @@ pub async fn probe_provider_health(
                 extract_openai_model_ids(&body),
                 format!("{name} accepted the API key."),
             ),
+            Probe::Failed(status) if status.as_u16() == 402 => report(
+                true,
+                false,
+                protocol,
+                vec![],
+                format!("{name} requires credits or billing (HTTP 402). Pick a free model or add credits in your provider account."),
+            ),
             Probe::Failed(status) if is_auth_failure(status) => report(
                 true,
                 false,
                 protocol,
                 vec![],
-                format!("{name} rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
+                format!("{name} rejected the API key or blocked access (HTTP {status}). Check the key and model permissions."),
             ),
             Probe::Failed(status) => report(
                 true,
@@ -476,12 +569,19 @@ pub async fn probe_provider_health(
                         let models = gemini_model_names(&body);
                         report(true, true, protocol, models, "Gemini accepted the API key.".into())
                     }
+                    Probe::Failed(status) if status.as_u16() == 402 => report(
+                        true,
+                        false,
+                        protocol,
+                        vec![],
+                        "Gemini requires credits or billing (HTTP 402). Pick a free model or check billing in Google AI Studio.".into(),
+                    ),
                     Probe::Failed(status) if is_auth_failure(status) => report(
                         true,
                         false,
                         protocol,
                         vec![],
-                        format!("Gemini rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
+                        format!("Gemini rejected the API key or blocked access (HTTP {status}). Check the key and model permissions."),
                     ),
                     Probe::Failed(status) => report(
                         true,
@@ -505,10 +605,10 @@ pub async fn probe_provider_health(
                 return match confirm_cli(&bin).await {
                     Ok(version) => report(
                         true,
-                        true,
+                        false,
                         "Gemini CLI Native ACP (`gemini --acp`)",
                         vec![provider.default_model.clone()],
-                        format!("Gemini CLI responded ({version}) at {bin}. Google account login is separate from a Gemini chat subscription."),
+                        format!("Gemini CLI responded ({version}) at {bin}. Run Test Conversation to verify account login before marking ready."),
                     ),
                     Err(why) => report(
                         true,
@@ -532,10 +632,10 @@ pub async fn probe_provider_health(
                 return match confirm_cli(&bin).await {
                     Ok(version) => report(
                         true,
-                        true,
+                        false,
                         "Claude Code Official CLI (`claude -p`) / ACP",
                         vec![provider.default_model.clone()],
-                        format!("Claude Code CLI responded ({version}) at {bin}. Run Test Conversation to verify account or API login."),
+                        format!("Claude Code CLI responded ({version}) at {bin}. Run Test Conversation to verify account or API login before marking ready."),
                     ),
                     Err(why) => report(
                         true,
@@ -662,10 +762,10 @@ pub async fn probe_provider_health(
                 return match confirm_cli(&bin).await {
                     Ok(version) => report(
                         true,
-                        true,
+                        false,
                         "Grok Build Official CLI (`grok -p`)",
                         vec![provider.default_model.clone()],
-                        format!("Grok CLI responded ({version}) at {bin}. CLI login or XAI_API_KEY is separate from a grok.com chat subscription."),
+                        format!("Grok CLI responded ({version}) at {bin}. Run Test Conversation to verify CLI login or XAI_API_KEY before marking ready."),
                     ),
                     Err(why) => report(
                         true,
@@ -699,12 +799,19 @@ pub async fn probe_provider_health(
                         format!("Connected to {host}; the API key was accepted ({count} models)."),
                     )
                 }
+                Probe::Failed(status) if status.as_u16() == 402 => report(
+                    true,
+                    false,
+                    protocol,
+                    vec![],
+                    format!("{name} requires credits or billing (HTTP 402). Pick a free model or add credits in your provider account."),
+                ),
                 Probe::Failed(status) if is_auth_failure(status) => report(
                     true,
                     false,
                     protocol,
                     vec![],
-                    format!("{name} rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
+                    format!("{name} rejected the API key or blocked access (HTTP {status}). Check the key and model permissions."),
                 ),
                 Probe::Failed(status) => report(
                     true,
@@ -727,10 +834,10 @@ pub async fn probe_provider_health(
                 return match confirm_cli(&bin).await {
                     Ok(version) => report(
                         true,
-                        true,
+                        false,
                         "Kimi Code Official CLI (`kimi -p`)",
                         vec![provider.default_model.clone()],
-                        format!("Kimi Code CLI responded ({version}) at {bin}. Sign in with `/login` or a Moonshot API key. A Kimi chat plan is not API access."),
+                        format!("Kimi Code CLI responded ({version}) at {bin}. Run Test Conversation to verify login or Moonshot API key before marking ready."),
                     ),
                     Err(why) => report(
                         true,
@@ -766,10 +873,10 @@ pub async fn probe_provider_health(
                 return match confirm_cli(&bin).await {
                     Ok(version) => report(
                         true,
-                        true,
+                        false,
                         "Google Antigravity Official CLI (`agy -p`)",
                         vec![provider.default_model.clone()],
-                        format!("Antigravity CLI responded ({version}) at {bin}. Sign in with the official Google account flow. Gemini API keys are a separate product."),
+                        format!("Antigravity CLI responded ({version}) at {bin}. Run Test Conversation to verify Google account sign-in before marking ready."),
                     ),
                     Err(why) => report(
                         true,
@@ -799,10 +906,10 @@ pub async fn probe_provider_health(
                 return match confirm_cli(&bin).await {
                     Ok(version) => report(
                         true,
-                        true,
+                        false,
                         &protocol,
                         vec![provider.default_model.clone()],
-                        format!("{name} CLI responded ({version}) at {bin}."),
+                        format!("{name} CLI responded ({version}) at {bin}. Run Test Conversation to verify sign-in before marking ready."),
                     ),
                     Err(why) => report(
                         true,
@@ -823,12 +930,19 @@ pub async fn probe_provider_health(
                         extract_openai_model_ids(&body),
                         format!("{name} accepted the API key."),
                     ),
+                    Probe::Failed(status) if status.as_u16() == 402 => report(
+                        true,
+                        false,
+                        &protocol,
+                        vec![],
+                        format!("{name} requires credits or billing (HTTP 402). Pick a free model or add credits in your provider account."),
+                    ),
                     Probe::Failed(status) if is_auth_failure(status) => report(
                         true,
                         false,
                         &protocol,
                         vec![],
-                        format!("{name} rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
+                        format!("{name} rejected the API key or blocked access (HTTP {status}). Check the key and model permissions."),
                     ),
                     _ => report(
                         true,
@@ -877,12 +991,19 @@ pub async fn probe_provider_health(
                         format!("Connected to {host}; the API key was accepted ({count} models)."),
                     )
                 }
+                Probe::Failed(status) if status.as_u16() == 402 => report(
+                    true,
+                    false,
+                    protocol,
+                    vec![],
+                    format!("{name} requires credits or billing (HTTP 402). Pick a free model or add credits in your provider account."),
+                ),
                 Probe::Failed(status) if is_auth_failure(status) => report(
                     true,
                     false,
                     protocol,
                     vec![],
-                    format!("{name} rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
+                    format!("{name} rejected the API key or blocked access (HTTP {status}). Check the key and model permissions."),
                 ),
                 Probe::Failed(status) => report(
                     true,

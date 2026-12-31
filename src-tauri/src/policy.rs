@@ -319,6 +319,7 @@ mod tests {
             mood: String::new(),
             provider_id: String::new(),
             model: String::new(),
+            inherit_provider_model: true,
             workspace_path: String::new(),
             autonomy_level: autonomy.into(),
             allowed_tools: Vec::new(),

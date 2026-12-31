@@ -3,6 +3,7 @@ import { Notify, ProviderConfig, ProviderHealthReport, ProviderTurnTest } from "
 import { Locale, t } from "../i18n/translations";
 import { nubiRpc } from "../api/bridge";
 import { SmartSetupBanner } from "./SmartSetupBanner";
+import { formatUserError } from "./chatFeedback";
 import {
   AlertCircle,
   CheckCircle2,
@@ -159,7 +160,13 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
   };
 
   const statusClass = (status: string) =>
-    status === "ready" ? "badge-mint" : status === "needs_auth" ? "badge-amber" : "badge-lavender";
+    status === "ready"
+      ? "badge-mint"
+      : status === "billing_required" || status === "blocked" || status === "error"
+        ? "badge-rose"
+        : status === "needs_auth"
+          ? "badge-amber"
+          : "badge-lavender";
 
   const categoryLabel = (prov: ProviderConfig) =>
     prov.category === "local_runtime"
@@ -187,7 +194,10 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
     const { result } = state;
     // A test the user stopped is not a failure of the provider: say so, and calmly.
     const stopped = !result.ok && result.stopped === true;
-    const reason = (result.error ?? "").replace(/^Provider error:\s*/, "");
+    const rawReason = (result.error ?? "").replace(/^Provider error:\s*/, "");
+    const reason = result.ok || stopped
+      ? rawReason
+      : formatUserError(rawReason, locale === "pt-BR", result.errorCode);
     const seconds = `${(result.latencyMs / 1000).toFixed(1)}s`;
     return (
       <div
