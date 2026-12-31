@@ -91,7 +91,7 @@ pub async fn scan_environment(core: &NubiCore, locale: &str) -> NubiResult<Envir
         if provider.enabled && provider.base_url.trim_end_matches('/') == runtime.base_url {
             let status = if !runtime.models.is_empty() && runtime.models.contains(&provider.default_model) {
                 "ready"
-            } else if runtime.running { "unverified" } else { "offline" };
+            } else if runtime.running { "model_unavailable" } else { "offline" };
             core.db.update_provider_health(&provider.id, status)?;
         }
     }

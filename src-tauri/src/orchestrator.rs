@@ -19,6 +19,7 @@ pub mod coordinator;
 pub(crate) mod evidence;
 mod goals;
 pub(crate) mod plan;
+pub(crate) mod project;
 #[cfg(test)]
 mod semantic_tests;
 pub(crate) use goals::browser_url_allowed;
@@ -365,6 +366,13 @@ impl NubiCore {
         // Initialize cognitive memory manager (Beta 6)
         let memory = Arc::new(crate::memory::CognitiveMemoryManager::new(db.clone(), None));
         let _ = memory.dedupe_fts_index();
+        // One-time, idempotent audit of lessons written before learning was tied to
+        // verified evidence. Suspect rows go to review (never deleted).
+        if db.get_setting("memory_audit_v1").ok().flatten().is_none() {
+            if memory.audit_legacy_lessons().is_ok() {
+                let _ = db.set_setting("memory_audit_v1", "1");
+            }
+        }
         
         // Initialize identity and personality manager (Beta 6)
         let identity = Arc::new(crate::identity::IdentityManager::new(memory.clone(), db.clone()));
@@ -528,7 +536,10 @@ impl NubiCore {
             // Only invoke an LLM for background memory extraction when the turn itself
             // succeeded using the room's own explicitly resolved provider (never an
             // unrelated paid provider or after HTTP 402 / failure).
-            if succeeded_agent_msg.is_some() {
+            let is_fast_path = goals::local_note(content.trim()).is_some()
+                || goals::local_command(content.trim()).is_some()
+                || recurrence::parse(content.trim()).ok().flatten().is_some();
+            if succeeded_agent_msg.is_some() && !is_fast_path && content.trim().chars().count() >= 24 {
                 if let Some(agent_ref) = extraction_agent.as_ref() {
                     if let Ok((prov, _)) = self.resolve_agent_provider(agent_ref) {
                         if prov.enabled && prov.last_status == "ready" {
@@ -652,7 +663,7 @@ impl NubiCore {
                 .map(|t| format!("- {} ({})", t.name, t.role))
                 .collect();
             prompt.push_str(&format!(
-                "\nYour Nubi teammates in this room:\n{}\n",
+                "\nYour Nubi teammates in this room:\n{}\nWhen collaborating on a multi-file deliverable (e.g. a website or app), call delegate_task with arguments.deliver (file paths each teammate must produce) and arguments.depends_on (upstream artifact paths, tasks, or agent names). Finish by calling integrate_project so all deliverables are verified as ONE integrated project.\n",
                 roster.join("\n")
             ));
         }
@@ -803,32 +814,39 @@ impl NubiCore {
                 .collect();
             ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-            prompt.push_str("\nInstalled Active Skills:\n");
             let mut full_used = 0usize;
             let mut summary_used = 0usize;
-            for (idx, (_, sk)) in ranked.into_iter().enumerate() {
-                if idx < 2 && full_used < FULL_SKILLS_BUDGET {
-                    let remaining = FULL_SKILLS_BUDGET - full_used;
+            let mut skill_lines = Vec::new();
+            for (idx, (score, sk)) in ranked.into_iter().enumerate() {
+                if score >= 0.22 && idx < 2 && full_used < 3_200 {
+                    let remaining = 3_200 - full_used;
                     let body: String = sk
                         .instructions
                         .chars()
-                        .take(FULL_SKILL_CAP.min(remaining))
+                        .take(1_800.min(remaining))
                         .collect();
                     let line = format!("- {}: {}\n", sk.name, body);
                     full_used += body.chars().count();
-                    prompt.push_str(&line);
-                } else if summary_used < SKILL_SUMMARY_BUDGET {
+                    skill_lines.push(line);
+                } else if score >= 0.10 && summary_used < 800 {
                     let desc: String = sk.description.chars().take(120).collect();
                     let line = format!("- {} ({desc})\n", sk.name);
                     let len = line.chars().count();
-                    if summary_used + len <= SKILL_SUMMARY_BUDGET {
+                    if summary_used + len <= 800 {
                         summary_used += len;
-                        prompt.push_str(&line);
+                        skill_lines.push(line);
                     }
+                }
+            }
+            if !skill_lines.is_empty() {
+                prompt.push_str("\nRelevant Active Skills:\n");
+                for line in skill_lines {
+                    prompt.push_str(&line);
                 }
             }
         }
 
+        let _ = (FULL_SKILL_CAP, FULL_SKILLS_BUDGET, SKILL_SUMMARY_BUDGET);
         prompt.push_str(&self.tool_prompt(agent));
         Ok(prompt)
     }
@@ -1227,9 +1245,13 @@ impl NubiCore {
             return Ok(summary);
         }
         let items = vec![ParallelTaskItemInput {
+            id: None,
             agent_id: job.agent_id.clone(),
             title: format!("[Scheduled] {}", job.name),
             instructions: job.prompt.clone(),
+            depends_on: Vec::new(),
+            deliver: Vec::new(),
+            consolidate_in_agent_id: None,
         }];
         let results = self
             .dispatch_parallel_tasks(job.room_id.clone(), items)

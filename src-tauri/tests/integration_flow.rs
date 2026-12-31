@@ -216,7 +216,8 @@ async fn test_end_to_end_multi_agent_collaboration_and_parallel_execution() {
     let usage = dispatch_rpc_command(&core, "get_token_usage", json!({}))
         .await
         .unwrap();
-    assert_eq!(usage["totalTokens"].as_i64().unwrap(), (32 + 16) * 6);
+    // 6 execution/reply calls + 4 interpret_goal calls: every LLM call is now honestly accounted.
+    assert_eq!(usage["totalTokens"].as_i64().unwrap(), (32 + 16) * 10);
 
     let audits = dispatch_rpc_command(&core, "list_audit_logs", json!({}))
         .await

@@ -14,7 +14,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tokio::task::{Id, JoinError, JoinSet};
+use tokio::task::{Id, JoinSet};
 use uuid::Uuid;
 
 /// An in-flight turn: lets the UI show progress and lets the user stop it.
@@ -24,36 +24,6 @@ pub struct ActiveTurn {
     started: Instant,
     chars: Arc<AtomicUsize>,
     goal_id: Option<String>,
-}
-
-fn record_parallel_join(
-    joined: Result<(Id, String), JoinError>,
-    active_tasks: &mut HashMap<Id, String>,
-    core: &NubiCore,
-    first_error: &mut Option<NubiError>,
-) {
-    match joined {
-        Ok((id, task_id)) => {
-            let tracked = active_tasks.remove(&id);
-            if tracked.as_deref() != Some(task_id.as_str()) {
-                eprintln!("Parallel task tracking mismatch for {task_id}");
-            }
-        }
-        Err(error) => {
-            let message = format!("Parallel task terminated unexpectedly: {error}");
-            if let Some(task_id) = active_tasks.remove(&error.id()) {
-                if let Err(update_error) =
-                    core.db
-                        .update_task_state(&task_id, "failed", Some(&message))
-                {
-                    eprintln!("Could not mark interrupted task {task_id} failed: {update_error}");
-                }
-            }
-            if first_error.is_none() {
-                *first_error = Some(NubiError::Provider(message));
-            }
-        }
-    }
 }
 
 impl ActiveTurn {
@@ -318,6 +288,7 @@ impl NubiCore {
         let is_local_fast_path = depth == 0
             && !teammates.is_empty()
             && (super::goals::local_note(trigger_query).is_some()
+                || super::goals::local_command(trigger_query).is_some()
                 || super::recurrence::parse(trigger_query).ok().flatten().is_some());
         let (provider, effective_model) =
             match self.resolve_turn_provider(&effective_agent, &plan) {
@@ -406,11 +377,11 @@ impl NubiCore {
             content: system_prompt,
         }];
 
-        // The most recent 14 room messages give shared context, bounded to keep prompts lean.
-        let start = history.len().saturating_sub(14);
+        // The most recent 10 room messages give shared context, bounded to keep prompts lean.
+        let start = history.len().saturating_sub(10);
         let slice = &history[start..];
         let mut total_history_chars = 0usize;
-        const MAX_HISTORY_TOTAL: usize = 16_000;
+        const MAX_HISTORY_TOTAL: usize = 10_000;
         const MAX_MSG_CHARS: usize = 2_400;
         const MAX_TRIGGER_CHARS: usize = 12_000;
         let mut hist_turns: Vec<ChatTurn> = Vec::new();
@@ -500,8 +471,23 @@ impl NubiCore {
                         "\n\n_The answer was cut short because the model went silent. Ask the agent to continue._",
                     );
                 }
+                let cp_usage = self
+                    .db
+                    .load_checkpoint(goal_id)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+                let goal_tokens = cp_usage
+                    .as_ref()
+                    .and_then(|v| v["tokens"].as_u64())
+                    .unwrap_or((out.prompt_tokens + out.completion_tokens).max(0) as u64);
+                let goal_usd = cp_usage
+                    .as_ref()
+                    .and_then(|v| v["usd"].as_f64())
+                    .unwrap_or(0.0);
                 let meta = json!({
                     "goalId": goal_id,
+                    "goalTokens": goal_tokens,
+                    "goalUsd": goal_usd,
                     "providerId": provider.id,
                     "model": effective_agent.model,
                     "transport": out.transport_used,
@@ -657,8 +643,10 @@ impl NubiCore {
         }
     }
 
-    /// Executes a batch of tasks across agents in parallel (`tokio::task::JoinSet`).
-    /// Tasks assigned to the same agent run one after another so their answers never cross.
+    /// Executes a batch of tasks across agents in dependency waves (`tokio::task::JoinSet`).
+    /// Independent tasks run in parallel; dependent tasks wait for upstream deliverables,
+    /// receive authorized read-only copies via `share_dependencies`, and when any item
+    /// declares `deliver`, the coordinator verifies the consolidated project folder.
     pub async fn dispatch_parallel_tasks(
         &self,
         room_id: Option<String>,
@@ -670,12 +658,67 @@ impl NubiCore {
 
         let group_id = format!("parallel-{}", &Uuid::new_v4().to_string()[..8]);
         let concurrency = self.budget()?.parallelism;
-        let mut created_ids = Vec::with_capacity(items.len());
-        let mut join_set = JoinSet::new();
-        let mut active_tasks = HashMap::new();
-        let mut first_error = None;
 
-        for item in items {
+        // Build canonical keys for dependency resolution (supports explicit id, title, or agent_id).
+        let keys: Vec<String> = items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                item.id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("task-{idx}"))
+            })
+            .collect();
+        let mut key_to_idx: HashMap<String, usize> = HashMap::new();
+        for (idx, k) in keys.iter().enumerate() {
+            if key_to_idx.insert(k.to_lowercase(), idx).is_some() {
+                return Err(NubiError::Validation(format!("Duplicate task id: {k}")));
+            }
+        }
+        let resolve_dep = |dep: &str| -> Option<usize> {
+            let needle = dep.trim().to_lowercase();
+            if needle.is_empty() {
+                return None;
+            }
+            key_to_idx.get(&needle).copied().or_else(|| {
+                items.iter().position(|item| {
+                    item.title.eq_ignore_ascii_case(needle.as_str())
+                        || item.deliver.iter().any(|d| d.trim().eq_ignore_ascii_case(needle.as_str()))
+                })
+            })
+        };
+
+        let mut dep_indices: Vec<Vec<usize>> = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            let mut resolved = Vec::new();
+            for dep in &item.depends_on {
+                let target = resolve_dep(dep).ok_or_else(|| {
+                    NubiError::Validation(format!(
+                        "Task '{}' depends on unknown task or artifact '{dep}'",
+                        item.title
+                    ))
+                })?;
+                if target == idx {
+                    return Err(NubiError::Validation(format!(
+                        "Task '{}' cannot depend on itself",
+                        item.title
+                    )));
+                }
+                if !resolved.contains(&target) {
+                    resolved.push(target);
+                }
+            }
+            dep_indices.push(resolved);
+        }
+
+        // Cycle check via topological count.
+        let mut state: Vec<u8> = vec![0; items.len()]; // 0=pending, 1=running, 2=completed, 3=failed
+        let mut created_tasks: Vec<(AgentProfile, AgentTask)> = Vec::with_capacity(items.len());
+        let mut created_ids = Vec::with_capacity(items.len());
+        for item in &items {
             let agent = self.db.get_agent(&item.agent_id)?;
             let task = self.db.create_task(
                 None,
@@ -687,161 +730,303 @@ impl NubiCore {
                 Some(&group_id),
             )?;
             created_ids.push(task.id.clone());
+            created_tasks.push((agent, task));
+        }
 
-            if join_set.len() >= concurrency {
-                if let Some(joined) = join_set.join_next_with_id().await {
-                    record_parallel_join(joined, &mut active_tasks, self, &mut first_error);
+        let coordinator_agent = items
+            .iter()
+            .find_map(|item| item.consolidate_in_agent_id.as_deref().filter(|s| !s.trim().is_empty()))
+            .map(|id| self.db.get_agent(id))
+            .transpose()?
+            .unwrap_or_else(|| created_tasks[0].0.clone());
+        let any_deliverables = items.iter().any(|item| !item.deliver.is_empty());
+
+        let mut join_set: JoinSet<(usize, String, bool)> = JoinSet::new();
+        let mut active_tasks: HashMap<Id, (usize, String)> = HashMap::new();
+        let mut first_error = None;
+
+        loop {
+            // Mark tasks whose dependency failed as failed immediately.
+            let mut progressed = false;
+            for idx in 0..items.len() {
+                if state[idx] != 0 {
+                    continue;
+                }
+                if let Some(failed_dep) = dep_indices[idx].iter().copied().find(|&d| state[d] == 3) {
+                    let msg = format!(
+                        "Blocked by failed dependency: {}",
+                        items[failed_dep].title
+                    );
+                    let _ = self
+                        .db
+                        .update_task_state(&created_tasks[idx].1.id, "failed", Some(&msg));
+                    state[idx] = 3;
+                    progressed = true;
                 }
             }
 
-            let core = self.clone();
-            let room = room_id.clone();
-            let task_id = task.id.clone();
-            let tracked_task_id = task_id.clone();
-            let handle = join_set.spawn(async move {
-                let key = format!("{}:{}", turn_scope(room.as_deref()), agent.id);
-                let _gate = core.turn_gate(&key).await;
-                let turn = core.register_turn(&key);
-                let _ = core.db.update_task_state(&task.id, "running", None);
-                core.set_phase(&agent, room.as_deref(), "thinking", "thinking");
-                // The house reacts to the agent that owns the task, so the event says whose it is.
-                core.emit_event(
-                    "task.updated",
-                    json!({
-                        "taskId": task.id,
-                        "agentId": agent.id,
-                        "title": task.title,
-                        "status": "running"
-                    }),
-                );
+            // Launch ready tasks up to concurrency.
+            for idx in 0..items.len() {
+                if join_set.len() >= concurrency {
+                    break;
+                }
+                if state[idx] != 0 {
+                    continue;
+                }
+                if !dep_indices[idx].iter().all(|&d| state[d] == 2) {
+                    continue;
+                }
+                state[idx] = 1;
+                progressed = true;
 
-                // Stream the answer to anyone watching as `agent.delta` events.
-                let stream_core = core.clone();
-                let chars = turn.chars.clone();
-                let throttle = Mutex::new(DeltaThrottle::new());
-                let (agent_ref, room_ref, task_ref) = (&agent, &room, &task);
-                let on_delta = move |piece: &str| {
-                    if chars.fetch_add(piece.chars().count(), Ordering::SeqCst) == 0 {
-                        stream_core.set_phase(agent_ref, room_ref.as_deref(), "working", "working");
-                    }
-                    let batch = throttle.lock().expect("delta throttle poisoned").offer(piece);
-                    if let Some(text) = batch {
-                        stream_core.emit_event(
-                            "agent.delta",
-                            json!({
-                                "taskId": task_ref.id,
-                                "roomId": room_ref,
-                                "agentId": agent_ref.id,
-                                "text": text,
-                                "chars": chars.load(Ordering::SeqCst)
-                            }),
-                        );
-                    }
-                };
+                let (agent, task) = created_tasks[idx].clone();
+                let item = items[idx].clone();
+                let dep_artifacts: Vec<String> = dep_indices[idx]
+                    .iter()
+                    .flat_map(|&d| {
+                        if !items[d].deliver.is_empty() {
+                            items[d].deliver.clone()
+                        } else {
+                            vec![items[d].title.clone()]
+                        }
+                    })
+                    .collect();
 
-                let provider = core.resolve_agent_provider(&agent);
-                // How the task really ended, so the final event never claims more than happened.
-                let mut finished = "failed";
-                match provider {
-                    Ok((prov, effective_model)) => {
-                        let mut effective_agent = agent.clone();
-                        effective_agent.provider_id = prov.id.clone();
-                        effective_agent.model = effective_model;
-                        let result = match core.build_agent_system_prompt(
-                            &effective_agent,
-                            &[],
-                            &task.instructions,
-                            room.as_deref(),
-                        ) {
-                            Ok(system_prompt) => {
-                                let turns = vec![
-                                    ChatTurn {
-                                        role: "system".into(),
-                                        content: system_prompt,
-                                    },
-                                    ChatTurn {
-                                        role: "user".into(),
-                                        content: format!(
-                                            "Task: {}\n\nInstructions:\n{}",
-                                            task.title, task.instructions
-                                        ),
-                                    },
-                                ];
-                                core.execute_goal(
-                                    &effective_agent,
-                                    &prov,
-                                    turns,
-                                    &task.instructions,
-                                    room.as_deref(),
-                                    &[],
-                                    0,
-                                    &turn.cancel,
-                                    &on_delta,
-                                    None,
-                                )
-                                .await
-                            }
-                            Err(error) => Err(error),
-                        };
-                        match result {
-                            Ok(out) => {
-                                if out.stopped || out.truncated {
-                                    let _ = core.db.update_task_state(
-                                        &task.id,
-                                        "failed",
-                                        Some("Stopped before the answer was complete."),
-                                    );
-                                } else {
-                                    finished = "completed";
-                                    let _ = core
-                                        .db
-                                        .update_task_state(&task.id, "completed", Some(&out.content));
-                                    if let Some(rid) = room.as_deref() {
-                                        let _ = core.db.append_message(
-                                            rid,
-                                            "agent",
-                                            Some(&agent.id),
-                                            &agent.name,
-                                            &format!("**Parallel task done — {}**\n\n{}", task.title, out.content),
-                                            "{}",
-                                            out.prompt_tokens,
-                                            out.completion_tokens,
-                                        );
-                                    }
-                                }
-                            }
+                let core = self.clone();
+                let room = room_id.clone();
+                let coordinator = coordinator_agent.clone();
+                let group = group_id.clone();
+                let task_id = task.id.clone();
+                let tracked_task_id = task_id.clone();
+                let handle = join_set.spawn(async move {
+                    let key = format!("{}:{}", turn_scope(room.as_deref()), agent.id);
+                    let _gate = core.turn_gate(&key).await;
+                    let turn = core.register_turn(&key);
+                    let _ = core.db.update_task_state(&task.id, "running", None);
+                    core.set_phase(&agent, room.as_deref(), "thinking", "thinking");
+                    core.emit_event(
+                        "task.updated",
+                        json!({
+                            "taskId": task.id,
+                            "agentId": agent.id,
+                            "title": task.title,
+                            "status": "running"
+                        }),
+                    );
+
+                    // Share upstream authorized artifacts before running this dependent task.
+                    let shared_note = if !dep_artifacts.is_empty() {
+                        match core.share_dependencies(&coordinator, &agent, &group, &dep_artifacts) {
+                            Ok(note) => note,
                             Err(err) => {
                                 let _ = core.db.update_task_state(&task.id, "failed", Some(&err.to_string()));
+                                if core.release_turn(&key, &turn.cancel) {
+                                    core.set_phase(&agent, room.as_deref(), "idle", "alert");
+                                }
+                                core.emit_event(
+                                    "task.updated",
+                                    json!({
+                                        "taskId": task.id,
+                                        "agentId": agent.id,
+                                        "title": task.title,
+                                        "status": "failed"
+                                    }),
+                                );
+                                return (idx, task_id, false);
                             }
                         }
+                    } else {
+                        String::new()
+                    };
+
+                    let deliver_note = if item.deliver.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "\n\nRequired workspace file deliverable(s): {}. Write non-empty files with those exact relative paths.",
+                            item.deliver.join(", ")
+                        )
+                    };
+                    let full_instructions = format!("{}{}{}", task.instructions, shared_note, deliver_note);
+
+                    let stream_core = core.clone();
+                    let chars = turn.chars.clone();
+                    let throttle = Mutex::new(DeltaThrottle::new());
+                    let (agent_ref, room_ref, task_ref) = (&agent, &room, &task);
+                    let on_delta = move |piece: &str| {
+                        if chars.fetch_add(piece.chars().count(), Ordering::SeqCst) == 0 {
+                            stream_core.set_phase(agent_ref, room_ref.as_deref(), "working", "working");
+                        }
+                        let batch = throttle.lock().expect("delta throttle poisoned").offer(piece);
+                        if let Some(text) = batch {
+                            stream_core.emit_event(
+                                "agent.delta",
+                                json!({
+                                    "taskId": task_ref.id,
+                                    "roomId": room_ref,
+                                    "agentId": agent_ref.id,
+                                    "text": text,
+                                    "chars": chars.load(Ordering::SeqCst)
+                                }),
+                            );
+                        }
+                    };
+
+                    let provider = core.resolve_agent_provider(&agent);
+                    let mut finished = "failed";
+                    match provider {
+                        Ok((prov, effective_model)) => {
+                            let mut effective_agent = agent.clone();
+                            effective_agent.provider_id = prov.id.clone();
+                            effective_agent.model = effective_model;
+                            let result = match core.build_agent_system_prompt(
+                                &effective_agent,
+                                &[],
+                                &full_instructions,
+                                room.as_deref(),
+                            ) {
+                                Ok(system_prompt) => {
+                                    let turns = vec![
+                                        ChatTurn {
+                                            role: "system".into(),
+                                            content: system_prompt,
+                                        },
+                                        ChatTurn {
+                                            role: "user".into(),
+                                            content: format!(
+                                                "Task: {}\n\nInstructions:\n{}",
+                                                task.title, full_instructions
+                                            ),
+                                        },
+                                    ];
+                                    core.execute_goal(
+                                        &effective_agent,
+                                        &prov,
+                                        turns,
+                                        &full_instructions,
+                                        room.as_deref(),
+                                        &[],
+                                        0,
+                                        &turn.cancel,
+                                        &on_delta,
+                                        None,
+                                    )
+                                    .await
+                                }
+                                Err(error) => Err(error),
+                            };
+                            match result {
+                                Ok(out) => {
+                                    if out.stopped || out.truncated {
+                                        let _ = core.db.update_task_state(
+                                            &task.id,
+                                            "failed",
+                                            Some("Stopped before the answer was complete."),
+                                        );
+                                    } else if !item.deliver.is_empty() {
+                                        match core.collect_deliverables(
+                                            &coordinator,
+                                            &agent,
+                                            &group,
+                                            &task.title,
+                                            &item.deliver,
+                                        ) {
+                                            Ok(collected) => {
+                                                finished = "completed";
+                                                let note = format!(
+                                                    "{}\n\nCollected artifacts: {}",
+                                                    out.content,
+                                                    serde_json::to_string(&collected).unwrap_or_default()
+                                                );
+                                                let _ = core.db.update_task_state(&task.id, "completed", Some(&note));
+                                            }
+                                            Err(err) => {
+                                                let _ = core.db.update_task_state(&task.id, "failed", Some(&err.to_string()));
+                                            }
+                                        }
+                                    } else {
+                                        finished = "completed";
+                                        let _ = core
+                                            .db
+                                            .update_task_state(&task.id, "completed", Some(&out.content));
+                                    }
+                                    if finished == "completed" {
+                                        if let Some(rid) = room.as_deref() {
+                                            let _ = core.db.append_message(
+                                                rid,
+                                                "agent",
+                                                Some(&agent.id),
+                                                &agent.name,
+                                                &format!("**Parallel task done — {}**\n\n{}", task.title, out.content),
+                                                "{}",
+                                                out.prompt_tokens,
+                                                out.completion_tokens,
+                                            );
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    let _ = core.db.update_task_state(&task.id, "failed", Some(&err.to_string()));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            let _ = core.db.update_task_state(&task.id, "failed", Some(&err.to_string()));
+                        }
                     }
-                    Err(err) => {
-                        let _ = core.db.update_task_state(&task.id, "failed", Some(&err.to_string()));
+
+                    if core.release_turn(&key, &turn.cancel) {
+                        core.set_phase(&agent, room.as_deref(), "idle", if finished == "completed" { "happy" } else { "alert" });
+                    }
+                    core.emit_event(
+                        "task.updated",
+                        json!({
+                            "taskId": task.id,
+                            "agentId": agent.id,
+                            "title": task.title,
+                            "status": finished
+                        }),
+                    );
+                    (idx, task_id, finished == "completed")
+                });
+                active_tasks.insert(handle.id(), (idx, tracked_task_id));
+            }
+
+            if let Some(joined) = join_set.join_next_with_id().await {
+                match joined {
+                    Ok((id, (idx, task_id, ok))) => {
+                        active_tasks.remove(&id);
+                        state[idx] = if ok { 2 } else { 3 };
+                        let _ = task_id;
+                    }
+                    Err(error) => {
+                        let message = format!("Parallel task terminated unexpectedly: {error}");
+                        if let Some((idx, task_id)) = active_tasks.remove(&error.id()) {
+                            state[idx] = 3;
+                            let _ = self.db.update_task_state(&task_id, "failed", Some(&message));
+                        }
+                        if first_error.is_none() {
+                            first_error = Some(NubiError::Provider(message));
+                        }
                     }
                 }
-
-                if core.release_turn(&key, &turn.cancel) {
-                    core.set_phase(&agent, room.as_deref(), "idle", "happy");
+            } else if state.iter().any(|&s| s == 0) {
+                if !progressed {
+                    return Err(NubiError::Validation(
+                        "Cyclic dependency detected among parallel tasks".into(),
+                    ));
                 }
-                core.emit_event(
-                    "task.updated",
-                    json!({
-                        "taskId": task.id,
-                        "agentId": agent.id,
-                        "title": task.title,
-                        "status": finished
-                    }),
-                );
-                task_id
-            });
-            active_tasks.insert(handle.id(), tracked_task_id);
+            } else {
+                break;
+            }
         }
 
-        while let Some(joined) = join_set.join_next_with_id().await {
-            record_parallel_join(joined, &mut active_tasks, self, &mut first_error);
-        }
         if let Some(error) = first_error {
             return Err(error);
+        }
+
+        if any_deliverables && state.iter().all(|&s| s == 2) {
+            self.integrate_project(&coordinator_agent, &group_id, None)?;
         }
 
         let all = self.db.list_tasks()?;
@@ -1012,9 +1197,13 @@ mod tests {
         let items = agents
             .iter()
             .map(|agent| ParallelTaskItemInput {
+                id: None,
                 agent_id: agent.id.clone(),
                 title: format!("Task for {}", agent.name),
                 instructions: "Complete this small task.".into(),
+                depends_on: Vec::new(),
+                deliver: Vec::new(),
+                consolidate_in_agent_id: None,
             })
             .collect();
         let tasks = core.dispatch_parallel_tasks(None, items).await.unwrap();

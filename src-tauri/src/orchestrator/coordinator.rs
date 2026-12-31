@@ -434,6 +434,12 @@ pub(crate) fn plan_from_intention(
                 push_unique_cap(&mut capabilities, "memory");
                 push_unique_helper(&mut helpers, helper_nubi());
             }
+            super::plan::RequirementKind::ProjectIntegrated => {
+                push_unique_cap(&mut capabilities, "code");
+                push_unique_cap(&mut capabilities, "files");
+                push_unique_helper(&mut helpers, helper_byte());
+                push_unique_helper(&mut helpers, helper_pip());
+            }
         }
     }
 
@@ -635,6 +641,24 @@ impl NubiCore {
                 "needs_auth" => {
                     return Err(NubiError::Provider(format!(
                         "{} needs valid authentication. Check your API key or CLI login in AI Providers.",
+                        configured.display_name
+                    )));
+                }
+                "installed" => {
+                    return Err(NubiError::Provider(format!(
+                        "{} is installed, but login and functional inference have not been verified yet. Run Test Conversation in AI Providers.",
+                        configured.display_name
+                    )));
+                }
+                "authenticated" => {
+                    return Err(NubiError::Provider(format!(
+                        "{} is authenticated, but model access and functional inference have not been verified yet. Run Test Conversation in AI Providers before using it.",
+                        configured.display_name
+                    )));
+                }
+                "model_unavailable" => {
+                    return Err(NubiError::Provider(format!(
+                        "The configured model on {} is not available in its model catalog. Refresh models and choose an available model in AI Providers.",
                         configured.display_name
                     )));
                 }

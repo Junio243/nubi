@@ -950,3 +950,148 @@ test("manual usability regressions: P4 draft preservation, P5 HTTP 402 zero-retr
   }
 });
 
+test("round-2 structural UX: Home create/delete conversation, Mission Hub usage, Memory audit, and Provider 4-state catalog refresh", async ({ page }) => {
+  test.slow();
+  const rpc = client(page.request);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(msg.text());
+  });
+
+  const mockServer = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      if (req.url?.endsWith("/models")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "e2e-r2-model" }, { id: "e2e-r2-alt" }] }));
+        return;
+      }
+      const parsed = JSON.parse(body || "{}");
+      const sys = parsed?.messages?.[0]?.content || "";
+      let content = "Concluído: nubi-r2-ok.";
+      if (sys.includes("You interpret a request")) {
+        content = JSON.stringify({
+          work: true,
+          domain: "coding",
+          objective: "Executar echo nubi-r2-ok",
+          requirements: [{ id: "c1", code: "run_command", detail: "echo nubi-r2-ok" }],
+        });
+      } else if (!body.includes("nubi-r2-ok") || !body.includes("exit")) {
+        content = "```nubi-action\n{\"action\":\"run_command\",\"plan\":\"Executar echo\",\"command\":\"echo nubi-r2-ok\"}\n```";
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        id: "cmpl-r2",
+        object: "chat.completion",
+        choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 180, completion_tokens: 42, total_tokens: 222 },
+      }));
+    });
+  });
+  await new Promise<void>((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+  const mockPort = (mockServer.address() as { port: number }).port;
+
+  const origProvider = (await rpc("list_providers")).find((p: { id: string }) => p.id === "lm-studio");
+  const room = await rpc("personal_room");
+  const agents = await rpc("list_agents");
+  const lead = agents.find((a: { id: string }) => a.id === room.agentIds[0]);
+  const origLead = lead ? { ...lead } : null;
+
+  try {
+    await rpc("update_provider", {
+      id: "lm-studio",
+      authMode: "local_no_auth",
+      enabled: true,
+      baseUrl: `http://127.0.0.1:${mockPort}`,
+      binaryCommand: "",
+      defaultModel: "e2e-r2-model",
+    });
+    await rpc("probe_provider", { id: "lm-studio" });
+    if (lead) {
+      await rpc("update_agent", {
+        id: lead.id,
+        input: {
+          ...lead,
+          providerId: "lm-studio",
+          model: "",
+          inheritProviderModel: true,
+        },
+      });
+    }
+
+    await page.reload();
+    await expect(page.getByTestId("sanctuary-welcome")).toBeVisible();
+
+    // 1. Create a new conversation from Home, validate empty title, verify pill, and 2-click delete with reload persistence.
+    await page.getByTestId("btn-home-new-conversation").click();
+    await expect(page.getByTestId("home-new-conversation-modal")).toBeVisible();
+    await page.getByTestId("btn-home-create-room-submit").click();
+    await expect(page.getByTestId("home-room-form-error")).toBeVisible();
+    await page.getByTestId("home-room-title-input").fill("E2E Equipe Site");
+    await page.getByTestId("btn-home-create-room-submit").click();
+
+    await expect(page.getByTestId("home-conversations-bar")).toContainText("E2E Equipe Site");
+    const createdRoom = (await rpc("list_rooms")).find((r: { title: string }) => r.title === "E2E Equipe Site");
+    expect(createdRoom).toBeTruthy();
+
+    const delBtn = page.getByTestId(`btn-home-delete-room-${createdRoom.id}`);
+    await delBtn.click();
+    await delBtn.click();
+    await expect(page.getByTestId("home-conversations-bar")).not.toContainText("E2E Equipe Site");
+    await page.reload();
+    await expect(page.getByTestId("sanctuary-welcome")).toBeVisible();
+    await expect(page.getByTestId("home-conversations-bar")).not.toContainText("E2E Equipe Site");
+
+    // 2. Run a real turn and inspect Home Mission Hub + per-goal usage.
+    await page.getByTestId("chat-composer-input").fill("Execute echo nubi-r2-ok e confirme o resultado.");
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("nubi-workspace-panel")).toBeVisible();
+    await expect(page.getByTestId("workspace-goal-usage")).toBeVisible({ timeout: 20000 });
+
+    await page.getByTestId("nav-home").click();
+    await expect(page.getByTestId("home-mission-hub")).toBeVisible();
+    await expect(page.getByTestId("home-involved-agents")).toBeVisible();
+    await expect(page.getByTestId("home-results-card")).toBeVisible();
+    await expect(page.getByTestId("home-goal-usage")).toContainText(/tok/);
+    await page.screenshot({ path: "test-results/visual-audit/home-mission-hub-1440.png", fullPage: true, animations: "disabled" });
+
+    // 3. Memory Sanctuary audit button works cleanly.
+    await page.getByTestId("nav-memory-view").click();
+    await expect(page.getByTestId("btn-audit-memories")).toBeVisible();
+    await page.getByTestId("btn-audit-memories").click();
+
+    // 4. Providers 4-state capability pills + refresh models catalog.
+    await page.getByTestId("btn-studio-menu").click();
+    await page.getByTestId("advanced-toggle").click();
+    await page.getByTestId("nav-integrations").click();
+    await expect(page.getByTestId("provider-card-lm-studio")).toBeVisible();
+    await page.getByTestId("btn-refresh-models-lm-studio").click();
+    await expect(page.getByTestId("provider-checks-lm-studio")).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("provider-checks-lm-studio")).toContainText(/Instalação|Installed/i);
+    await expect(page.getByTestId("provider-checks-lm-studio")).toContainText(/Autenticação|Auth/i);
+    await expect(page.getByTestId("provider-checks-lm-studio")).toContainText(/Modelo|Model/i);
+    await expect(page.getByTestId("provider-checks-lm-studio")).toContainText(/Inferência|Inference/i);
+    await page.screenshot({ path: "test-results/visual-audit/providers-checks-1440.png", animations: "disabled" });
+
+    expect(errors, `Unexpected console/page errors: ${errors.join("\n")}`).toEqual([]);
+  } finally {
+    mockServer.close();
+    if (origLead) {
+      await rpc("update_agent", { id: origLead.id, input: origLead }).catch(() => {});
+    }
+    if (origProvider) {
+      await rpc("update_provider", {
+        id: origProvider.id,
+        authMode: origProvider.authMode,
+        enabled: origProvider.enabled,
+        baseUrl: origProvider.baseUrl,
+        binaryCommand: origProvider.binaryCommand,
+        defaultModel: origProvider.defaultModel,
+      }).catch(() => {});
+    }
+  }
+});
+
+

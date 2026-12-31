@@ -38,7 +38,8 @@ pub(super) const CATALOG: &[ToolSpec] = &[
     ToolSpec { name: "browser_inspect", permission: "browser_inspect", parameters: "path (HTTPS URL, or HTTP on localhost)" },
     ToolSpec { name: "github_list", permission: "github_action", parameters: "path (owner/repo)" },
     ToolSpec { name: "mcp_call", permission: "mcp_call", parameters: "server (id),tool,arguments (object)" },
-    ToolSpec { name: "delegate_task", permission: "delegate_task", parameters: "target_agent,instructions,title" },
+    ToolSpec { name: "delegate_task", permission: "delegate_task", parameters: "target_agent,instructions,title?,arguments?{depends_on?,deliver?}" },
+    ToolSpec { name: "integrate_project", permission: "write_file", parameters: "path? (project folder; defaults to current goal project)" },
     ToolSpec { name: "list_workflows", permission: "automation", parameters: "" },
     ToolSpec { name: "create_team", permission: "create_team", parameters: "content (goal), category (pt-BR or en)" },
     ToolSpec { name: "draft_workflow", permission: "automation", parameters: "content (goal), category (pt-BR or en)" },
@@ -58,6 +59,34 @@ pub(super) fn permission_for(name: &str) -> Option<&'static str> {
         .iter()
         .find(|tool| tool.name == name)
         .map(|tool| tool.permission)
+}
+
+/// Compact one-line tool catalog for prompts containing ONLY granted and available tools.
+/// Avoids sending repetitive JSON manifests of ungranted tools on every LLM round.
+pub(super) fn prompt_catalog(agent: &AgentProfile, mcp_tool_available: bool) -> String {
+    let lines: Vec<String> = CATALOG
+        .iter()
+        .filter(|tool| {
+            agent
+                .allowed_tools
+                .iter()
+                .any(|permission| permission == tool.permission)
+                && (tool.name != "mcp_call" || mcp_tool_available)
+        })
+        .map(|tool| {
+            if tool.parameters.is_empty() {
+                format!("- {}", tool.name)
+            } else {
+                let short: String = tool.parameters.chars().take(120).collect();
+                format!("- {}({short})", tool.name)
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        "(none granted)".to_string()
+    } else {
+        lines.join("\n")
+    }
 }
 
 pub(super) fn manifest(agent: &AgentProfile, mcp_tool_available: bool) -> Vec<Value> {
@@ -121,9 +150,69 @@ pub(super) fn manifest(agent: &AgentProfile, mcp_tool_available: bool) -> Vec<Va
         .collect()
 }
 
-pub(super) fn native_definitions(
+fn tool_allowed_for_requirements(
+    tool_name: &str,
+    requirements: &[super::plan::Requirement],
+    has_team: bool,
+) -> bool {
+    use super::plan::RequirementKind;
+    if has_team && matches!(tool_name, "delegate_task" | "integrate_project" | "write_file" | "read_file" | "list_files") {
+        return true;
+    }
+    requirements.iter().any(|req| match req.kind {
+        RequirementKind::CommandRan => matches!(
+            tool_name,
+            "run_command" | "read_file" | "list_files" | "write_file" | "create_dir"
+        ),
+        RequirementKind::FileWritten
+        | RequirementKind::PdfCreated
+        | RequirementKind::FileMoved
+        | RequirementKind::DirCreated
+        | RequirementKind::FileDeleted => matches!(
+            tool_name,
+            "write_file" | "create_pdf" | "read_file" | "list_files" | "move_file" | "create_dir" | "delete_file"
+        ),
+        RequirementKind::WebSource | RequirementKind::BrowserAction => matches!(
+            tool_name,
+            "intelligent_search"
+                | "intelligent_navigate"
+                | "intelligent_browser_session"
+                | "intelligent_follow"
+                | "intelligent_paginate"
+                | "intelligent_scroll"
+                | "browser"
+                | "browser_inspect"
+                | "write_file"
+                | "create_pdf"
+        ),
+        RequirementKind::ScheduleCreated | RequirementKind::WorkflowDrafted => matches!(
+            tool_name,
+            "create_schedule" | "manage_schedule" | "list_schedules" | "draft_workflow" | "list_workflows"
+        ),
+        RequirementKind::MemoryRecorded => matches!(tool_name, "remember_fact" | "recall"),
+        RequirementKind::TeamCreated => matches!(tool_name, "create_team" | "delegate_task"),
+        RequirementKind::ProjectIntegrated => matches!(
+            tool_name,
+            "integrate_project" | "delegate_task" | "read_file" | "list_files" | "write_file" | "create_dir"
+        ),
+        RequirementKind::GitHubBranch
+        | RequirementKind::GitHubPr
+        | RequirementKind::GitHubIssue => matches!(tool_name, "github" | "github_list" | "watch_actions"),
+        RequirementKind::CalendarEvent => matches!(tool_name, "calendar" | "calendar_next"),
+        RequirementKind::TelegramSend => matches!(tool_name, "telegram" | "telegram_identity"),
+        RequirementKind::DiscordSend => matches!(tool_name, "discord" | "discord_identity"),
+        RequirementKind::GmailDraft | RequirementKind::GmailReply | RequirementKind::GmailSend => {
+            matches!(tool_name, "gmail" | "gmail_labels")
+        }
+    })
+}
+
+pub(super) fn native_definitions_for(
     agent: &AgentProfile,
     mcp_tool_available: bool,
+    requirements: &[super::plan::Requirement],
+    include_all: bool,
+    has_team: bool,
 ) -> Vec<Value> {
     let mut definitions: Vec<_> = CATALOG
         .iter()
@@ -133,6 +222,9 @@ pub(super) fn native_definitions(
                 .iter()
                 .any(|permission| permission == tool.permission)
                 && (tool.name != "mcp_call" || mcp_tool_available)
+                && (include_all
+                    || requirements.is_empty()
+                    || tool_allowed_for_requirements(tool.name, requirements, has_team))
         })
         .map(|tool| {
             let description = crate::actions::OPS
@@ -150,6 +242,10 @@ pub(super) fn native_definitions(
             })
         })
         .collect();
+    // Safety net: never drop all tools if a requirement mapped poorly.
+    if definitions.is_empty() && !include_all {
+        return native_definitions_for(agent, mcp_tool_available, requirements, true, has_team);
+    }
     definitions.push(json!({
         "type":"function",
         "function":{
@@ -162,6 +258,14 @@ pub(super) fn native_definitions(
         }
     }));
     definitions
+}
+
+#[allow(dead_code)]
+pub(super) fn native_definitions(
+    agent: &AgentProfile,
+    mcp_tool_available: bool,
+) -> Vec<Value> {
+    native_definitions_for(agent, mcp_tool_available, &[], true, false)
 }
 
 fn object_schema(properties: Value, required: &[&str]) -> Value {
@@ -277,10 +381,19 @@ fn native_parameters(name: &str) -> Value {
             json!({
                 "target_agent":{"type":"string"},
                 "instructions":{"type":"string"},
-                "title":{"type":"string"}
+                "title":{"type":"string"},
+                "arguments":{
+                    "type":"object",
+                    "properties":{
+                        "depends_on":{"type":"array","items":{"type":"string"}},
+                        "deliver":{"type":"array","items":{"type":"string"}}
+                    },
+                    "additionalProperties":false
+                }
             }),
             &["target_agent","instructions"],
         ),
+        "integrate_project" => object_schema(path, &[]),
         "create_team" | "draft_workflow" => object_schema(
             json!({
                 "content":{"type":"string"},

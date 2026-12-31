@@ -75,6 +75,7 @@ fn local_read(tool: &str) -> bool {
             | "list_tasks"
             | "remember_fact"
             | "plan_steps"
+            | "integrate_project"
     )
 }
 

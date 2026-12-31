@@ -431,6 +431,7 @@ impl Database {
         Self::add_column_if_missing(&conn, "cognitive_memories", "embedding_source", "TEXT")?;
         Self::add_column_if_missing(&conn, "permission_requests", "room_id", "TEXT")?;
         Self::add_column_if_missing(&conn, "permission_requests", "goal_id", "TEXT")?;
+        Self::add_column_if_missing(&conn, "token_usage", "goal_id", "TEXT")?;
 
         let inheritance_migrated = conn
             .query_row(
@@ -1268,27 +1269,93 @@ impl Database {
     }
 
     pub fn create_room(&self, input: CreateRoomInput) -> NubiResult<ChatRoom> {
-        if input.title.trim().is_empty() {
+        let title = input.title.trim();
+        if title.is_empty() {
             return Err(NubiError::Validation("Room title is required".into()));
         }
+        let mut agent_ids: Vec<String> = Vec::new();
+        for raw_id in input.agent_ids {
+            let trimmed = raw_id.trim();
+            if !trimmed.is_empty() && !agent_ids.iter().any(|existing| existing == trimmed) {
+                agent_ids.push(trimmed.to_string());
+            }
+        }
+        if agent_ids.is_empty() {
+            return Err(NubiError::Validation(
+                "Select at least one agent for the conversation".into(),
+            ));
+        }
+        let kind = match input.kind.trim() {
+            "direct" => "direct",
+            "team" | "group" => "team",
+            "" if agent_ids.len() <= 1 => "direct",
+            "" => "team",
+            other => {
+                return Err(NubiError::Validation(format!(
+                    "Invalid room kind: {other}"
+                )))
+            }
+        };
         let id = format!("room-{}", &Uuid::new_v4().to_string()[..8]);
         let now = Utc::now().to_rfc3339();
-        let ids_json = serde_json::to_string(&input.agent_ids)?;
+        let ids_json = serde_json::to_string(&agent_ids)?;
         {
             let conn = self.conn.lock().unwrap();
+            for aid in &agent_ids {
+                let exists: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM agents WHERE id=?1",
+                    params![aid],
+                    |r| r.get(0),
+                )?;
+                if exists == 0 {
+                    return Err(NubiError::NotFound(format!("Agent not found: {aid}")));
+                }
+            }
             conn.execute(
                 "INSERT INTO rooms (id, title, kind, goal, agent_ids_json, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                params![id, input.title.trim(), input.kind, input.goal.trim(), ids_json, now],
+                params![id, title, kind, input.goal.trim(), ids_json, now],
             )?;
         }
         self.get_room(&id)
     }
 
     pub fn delete_room(&self, room_id: &str) -> NubiResult<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM goal_runs WHERE room=?1",params![room_id])?;
-        conn.execute("DELETE FROM rooms WHERE id=?1", params![room_id])?;
+        let mut conn = self.conn.lock().unwrap();
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM rooms WHERE id=?1",
+            params![room_id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Err(NubiError::NotFound(format!("Room not found: {room_id}")));
+        }
+        let personal_id: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key='personal_room'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if personal_id.as_deref() == Some(room_id) {
+            return Err(NubiError::Validation(
+                "Cannot delete the primary personal sanctuary room".into(),
+            ));
+        }
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM goal_runs WHERE room=?1", params![room_id])?;
+        tx.execute(
+            "DELETE FROM permission_requests WHERE room_id=?1",
+            params![room_id],
+        )?;
+        tx.execute("DELETE FROM tasks WHERE room_id=?1", params![room_id])?;
+        tx.execute("DELETE FROM messages WHERE room_id=?1", params![room_id])?;
+        tx.execute(
+            "DELETE FROM app_settings WHERE key LIKE ?1",
+            params![format!("browser_activity:room:{room_id}:%")],
+        )?;
+        tx.execute("DELETE FROM rooms WHERE id=?1", params![room_id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2490,12 +2557,36 @@ impl Database {
         prompt_tokens: i64,
         completion_tokens: i64,
     ) -> NubiResult<()> {
+        self.record_token_usage_for_goal(
+            provider_id,
+            model,
+            agent_id,
+            agent_name,
+            room_id,
+            None,
+            prompt_tokens,
+            completion_tokens,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_token_usage_for_goal(
+        &self,
+        provider_id: &str,
+        model: &str,
+        agent_id: &str,
+        agent_name: &str,
+        room_id: Option<&str>,
+        goal_id: Option<&str>,
+        prompt_tokens: i64,
+        completion_tokens: i64,
+    ) -> NubiResult<()> {
         let cost_per_1k = Self::price(provider_id);
         let cost_usd = ((prompt_tokens + completion_tokens) as f64 / 1000.0) * cost_per_1k;
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO token_usage (id, provider_id, model, agent_id, agent_name, room_id, prompt_tokens, completion_tokens, cost_usd, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO token_usage (id, provider_id, model, agent_id, agent_name, room_id, goal_id, prompt_tokens, completion_tokens, cost_usd, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 Uuid::new_v4().to_string(),
                 provider_id,
@@ -2503,10 +2594,11 @@ impl Database {
                 agent_id,
                 agent_name,
                 room_id,
+                goal_id,
                 prompt_tokens,
                 completion_tokens,
                 cost_usd,
-                Utc::now().to_rfc3339()
+                Utc::now().to_rfc3339(),
             ],
         )?;
         Ok(())
@@ -2672,6 +2764,14 @@ impl Database {
         let rows=stmt.query_map([room],|r|r.get::<_,String>(0))?;
         rows.map(|s|Ok(serde_json::from_str(&s?)?)).collect()
     }
+    pub fn recent_checkpoints(&self, room: &str, limit: usize) -> NubiResult<Vec<serde_json::Value>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT data FROM goal_runs WHERE room=?1 ORDER BY updated DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![room, limit.min(50) as i64], |r| r.get::<_, String>(0))?;
+        rows.map(|s| Ok(serde_json::from_str(&s?)?)).collect()
+    }
     pub fn get_setting(&self, key: &str) -> NubiResult<Option<String>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -2725,6 +2825,15 @@ impl Database {
             "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_settings_with_prefix(&self, prefix: &str) -> NubiResult<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM app_settings WHERE key LIKE ?1",
+            params![format!("{prefix}%")],
         )?;
         Ok(())
     }

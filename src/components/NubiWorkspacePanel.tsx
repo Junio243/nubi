@@ -56,6 +56,8 @@ interface NubiWorkspacePanelProps {
   agent: AgentProfile | null;
   activeGoalId?: string | null;
   pausedGoals?: GoalRunSummary[];
+  recentGoals?: GoalRunSummary[];
+  agents?: AgentProfile[];
   turnError?: { message: string; errorCode?: string | null } | null;
   activePlan: CoordinatorPlanEvent | null;
   browserActivity: BrowserActivitySnapshot | null;
@@ -117,6 +119,8 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   agent,
   activeGoalId,
   pausedGoals = [],
+  recentGoals = [],
+  agents = [],
   turnError,
   activePlan,
   browserActivity,
@@ -171,6 +175,9 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
 
   const allRuns = useMemo(() => {
     const map = new Map<string, GoalRunSummary>();
+    for (const r of recentGoals) {
+      if (r?.id) map.set(r.id, r);
+    }
     for (const r of pausedGoals) {
       if (r?.id) map.set(r.id, r);
     }
@@ -178,7 +185,14 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
       if (r?.id) map.set(r.id, r);
     }
     return Array.from(map.values());
-  }, [pausedGoals, goalRuns]);
+  }, [recentGoals, pausedGoals, goalRuns]);
+
+  const currentGoalSummary = useMemo(() => {
+    if (activeGoalId) {
+      return allRuns.find((r) => r.id === activeGoalId) ?? null;
+    }
+    return allRuns[0] ?? null;
+  }, [activeGoalId, allRuns]);
 
   const isCurrentGoalPaused = useMemo(() => {
     if (activeGoalId) {
@@ -215,7 +229,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
     try {
       const [msgs, runs] = await Promise.all([
         nubiRpc<RoomMessage[]>("list_messages", { roomId: room.id }),
-        nubiRpc<GoalRunSummary[]>("goal_runs", { roomId: room.id }).catch(
+        nubiRpc<GoalRunSummary[]>("goal_runs", { roomId: room.id, includeFinished: true }).catch(
           () => [] as GoalRunSummary[],
         ),
       ]);
@@ -781,6 +795,17 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
             <span className={`nubi2-status-dot is-${companionState}`} aria-hidden="true" />
             {stateLabel}
           </span>
+          {currentGoalSummary && (
+            <span className="nubi2-goal-usage-pill" data-testid="workspace-goal-usage">
+              {`${(currentGoalSummary.tokens ?? 0).toLocaleString(pt ? "pt-BR" : "en-US")} tok · $${
+                (currentGoalSummary.usd ?? 0) === 0
+                  ? "0.00"
+                  : (currentGoalSummary.usd ?? 0) < 0.01
+                    ? (currentGoalSummary.usd ?? 0).toFixed(4)
+                    : (currentGoalSummary.usd ?? 0).toFixed(2)
+              }${currentGoalSummary.llmCalls != null ? ` · ${currentGoalSummary.llmCalls} LLM` : ""}`}
+            </span>
+          )}
         </div>
 
         <div className="nubi2-ws-head-actions">
@@ -900,11 +925,24 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
             <div className="nubi2-ws-state-pill" role="status" aria-live="polite">
               <span className={`nubi2-status-dot is-${companionState}`} aria-hidden="true" />
               <strong>{stateLabel}</strong>
-              {helpers.length > 0 && (
-                <span className="nubi2-helper-count">
-                  + {helpers.map((h) => h.name).join(", ")}
-                </span>
-              )}
+              {(() => {
+                const names = Array.from(
+                  new Set([
+                    ...helpers.map((h) => h.name),
+                    ...(currentGoalSummary?.involvedAgents ?? []).map(
+                      (id) => agents.find((a) => a.id === id)?.name ?? id,
+                    ),
+                    ...(room?.agentIds ?? [])
+                      .map((id) => agents.find((a) => a.id === id)?.name)
+                      .filter((x): x is string => Boolean(x)),
+                  ]),
+                ).filter((name) => !agent || name !== agent.name);
+                return names.length > 0 ? (
+                  <span className="nubi2-helper-count" data-testid="workspace-involved-agents">
+                    + {names.join(", ")}
+                  </span>
+                ) : null;
+              })()}
             </div>
           </div>
 

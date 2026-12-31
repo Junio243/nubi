@@ -1,14 +1,14 @@
 # Nubi Refactor Checkpoint — Alxia
 
 - **Branch**: `feat/alxia-nubi-core-and-studio-rebuild`
-- **Updated**: 2026-12-31 (correções P1–P7 dos testes manuais Windows)
-- **Status**: Correções P1–P7 implementadas e validadas localmente; enviando para PR #34, acompanhando CI e disparando instalador candidato Windows x64 (sem merge na `main` nem publicação de release).
+- **Updated**: 2026-12-31 (rodada 2: memória confiável, colaboração DAG, provedores 4 estados, eficiência, conclusão e Início unificado)
+- **Status**: Rodada 2 implementada e validada localmente; enviando para PR #34, acompanhando CI e disparando instalador candidato Windows x64 (sem merge na `main` nem publicação de release).
 
 ## Environment
 - OS: Ubuntu 24.04 Linux VM (remote container without Landlock LSM)
 - Toolchain: `rustc`/`cargo` 1.100.0, Node v22.23.5, npm 12.2.2, Playwright 1.66.1 (Chromium v1260), `cargo-audit` 0.23.0
 - Security audit: `cargo audit` -> **0 vulnerabilities** (`zbus` updated `6.9.0 -> 6.11.1`, `RUSTSEC-2026-0740` resolved; 2 allowed unmaintained warnings `chrono`/`fxhash`); `npm audit --omit=dev` -> **0 vulnerabilities**
-- External LLM CLIs/keys on VM: none installed (`ollama`, `codex`, `claude`, `gemini`, `opencode`, `cursor` absent) — wire protocol, 4-phase coordinator, and HTTP 402/403/429 handling verified via local Axum/Node HTTP conformance servers, NOT live external commercial providers.
+- External LLM CLIs/keys on VM: none installed (`ollama`, `codex`, `claude`, `gemini`, `opencode`, `cursor` absent) — wire protocol, 4-phase coordinator, catalog refresh, Copilot `gh` probe, and HTTP 402/403/429 handling verified via local Axum/Node HTTP conformance servers and fake `gh`, NOT live external commercial providers.
 
 ## Phases
 - [x] Investigation, forensic audit, repo/license check (19 repos SPDX verified via `gh api`)
@@ -18,7 +18,7 @@
 - [x] Phase 3: 7 studio bouclé plush WebP renders, `PlushSceneStage`, rebuilt Home/Workspace/Settings/Drawer UI
 - [x] Phase 4 (initial PR #34): Verified locally and opened PR #34
 - [x] Phase 5 (PR #34 review remediation): Selective PR #33 `plan.rs` integration, strict evidence relevance, `RUSTSEC-2026-0740` fix, Ubuntu Playwright & Windows Rust timeout fixes
-- [x] Phase 6 (P1–P7 manual Windows testing fixes):
+- [x] Phase 6 (P1–P7 manual Windows testing fixes — commit `667ba90`):
   - P1: `inherit_provider_model` column, idempotent `agent_model_inheritance_v1` migration, provider default inheritance + UI toggle/badge
   - P2: Removed silent failover, alphabetical `providers.first()`, passive CLI auto-ready, hidden extraction provider; `clear_provider_secret` resets to `unverified`; deterministic offline fast-paths (`local_note` / `recurrence::parse`) preserved in `turns.rs`
   - P3: Strict `goalId`/`roomId`/`agentId` isolation for approvals, browser activity, terminal logs, events, and paused goals; cancelling/finishing resolves pending permissions
@@ -26,5 +26,12 @@
   - P5: Zero-retry / zero-downgrade abort on HTTP 401/402/403 and quota-exhausted 429, health marked `billing_required`/`blocked`, actionable UI error banner with `Open AI Providers`
   - P6: Unified `RoutinesSanctuaryPanel` (`list_schedules` + `list_workflows`, realtime sync, direct jump to builder tab on Edit)
   - P7: Atomic `ensure_personal_room_atomic` preventing duplicate personal agents
-  - Local validation: `cargo audit` **0 vulns**, `cargo test --lib` **157 pass / 5 Landlock-only fail / 2 ignored**, `integration_flow` **1/1**, `real_scenarios` **10/10**, `usability_regressions` **5/5**, Vitest **19/19 (79/79)**, `lint` **0 errors**, `build` **ok**, `npm audit --omit=dev` **0 vulns**, `browser-acceptance.cjs` **3/3**, Playwright E2E **12/12**
+- [x] Phase 7 (Round-2 structural fixes — 2nd manual test):
+  - Memória confiável: evidence-gated learning, idempotent `audit_legacy_lessons` review queue (zero deletion), `exit code N` detection, UI confirm/dismiss in `MemorySanctuaryPanel`
+  - Colaboração real: `project.rs` artifact sharing/collection/SHA-256/`integrate_project`, DAG wave execution in `dispatch_parallel_tasks`
+  - Provedores honestos: 4 distinct states (`installed`, `authenticated`, `model_unavailable`, `inference_verified`/`ready`), Copilot never ready from `gh` alone, `refresh_provider_models` & `get_provider_models` + UI capability pills & catalog warning
+  - Eficiência: compact granted-only `prompt_catalog`, scoped native schemas, 0-token single `echo` fast-path, `plan_goal` skipped only for concrete single `CommandRan`, honest token/USD tracking per goal across `interpret_goal`/`plan_goal`/`goal_loop`
+  - Conclusão de tarefas: `Progress::record_with_novelty` (`MAX_EXPLORE_ROUNDS=8`, preserving `MAX_NO_GAIN_ROUNDS=3`), `BrowserAction` accepts `intelligent_navigate`, `consecutive_tool_failures == 0` guard on duplicate-complete shortcut
+  - UX & Conversas: `create_room` validation (`"group"` alias -> `"team"`), transactional `delete_room` cascade protecting `personal_room`, unified Home conversations bar & Mission Hub + 2-click delete in `ChatRoomsPanel`
+  - Local validation: `cargo audit` **0 vulns**, `cargo test --lib` **163 pass / 5 Landlock-only fail / 2 ignored**, `integration_flow` **1/1**, `real_scenarios` **10/10**, `usability_regressions` **5/5**, `trust_and_collaboration` **11/11**, Vitest **20/20 (82/82)**, `lint` **0 errors**, `build` **ok**, `npm audit --omit=dev` **0 vulns**, `browser-acceptance.cjs` **3/3**, Playwright E2E **13/13**
 - [ ] Push commits to PR #34, watch CI (`ubuntu-24.04`, `windows-latest`, `macos-latest`, `security`), and build Windows x64 candidate installer via `candidate.yml` (non-publishing)

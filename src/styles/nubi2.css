@@ -2385,3 +2385,456 @@
     transition: none;
   }
 }
+
+/* ------------------------------------------------------------------ Memory Review Queue */
+
+.nubi2-memory-review-card {
+  border: 1px solid rgba(180, 118, 22, 0.35);
+  background: rgba(254, 245, 200, 0.55);
+  border-radius: 16px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+  color: var(--n2-ink);
+}
+
+[data-theme="dark"] .nubi2-memory-review-card {
+  background: rgba(242, 188, 87, 0.12);
+  border-color: rgba(242, 188, 87, 0.38);
+}
+
+.nubi2-memory-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nubi2-memory-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nubi2-memory-review-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--n2-surface);
+  border: 1px solid var(--n2-line);
+  min-width: 0;
+}
+
+.nubi2-memory-review-copy {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+
+.nubi2-memory-review-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* ------------------------------------------------------------------ Provider 4-State Capability Pills */
+
+.nubi2-provider-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.nubi2-provider-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+.nubi2-provider-check.is-ok {
+  background: rgba(22, 163, 74, 0.14);
+  color: #166534;
+  border-color: rgba(22, 163, 74, 0.28);
+}
+
+.nubi2-provider-check.is-warn {
+  background: rgba(180, 83, 9, 0.12);
+  color: #92400e;
+  border-color: rgba(180, 83, 9, 0.28);
+}
+
+[data-theme="dark"] .nubi2-provider-check.is-ok {
+  background: rgba(74, 222, 128, 0.16);
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.34);
+}
+
+[data-theme="dark"] .nubi2-provider-check.is-warn {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.34);
+}
+
+/* ------------------------------------------------------------------ Home Conversations Bar & Room Tab Delete */
+
+.nubi2-home-conv-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.nubi2-conv-pill-wrap,
+.room-tab-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.nubi2-conv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-ink-muted);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 220px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nubi2-conv-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nubi2-conv-pill.is-active {
+  background: var(--n2-active-bg);
+  color: var(--n2-active-ink);
+  border-color: rgba(124, 58, 237, 0.35);
+  font-weight: 700;
+}
+
+.nubi2-conv-del-btn,
+.room-tab-del {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-ink-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nubi2-conv-del-btn.is-confirm,
+.room-tab-del.is-confirm {
+  background: #be123c;
+  color: #ffffff;
+  border-color: #be123c;
+}
+
+.nubi2-conv-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px dashed rgba(124, 58, 237, 0.45);
+  background: var(--n2-surface-soft);
+  color: var(--n2-active-ink);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* ------------------------------------------------------------------ Home Mission Hub & Per-Goal Usage Pill */
+
+.nubi2-home-mission-hub {
+  width: 100%;
+  max-width: 780px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+  text-align: left;
+  min-width: 0;
+}
+
+.nubi2-mission-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.nubi2-mission-card {
+  background: var(--n2-surface);
+  border: 1px solid var(--n2-line);
+  border-radius: 16px;
+  padding: 13px 15px;
+  box-shadow: var(--n2-shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nubi2-mission-card.is-error {
+  border-color: rgba(190, 18, 60, 0.38);
+  background: rgba(255, 228, 230, 0.52);
+}
+
+.nubi2-mission-card.is-approval {
+  border-color: rgba(180, 83, 9, 0.38);
+  background: rgba(254, 243, 199, 0.45);
+}
+
+[data-theme="dark"] .nubi2-mission-card.is-error {
+  background: rgba(190, 18, 60, 0.16);
+  border-color: rgba(251, 113, 133, 0.4);
+}
+
+[data-theme="dark"] .nubi2-mission-card.is-approval {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.38);
+}
+
+.nubi2-mission-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nubi2-mission-err-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--n2-ink);
+}
+
+.nubi2-mission-goal-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--n2-ink);
+}
+
+.nubi2-mission-meta-line {
+  font-size: 0.76rem;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-mission-copy {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--n2-ink);
+}
+
+.nubi2-mission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.nubi2-agent-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nubi2-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink);
+  font-size: 0.78rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.nubi2-agent-role {
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-home-approval-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nubi2-home-approval-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--n2-surface);
+  border: 1px solid var(--n2-line);
+}
+
+.nubi2-home-approval-meta {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 0.8rem;
+}
+
+.nubi2-home-approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nubi2-home-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nubi2-home-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-home-step.is-done {
+  color: var(--n2-ink);
+}
+
+.nubi2-home-step-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--n2-surface-soft);
+  color: var(--n2-active-ink);
+  flex-shrink: 0;
+}
+
+.nubi2-home-step.is-done .nubi2-home-step-icon {
+  background: rgba(22, 163, 74, 0.16);
+  color: #166534;
+}
+
+.nubi2-home-step.is-failed .nubi2-home-step-icon {
+  background: rgba(190, 18, 60, 0.16);
+  color: #9f1239;
+}
+
+[data-theme="dark"] .nubi2-home-step.is-done .nubi2-home-step-icon {
+  color: #86efac;
+}
+
+[data-theme="dark"] .nubi2-home-step.is-failed .nubi2-home-step-icon {
+  color: #fecdd3;
+}
+
+.nubi2-home-file-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nubi2-recent-goals-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--n2-line);
+  padding-top: 8px;
+}
+
+.nubi2-recent-goal-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.76rem;
+  min-width: 0;
+}
+
+.nubi2-recent-goal-title {
+  color: var(--n2-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.nubi2-goal-usage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--n2-surface-soft);
+  color: var(--n2-active-ink);
+  border: 1px solid var(--n2-line);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.nubi2-goal-usage-pill.is-compact {
+  padding: 2px 7px;
+  font-size: 0.7rem;
+}
+
+@media (max-width: 640px) {
+  .nubi2-home-mission-hub {
+    max-width: 100%;
+  }
+
+  .nubi2-mission-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .nubi2-conv-pill {
+    max-width: 170px;
+  }
+}
+

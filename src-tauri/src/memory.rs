@@ -799,7 +799,35 @@ impl CognitiveMemoryManager {
         tags: Option<&[String]>,
         min_importance: Option<i32>,
         limit: usize,
+        use_embeddings: bool,
+    ) -> NubiResult<Vec<MemorySearchResult>> {
+        self.query_memories_with(
+            query,
+            memory_type,
+            agent_id,
+            category_prefix,
+            tags,
+            min_importance,
+            limit,
+            use_embeddings,
+            false,
+        )
+    }
+
+    /// Same as [`Self::query_memories`]; `include_withheld` also returns lessons that are
+    /// under review (used for deduplication so flagged rows are never re-created).
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_memories_with(
+        &self,
+        query: Option<&str>,
+        memory_type: Option<MemoryType>,
+        agent_id: Option<&str>,
+        category_prefix: Option<&str>,
+        tags: Option<&[String]>,
+        min_importance: Option<i32>,
+        limit: usize,
         _use_embeddings: bool,
+        include_withheld: bool,
     ) -> NubiResult<Vec<MemorySearchResult>> {
         let config = self.config.read().unwrap();
         if !config.enabled {
@@ -1011,6 +1039,11 @@ impl CognitiveMemoryManager {
                 }
                 Ok::<(), NubiError>(())
             })?;
+        }
+
+        // Lessons waiting for (or denied) human review never steer future behaviour.
+        if !include_withheld {
+            results.retain(|r| !is_withheld_from_retrieval(&r.memory));
         }
 
         // Sort by relevance and limit
@@ -1319,7 +1352,9 @@ impl CognitiveMemoryManager {
                 .memory
                 .tags
                 .iter()
-                .any(|tag| tag == "verified" || tag == "reusable");
+                .any(|tag| tag == "verified" || tag == "reusable")
+                && result.memory.metadata.get("verified").and_then(Value::as_bool) != Some(false)
+                && contradicts_success(&result.memory.content).is_none();
             if !verified {
                 continue;
             }
@@ -1467,16 +1502,23 @@ impl CognitiveMemoryManager {
         // a web page, or save stdout, credentials or provider error bodies.
         crate::storage::reject_secret(task_description)?;
         let task_description: String = task_description.chars().take(320).collect();
-        let success = failure.is_none();
-        let error = failure.map(|e| match e {
-            NubiError::Network(_) => "network unavailable",
-            NubiError::PermissionDenied(_) | NubiError::Security(_) => "access denied",
-            NubiError::NotFound(_) => "resource missing",
-            NubiError::Validation(_) => "validation failed",
-            NubiError::Provider(_) => "provider failure",
-            NubiError::Cancelled => "cancelled",
-            _ => "tool failure",
-        });
+        let text_contradiction = if failure.is_none() {
+            contradicts_success(&task_description)
+        } else {
+            None
+        };
+        let success = failure.is_none() && text_contradiction.is_none();
+        let error = failure
+            .map(|e| match e {
+                NubiError::Network(_) => "network unavailable",
+                NubiError::PermissionDenied(_) | NubiError::Security(_) => "access denied",
+                NubiError::NotFound(_) => "resource missing",
+                NubiError::Validation(_) => "validation failed",
+                NubiError::Provider(_) => "provider failure",
+                NubiError::Cancelled => "cancelled",
+                _ => "tool failure",
+            })
+            .or(text_contradiction);
         let pattern_type = if success { "success" } else { "failure" };
         let content = format!(
             "{} pattern: {} | Tools: {} | Status: {}",
@@ -1515,6 +1557,229 @@ impl CognitiveMemoryManager {
                 "task": task_description
             }),
         )
+    }
+
+    /// Goal-level learning, linked to verified evidence. A lesson is recorded as a success
+    /// ONLY when the goal finished with at least one verified receipt and none of those
+    /// receipts (or the closing summary) contradicts success (non-zero exit, incomplete,
+    /// stopped before proof). Everything else is recorded as a failure, or skipped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn learn_from_goal(
+        &self,
+        goal: &str,
+        goal_id: &str,
+        tools_used: &[String],
+        receipts: &[String],
+        reached_done: bool,
+        failure: Option<&str>,
+        agent_id: Option<&str>,
+        room_id: Option<&str>,
+    ) -> NubiResult<Option<CognitiveMemory>> {
+        if crate::storage::reject_secret(goal).is_err() {
+            return Ok(None);
+        }
+        let task: String = goal.chars().take(240).collect();
+        let contradiction = receipts
+            .iter()
+            .find_map(|r| contradicts_success(r))
+            .map(str::to_string);
+        let verified = reached_done
+            && failure.is_none()
+            && !receipts.is_empty()
+            && contradiction.is_none();
+        if !verified && failure.is_none() && contradiction.is_none() {
+            // Finished without any proof: nothing trustworthy to learn.
+            return Ok(None);
+        }
+        let evidence: Vec<String> = receipts
+            .iter()
+            .filter(|r| crate::storage::reject_secret(r).is_ok())
+            .take(4)
+            .map(|r| r.chars().take(140).collect::<String>())
+            .collect();
+        let kind = if verified { "success" } else { "failure" };
+        let reason = failure
+            .map(|f| f.chars().take(160).collect::<String>())
+            .or(contradiction.clone().map(|c| format!("contradicting evidence: {c}")))
+            .unwrap_or_default();
+        let content = if verified {
+            format!(
+                "success pattern: {task} | Tools: {} | Evidence: {}",
+                tools_used.join(", "),
+                evidence.join(" ; ")
+            )
+        } else {
+            format!(
+                "failure pattern: {task} | Tools: {} | Reason: {reason}",
+                tools_used.join(", ")
+            )
+        };
+        let tags = vec![
+            "learned-pattern".to_string(),
+            kind.to_string(),
+            if verified { "reusable" } else { "avoid" }.to_string(),
+            if verified { "verified" } else { "unverified" }.to_string(),
+        ];
+        let memory = self.store_memory(
+            MemoryType::Procedural,
+            &format!("execution.{kind}"),
+            &content,
+            tags,
+            if verified { 6 } else { 5 },
+            MemorySource::Learned,
+            agent_id,
+            room_id,
+            None,
+            Some(format!("{kind} pattern for: {task}")),
+            if verified { 0.8 } else { 0.9 },
+            vec![],
+            json!({
+                "goal_id": goal_id,
+                "tools_used": tools_used,
+                "success": verified,
+                "verified": verified,
+                "evidence": evidence,
+                "failure_reason": reason,
+                "task": task,
+            }),
+        )?;
+        Ok(Some(memory))
+    }
+
+    /// Finds legacy lessons that claim success but are contradicted by their own text or
+    /// carry no linked evidence, and puts them into review. Nothing is deleted or
+    /// rewritten beyond a `review` marker; the audit is idempotent.
+    pub fn audit_legacy_lessons(&self) -> NubiResult<usize> {
+        let rows: Vec<(String, String, String, String, String)> = self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, content, tags_json, metadata_json, category FROM cognitive_memories
+                 WHERE memory_type='procedural' OR category LIKE 'execution.%' OR category='procedural.execution'",
+            )?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row?);
+            }
+            Ok(out)
+        })?;
+        let mut flagged = 0usize;
+        for (id, content, tags_raw, meta_raw, category) in rows {
+            let mut meta: Value = serde_json::from_str(&meta_raw).unwrap_or(json!({}));
+            if meta.get("review").is_some() {
+                continue;
+            }
+            let lower = content.to_lowercase();
+            let claims_success = lower.starts_with("success pattern")
+                || lower.starts_with("successful task")
+                || category.ends_with("success")
+                || meta.get("success").and_then(Value::as_bool) == Some(true);
+            if !claims_success {
+                continue;
+            }
+            let has_evidence = meta
+                .get("evidence")
+                .and_then(Value::as_array)
+                .is_some_and(|e| !e.is_empty());
+            let meta_unverified = meta.get("verified").and_then(Value::as_bool) == Some(false);
+            let meta_nonzero_exit = meta
+                .get("exit_code")
+                .or_else(|| meta.get("exit"))
+                .and_then(Value::as_i64)
+                .is_some_and(|code| code != 0);
+            let uses_run_command = meta.get("tool").and_then(Value::as_str) == Some("run_command")
+                || meta
+                    .get("tools_used")
+                    .and_then(Value::as_array)
+                    .is_some_and(|t| t.iter().any(|v| v.as_str() == Some("run_command")));
+            let verified_zero_exit = meta.get("verified").and_then(Value::as_bool) == Some(true)
+                && meta
+                    .get("exit_code")
+                    .or_else(|| meta.get("exit"))
+                    .and_then(Value::as_i64)
+                    == Some(0);
+            let reason = if meta_nonzero_exit {
+                Some("Metadata recorded a non-zero exit status".to_string())
+            } else if meta_unverified {
+                Some("Marked as unverified in recorded metadata".to_string())
+            } else if let Some(marker) = contradicts_success(&content) {
+                Some(format!("The recorded text contradicts success: {marker}"))
+            } else if uses_run_command && !has_evidence && !verified_zero_exit {
+                Some("Command lesson without a verified exit status".to_string())
+            } else {
+                None
+            };
+            let Some(reason) = reason else { continue };
+            meta["review"] = json!({
+                "status": "pending",
+                "reason": reason,
+                "flagged_at": Utc::now().to_rfc3339(),
+            });
+            let mut tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
+            if !tags.iter().any(|t| t == "needs-review") {
+                tags.push("needs-review".into());
+            }
+            self.db.with_conn(|conn| {
+                conn.execute(
+                    "UPDATE cognitive_memories SET metadata_json=?2, tags_json=?3 WHERE id=?1",
+                    params![id, meta.to_string(), serde_json::to_string(&tags)?],
+                )?;
+                Ok(())
+            })?;
+            flagged += 1;
+        }
+        Ok(flagged)
+    }
+
+    /// Lessons held for review (pending), newest first. Never filtered by retrieval rules.
+    pub fn list_review_memories(&self) -> NubiResult<Vec<CognitiveMemory>> {
+        let ids: Vec<String> = self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM cognitive_memories WHERE metadata_json LIKE '%\"review\"%' ORDER BY created_at DESC LIMIT 200",
+            )?;
+            let mapped = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row?);
+            }
+            Ok(out)
+        })?;
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(memory) = self.get_memory(&id)? {
+                if memory
+                    .metadata
+                    .pointer("/review/status")
+                    .and_then(Value::as_str)
+                    == Some("pending")
+                {
+                    out.push(memory);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `keep=true` confirms the lesson (it becomes retrievable again); `keep=false`
+    /// dismisses it from retrieval while preserving the row for audit.
+    pub fn resolve_review(&self, id: &str, keep: bool) -> NubiResult<()> {
+        let memory = self
+            .get_memory(id)?
+            .ok_or_else(|| NubiError::NotFound("Memory not found".into()))?;
+        let mut meta = memory.metadata.clone();
+        if meta.get("review").is_none() {
+            return Err(NubiError::Validation("Memory is not under review".into()));
+        }
+        meta["review"]["status"] = json!(if keep { "confirmed" } else { "dismissed" });
+        meta["review"]["resolved_at"] = json!(Utc::now().to_rfc3339());
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE cognitive_memories SET metadata_json=?2 WHERE id=?1",
+                params![id, meta.to_string()],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn attach_embedding(&self, id: &str, vector: &[f32], source: &str) -> NubiResult<()> {
@@ -1862,7 +2127,7 @@ impl CognitiveMemoryManager {
             {
                 continue;
             }
-            let existing = self.query_memories(
+            let existing = self.query_memories_with(
                 Some(&task.title),
                 Some(MemoryType::Procedural),
                 Some(&task.assigned_agent_id),
@@ -1871,13 +2136,15 @@ impl CognitiveMemoryManager {
                 None,
                 20,
                 false,
+                true,
             )?;
             if existing.iter().any(|hit| {
                 hit.memory.metadata.get("task_id").and_then(Value::as_str) == Some(task.id.as_str())
             }) {
                 continue;
             }
-            let success = task.status == "completed";
+            let contradiction = contradicts_success(output);
+            let success = task.status == "completed" && contradiction.is_none();
             let content = format!(
                 "{} task '{}': {}",
                 if success { "Successful" } else { "Failed" },
@@ -1897,12 +2164,23 @@ impl CognitiveMemoryManager {
                 Some(task.title.clone()),
                 if success { 0.8 } else { 0.7 },
                 vec![],
-                json!({
-                    "task_id": task.id,
-                    "task": task.title,
-                    "success": success,
-                    "tools_used": []
-                }),
+                {
+                    let mut meta = json!({
+                        "task_id": task.id,
+                        "task": task.title,
+                        "success": success,
+                        "tools_used": [],
+                        "evidence": [],
+                    });
+                    if task.status == "completed" && !success {
+                        meta["review"] = json!({
+                            "status": "pending",
+                            "reason": contradiction,
+                            "flagged_at": Utc::now().to_rfc3339(),
+                        });
+                    }
+                    meta
+                },
             )?;
             stored += 1;
         }
@@ -1922,6 +2200,73 @@ impl CognitiveMemoryManager {
             None => true,
         }
     }
+}
+
+/// True for lessons that must not influence retrieval: pending or dismissed review.
+pub(crate) fn is_withheld_from_retrieval(memory: &CognitiveMemory) -> bool {
+    matches!(
+        memory
+            .metadata
+            .pointer("/review/status")
+            .and_then(Value::as_str),
+        Some("pending") | Some("dismissed")
+    )
+}
+
+/// Returns the first marker proving that text describing a "success" actually failed,
+/// stopped early, or was incomplete (non-zero exit codes included).
+pub(crate) fn contradicts_success(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    // exit=N, exit N, exit: N, "exit":N, [exit N], exit_code=N, exitcode=N
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("exit") {
+        let mut i = from + pos + 4;
+        if lower[i..].starts_with("_code") || lower[i..].starts_with(" code") {
+            i += 5;
+        } else if lower[i..].starts_with("code") {
+            i += 4;
+        }
+        let next_from = i;
+        while i < bytes.len() && matches!(bytes[i], b'=' | b':' | b' ' | b'"' | b'\\') {
+            i += 1;
+        }
+        let digits_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i > digits_start && lower[digits_start..i].parse::<i64>().is_ok_and(|n| n != 0) {
+            return Some("non-zero exit status");
+        }
+        from = next_from;
+    }
+    for (needle, label) in [
+        ("nonzero", "non-zero exit status"),
+        ("non-zero", "non-zero exit status"),
+        ("stopped before", "stopped before the objective was proven"),
+        ("stopped after", "stopped without new evidence"),
+        ("not verified", "result not verified"),
+        ("no verified", "no verified evidence"),
+        ("step limit reached", "step limit reached"),
+        ("interrupted generation", "interrupted"),
+        ("exceeded budget", "budget exceeded"),
+        ("incomplete", "incomplete result"),
+        ("command did not complete", "command did not complete"),
+        ("sem evid", "no evidence"),
+        ("falhou", "task failed"),
+        ("comando falhou", "command failed"),
+        ("não conclu", "not completed"),
+        ("nao conclu", "not completed"),
+        ("incompleto", "incomplete result"),
+        ("sem sucesso", "unsuccessful result"),
+        ("não verificado", "result not verified"),
+        ("nao verificado", "result not verified"),
+    ] {
+        if lower.contains(needle) {
+            return Some(label);
+        }
+    }
+    None
 }
 
 /// Filters PT-BR/EN stopwords and short filler tokens before constructing FTS5 queries.

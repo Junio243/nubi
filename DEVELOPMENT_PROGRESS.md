@@ -1,5 +1,46 @@
 # Nubi — diário de engenharia
 
+## 31/12/2026 · rodada 2: memória confiável, colaboração real, honestidade de provedores, eficiência, conclusão e Início unificado (PR #34)
+
+Branch: `feat/alxia-nubi-core-and-studio-rebuild` (PR #34, preservando `667ba90` e sem merge na `main` nem publicação de release).
+
+### Causas raízes corrigidas
+1. **Memória confiável (`memory.rs`, `orchestrator.rs`, `goals.rs`, `session.rs`, `gateway.rs`, `MemorySanctuaryPanel.tsx`)**:
+   - Aprendizado de sucesso vinculado a evidências verificadas (`learn_from_goal` / `learn_from_finished_goal`): saídas não-zero, resultados incompletos ou metas não concluídas nunca viram lição positiva.
+   - `audit_legacy_lessons` idempotente na inicialização (`memory_audit_v1`) e via RPC `audit_memories` coloca lições legadas suspeitas (`verified=false`, `exit_code`/`exit != 0`, contradição textual PT/EN incl. `exit code N` ou `run_command` sem evidência) em fila de revisão sem apagar dados; `query_memories` e `memories_for_prompt` retêm itens pendentes/descartados.
+   - Fila de revisão na UI (`memory-review-panel`) com ações `Confirmar` e `Descartar da recuperação`.
+2. **Colaboração real (`orchestrator/project.rs`, `orchestrator.rs`, `policy.rs`, `models.rs`, `tools.rs`, `plan.rs`, `evidence.rs`, `coordinator.rs`, `goals.rs`, `turns.rs`)**:
+   - Compartilhamento autorizado de artefatos (`share_dependencies` em `shared/<path>`, `artifact.share` auditado), coleta verificada com SHA-256 (`collect_deliverables`, `artifact.collect`), execução em ondas DAG por `depends_on` em `dispatch_parallel_tasks` e consolidação final (`integrate_project`, `project.integrate`), exigindo que `index.html` e todas as referências locais resolvam em um único projeto integrado.
+   - `RequirementKind::ProjectIntegrated` e `EvidenceCategory::ProjectIntegrate` integrados ao verificador.
+3. **Provedores honestos e catálogos (`models.rs`, `providers/mod.rs`, `smart_setup.rs`, `coordinator.rs`, `storage.rs`, `gateway.rs`, `ProvidersPanel.tsx`, `translations.ts`, `App.tsx`)**:
+   - Separação explícita de 4 estados: `installed`, `authenticated`, `model_unavailable` e `inference_verified`/`ready`. GitHub Copilot não é mais marcado como `ready` apenas por `gh auth status` e é recusado em `resolve_turn_provider` sem inferência funcional validada.
+   - `refresh_provider_models` e `get_provider_models` com cache persistido; `ProvidersPanel` exibe as 4 pílulas de capacidade, botão `Atualizar modelos` em provedores com catálogo e aviso inline quando `defaultModel` não existe no catálogo atualizado.
+4. **Eficiência e custo por objetivo (`goals.rs`, `tools.rs`, `orchestrator.rs`, `turns.rs`, `session.rs`, `storage.rs`, `gateway.rs`, `NubiHomePanel.tsx`, `NubiWorkspacePanel.tsx`)**:
+   - Prompt compacto contendo apenas ferramentas concedidas (`tools::prompt_catalog` e schemas nativos filtrados por domínio), skills seletivas por cosseno, histórico limitado (10 msgs / 10.000 chars), fast-path `local_command` de 0 tokens para comando simples explícito e `plan_goal` omitido apenas para `CommandRan` único concreto com `terminal_exec` concedido (preservando planejamento validado para metas de arquivo/web/equipe).
+   - Todas as chamadas (`interpret_goal`, `plan_goal`, `goal_loop`) contabilizam `prompt_tokens`, `completion_tokens`, `llm_calls` e `usd` em `token_usage` (`goal_id`) e em `Checkpoint`/`recentGoals`, exibidos por objetivo no Início e no Workspace.
+5. **Conclusão de tarefas sem remover proteção contra loops (`plan.rs`, `goals.rs`)**:
+   - `Progress::record_with_novelty` permite até 8 rodadas de exploração com saída realmente nova (`MAX_EXPLORE_ROUNDS = 8`), mantendo o corte estrito em 3 rodadas improdutivas/duplicadas (`MAX_NO_GAIN_ROUNDS = 3`).
+   - `RequirementKind::BrowserAction` aceita recibos `intelligent_navigate`/`browser_inspect`/`web_source`; normalização diacrítica/PT↔EN em `satisfied_by`; atalho de duplicata quando já concluído exige `consecutive_tool_failures == 0` para preservar recuperação de erro.
+6. **Início unificado e conversas (`storage.rs`, `gateway.rs`, `NubiHomePanel.tsx`, `ChatRoomsPanel.tsx`, `NubiWorkspacePanel.tsx`, `App.tsx`, `nubi2.css`)**:
+   - `create_room` valida título/tipo/agentes (aceitando `"group"` como alias legado de `"team"`); `delete_room` protege `personal_room`, cancela turnos ativos e remove em cascata `goal_runs`, `permission_requests`, `tasks`, `messages` e atividades de navegador, emitindo `rooms.changed`.
+   - `NubiHomePanel` agora reúne barra de conversas (criar com validação modal, alternar e excluir em 2 cliques) e Central da Tarefa inline (agentes envolvidos, progresso com pausar/retomar/cancelar, aprovações escopadas, erros acionáveis, resultados verificados e consumo/custo por objetivo).
+
+### Validação local atualizada
+- `cargo audit` (`src-tauri`): **0 vulnerabilidades** (2 avisos permitidos: `chrono`, `fxhash`).
+- `cargo test --lib` (`NUBI_TERMINAL_NO_SANDBOX=1` no shell local): **163 passaram, 5 falharam** (somente os 5 testes que removem a variável para exigir LSM Landlock, ausente neste kernel), **2 ignorados**.
+- `cargo test --test integration_flow --test real_scenarios --test usability_regressions --test trust_and_collaboration`: **27/27 passaram** (`integration_flow` 1/1 com contagem honesta de 10 chamadas LLM / 480 tokens, `real_scenarios` 10/10, `usability_regressions` 5/5, `trust_and_collaboration` 11/11).
+- `npm test` (Vitest): **20/20 arquivos, 82/82 passaram** (incl. `trust-and-home.test.tsx`).
+- `npm run lint` (`tsc --noEmit`): **0 erros**.
+- `npm run build` (`tsc && vite build`): **ok** (`3,98s`).
+- `npm audit --omit=dev`: **0 vulnerabilidades**.
+- `node --test e2e/browser-acceptance.cjs`: **3/3 passaram**.
+- Playwright E2E (`CI=1`, `nubi-daemon` limpo em `1429`, `NUBI_TERMINAL_NO_SANDBOX=1`): **13/13 passaram** (12 na execução principal + novo teste `round-2 structural UX` em `4,1s` após ajuste de `advanced-toggle`), incluindo auditorias `@axe-core/playwright` claro/escuro e overflow responsivo.
+- Capturas visuais inspecionadas: `home-mission-hub-1440.png` e `providers-checks-1440.png`.
+
+### Limitações honestas
+- Sem chaves/CLIs externas reais de LLM (`ollama`, `codex`, `claude`, `gemini`, `github-copilot` autenticado) nesta VM; fluxos de protocolo, catálogo, HTTP 402/403/429 e `gh` falso foram validados com servidores HTTP locais e script CLI simulado.
+- Os 5 testes que exigem LSM Landlock real falham apenas no kernel deste container e são validados no runner Ubuntu 24.04 da CI.
+
 ## 31/12/2026 · correções P1–P7 dos testes manuais Windows (PR #34)
 
 Branch: `feat/alxia-nubi-core-and-studio-rebuild` (PR #34, sem merge na `main`, sem publicação de release).

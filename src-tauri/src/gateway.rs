@@ -98,6 +98,14 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         )?),
         "update_provider" => {
             let input: UpdateProviderInput = serde_json::from_value(args)?;
+            let prev = core
+                .db
+                .get_provider(&input.id, |k| core.vault.has_secret(k))
+                .ok();
+            let secret_changed = input
+                .api_secret
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty());
             if let Some(ref secret) = input.api_secret {
                 if !secret.trim().is_empty() {
                     core.vault
@@ -105,6 +113,17 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 }
             }
             core.db.update_provider(&input)?;
+            let config_changed = prev.as_ref().is_some_and(|p| {
+                p.base_url != input.base_url
+                    || p.auth_mode != input.auth_mode
+                    || p.default_model != input.default_model
+                    || p.binary_command != input.binary_command
+            });
+            if secret_changed || config_changed {
+                let _ = core
+                    .db
+                    .delete_settings_with_prefix(&format!("provider_inference_ok:{}:", input.id));
+            }
             core.db.record_audit(
                 "user",
                 "provider.update",
@@ -121,6 +140,12 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         "clear_provider_secret" => {
             let id = req_str(&args, "id")?;
             core.vault.delete_secret(&format!("provider:{id}"))?;
+            let _ = core
+                .db
+                .delete_settings_with_prefix(&format!("provider_inference_ok:{id}:"));
+            let _ = core
+                .db
+                .delete_settings_with_prefix(&format!("provider_models:{id}"));
             core.db.update_provider_health(&id, "unverified")?;
             core.db.record_audit(
                 "user",
@@ -135,17 +160,60 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         "probe_provider" => {
             let id = req_str(&args, "id")?;
             let provider = core.db.get_provider(&id, |k| core.vault.has_secret(k))?;
-            let report = probe_provider_health(&provider, &core.vault).await;
+            let mut report = probe_provider_health(&provider, &core.vault).await;
+            hydrate_inference_verification(core, &provider, &mut report);
+            if !report.available_models.is_empty() {
+                if let Ok(raw) = serde_json::to_string(&report.available_models) {
+                    let _ = core.db.set_setting(&format!("provider_models:{id}"), &raw);
+                }
+            }
             let status_tag = probe_status_tag(&report);
             core.db.update_provider_health(&id, status_tag)?;
             core.emit_event("agents.changed", json!({ "providerId": id }));
             Ok(serde_json::to_value(report)?)
+        }
+        "refresh_provider_models" => {
+            let id = req_str(&args, "id")?;
+            let provider = core.db.get_provider(&id, |k| core.vault.has_secret(k))?;
+            let mut report = crate::providers::refresh_provider_models(&provider, &core.vault).await;
+            hydrate_inference_verification(core, &provider, &mut report);
+            if !report.available_models.is_empty() {
+                if let Ok(raw) = serde_json::to_string(&report.available_models) {
+                    let _ = core.db.set_setting(&format!("provider_models:{id}"), &raw);
+                }
+            }
+            let status_tag = probe_status_tag(&report);
+            core.db.update_provider_health(&id, status_tag)?;
+            core.emit_event("agents.changed", json!({ "providerId": id }));
+            Ok(json!({
+                "providerId": id,
+                "models": report.available_models,
+                "catalogSupported": report.catalog_supported,
+                "modelAvailable": report.model_available,
+                "status": status_tag,
+                "summary": report.summary,
+                "checkedAt": report.checked_at,
+                "report": report,
+            }))
+        }
+        "get_provider_models" => {
+            let id = req_str(&args, "id")?;
+            let models: Vec<String> = core
+                .db
+                .get_setting(&format!("provider_models:{id}"))?
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            Ok(json!({ "providerId": id, "models": models }))
         }
         "test_provider_turn" => {
             // A real one-line conversation with the provider: the only check that proves chat works.
             let id = req_str(&args, "id")?;
             let model = opt_str(&args, "model");
             let provider = core.db.get_provider(&id, |k| core.vault.has_secret(k))?;
+            let effective_model = model
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| provider.default_model.clone());
             let scratch = core.app_data_dir.join("tmp").join("provider-tests");
             std::fs::create_dir_all(&scratch)?;
             let turns = vec![
@@ -177,12 +245,16 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             core.release_turn(&key, turn.cancel_token());
             Ok(match outcome {
                 Ok(out) => {
+                    let _ = core.db.set_setting(
+                        &format!("provider_inference_ok:{id}:{}", effective_model.trim()),
+                        &chrono::Utc::now().to_rfc3339(),
+                    );
                     let _ = core.db.update_provider_health(&id, "ready");
                     core.emit_event("agents.changed", json!({ "providerId": id }));
                     json!({
                         "ok": true,
                         "reply": out.content,
-                        "model": model.unwrap_or_else(|| provider.default_model.clone()),
+                        "model": effective_model,
                         "transport": out.transport_used,
                         "latencyMs": latency_ms(),
                         "firstTokenMs": out.first_token_ms,
@@ -214,7 +286,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                         // A test the user stopped is not a provider failure; the UI says so differently.
                         "stopped": stopped,
                         "errorCode": failure_kind.map(|k| k.code()),
-                        "model": model.unwrap_or_else(|| provider.default_model.clone()),
+                        "model": effective_model,
                         "error": err.to_string(),
                         "latencyMs": latency_ms(),
                         "idleTimeoutSecs": provider.idle_timeout_secs,
@@ -255,7 +327,18 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             core.db.set_setting("goal_budget",&serde_json::to_string(&b)?)?;
             Ok(json!(b))
         }
-        "goal_runs"=>Ok(json!(core.db.checkpoints(&req_str(&args,"roomId")?)?)),
+        "goal_runs" => {
+            let room_id = req_str(&args, "roomId")?;
+            let include_finished = args
+                .get("includeFinished")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if include_finished {
+                Ok(json!(core.db.recent_checkpoints(&room_id, 20)?))
+            } else {
+                Ok(json!(core.db.checkpoints(&room_id)?))
+            }
+        }
         "pause_goal"=>{
             let room_id = req_str(&args, "roomId")?;
             let goal_id = opt_str(&args, "goalId");
@@ -284,11 +367,20 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         "create_room" => {
             let input: CreateRoomInput = serde_json::from_value(args)?;
             let room = core.db.create_room(input)?;
+            core.emit_event(
+                "rooms.changed",
+                json!({ "roomId": room.id, "action": "created" }),
+            );
             Ok(serde_json::to_value(room)?)
         }
         "delete_room" => {
             let room_id = req_str(&args, "roomId")?;
+            core.cancel_turns_scoped(Some(&room_id), None);
             core.db.delete_room(&room_id)?;
+            core.emit_event(
+                "rooms.changed",
+                json!({ "roomId": room_id, "action": "deleted" }),
+            );
             Ok(json!({ "deleted": true }))
         }
         "list_messages" => {
@@ -336,6 +428,31 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             memories.truncate(80);
             Ok(serde_json::to_value(memories)?)
         }
+        "list_memory_reviews" => {
+            let items: Vec<Value> = core
+                .memory
+                .list_review_memories()?
+                .into_iter()
+                .map(|m| {
+                    json!({
+                        "id": m.id,
+                        "content": m.content,
+                        "category": m.category,
+                        "createdAt": m.created_at,
+                        "reason": m.metadata.pointer("/review/reason").cloned().unwrap_or(Value::Null),
+                        "flaggedAt": m.metadata.pointer("/review/flagged_at").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect();
+            Ok(json!(items))
+        }
+        "resolve_memory_review" => {
+            let id = req_str(&args, "id")?;
+            let keep = args.get("keep").and_then(Value::as_bool).unwrap_or(false);
+            core.memory.resolve_review(&id, keep)?;
+            Ok(json!({ "resolved": true, "kept": keep }))
+        }
+        "audit_memories" => Ok(json!({ "flagged": core.memory.audit_legacy_lessons()? })),
         "store_memory" => {
             let agent_id = opt_str(&args, "agentId");
             let category = opt_str(&args, "category").unwrap_or_else(|| "fact".into());
@@ -1495,7 +1612,13 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 "security",
             )?;
             let updated_before_probe = core.db.get_provider(&id, |k| core.vault.has_secret(k))?;
-            let report = probe_provider_health(&updated_before_probe, &core.vault).await;
+            let mut report = probe_provider_health(&updated_before_probe, &core.vault).await;
+            hydrate_inference_verification(core, &updated_before_probe, &mut report);
+            if !report.available_models.is_empty() {
+                if let Ok(raw) = serde_json::to_string(&report.available_models) {
+                    let _ = core.db.set_setting(&format!("provider_models:{id}"), &raw);
+                }
+            }
             let status_tag = probe_status_tag(&report);
             core.db.update_provider_health(&id, status_tag)?;
             let provider = core.db.get_provider(&id, |k| core.vault.has_secret(k))?;
@@ -1574,6 +1697,9 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                                         | "blocked"
                                         | "offline"
                                         | "needs_auth"
+                                        | "installed"
+                                        | "authenticated"
+                                        | "model_unavailable"
                                         | "error"
                                 )))
                 })
@@ -1591,7 +1717,14 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                                 && p.enabled
                                 && !matches!(
                                     p.last_status.as_str(),
-                                    "offline" | "billing_required" | "blocked" | "needs_auth" | "error"
+                                    "offline"
+                                        | "billing_required"
+                                        | "blocked"
+                                        | "needs_auth"
+                                        | "installed"
+                                        | "authenticated"
+                                        | "model_unavailable"
+                                        | "error"
                                 )
                         })
                         .map(|p| p.display_name.clone())
@@ -1610,6 +1743,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                     "agent": Value::Null,
                     "activeGoalId": Value::Null,
                     "pausedGoals": [],
+                    "recentGoals": [],
                     "otherPendingApprovalsCount": all_pending,
                     "readyProvidersCount": ready_providers_count,
                     "activeProviderName": active_provider_name,
@@ -1627,6 +1761,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .first()
                 .and_then(|aid| core.db.get_agent(aid).ok());
             let checkpoints = core.db.checkpoints(&room.id).unwrap_or_default();
+            let recent_goals = core.db.recent_checkpoints(&room.id, 10).unwrap_or_default();
             let active_goal_id: Option<String> = opt_str(&args, "goalId")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -1708,17 +1843,18 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 .into_iter()
                 .filter(|p| p.status == "pending")
                 .collect();
-            let pending_approvals: Vec<PermissionRequest> = match (agent.as_ref(), active_goal_id.as_deref()) {
-                (Some(a), Some(gid)) => all_pending_reqs
+            let pending_approvals: Vec<PermissionRequest> = match active_goal_id.as_deref() {
+                Some(gid) => all_pending_reqs
                     .iter()
                     .filter(|p| {
-                        p.agent_id == a.id
-                            && p.room_id.as_deref() == Some(room.id.as_str())
+                        p.room_id.as_deref() == Some(room.id.as_str())
                             && p.goal_id.as_deref() == Some(gid)
+                            && (room.agent_ids.contains(&p.agent_id)
+                                || agent.as_ref().is_some_and(|a| a.id == p.agent_id))
                     })
                     .cloned()
                     .collect(),
-                _ => Vec::new(),
+                None => Vec::new(),
             };
             let other_pending_approvals_count = all_pending_reqs
                 .len()
@@ -1728,6 +1864,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 "agent": agent,
                 "activeGoalId": active_goal_id,
                 "pausedGoals": paused_goals,
+                "recentGoals": recent_goals,
                 "otherPendingApprovalsCount": other_pending_approvals_count,
                 "readyProvidersCount": ready_providers_count,
                 "activeProviderName": active_provider_name,
@@ -1746,7 +1883,45 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
     }
 }
 
+fn hydrate_inference_verification(
+    core: &NubiCore,
+    provider: &ProviderConfig,
+    report: &mut crate::models::ProviderHealthReport,
+) {
+    let model = provider.default_model.trim();
+    if model.is_empty() {
+        return;
+    }
+    let key = format!("provider_inference_ok:{}:{model}", provider.id);
+    if core.db.get_setting(&key).ok().flatten().is_some() {
+        report.inference_verified = true;
+        if report.installed
+            && report.authenticated
+            && matches!(
+                report.status.as_str(),
+                "authenticated" | "installed" | "unverified"
+            )
+        {
+            report.auth_ready = true;
+            report.model_available = true;
+            report.status = "ready".into();
+        }
+    }
+}
+
 fn probe_status_tag(report: &crate::models::ProviderHealthReport) -> &'static str {
+    match report.status.as_str() {
+        "ready" => return "ready",
+        "installed" => return "installed",
+        "authenticated" => return "authenticated",
+        "model_unavailable" => return "model_unavailable",
+        "needs_auth" => return "needs_auth",
+        "billing_required" => return "billing_required",
+        "blocked" => return "blocked",
+        "offline" => return "offline",
+        "unverified" => return "unverified",
+        _ => {}
+    }
     if report.reachable && report.auth_ready {
         "ready"
     } else if report.auth_ready {

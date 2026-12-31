@@ -32,6 +32,7 @@ pub enum EvidenceCategory {
     WorkflowDraft,
     TeamCreate,
     Delegation,
+    ProjectIntegrate,
     ExternalAction,
     SkillPropose,
     PlanUpdate,
@@ -75,6 +76,7 @@ fn category_for_action(action: &str) -> EvidenceCategory {
         "draft_workflow" => EvidenceCategory::WorkflowDraft,
         "create_team" => EvidenceCategory::TeamCreate,
         "delegate_task" => EvidenceCategory::Delegation,
+        "integrate_project" => EvidenceCategory::ProjectIntegrate,
         "propose_skill" => EvidenceCategory::SkillPropose,
         "plan_steps" => EvidenceCategory::PlanUpdate,
         op if matches!(
@@ -200,6 +202,21 @@ pub(crate) fn build_receipt(
                 .take(180)
                 .collect()
         }
+        EvidenceCategory::ProjectIntegrate => {
+            if let Ok(v) = serde_json::from_str::<Value>(raw_result) {
+                verified = v["files"].as_u64().is_some_and(|n| n > 0);
+                v["project"]
+                    .as_str()
+                    .or(path)
+                    .unwrap_or("project")
+                    .chars()
+                    .take(180)
+                    .collect()
+            } else {
+                verified = false;
+                path.unwrap_or("project").chars().take(180).collect()
+            }
+        }
         EvidenceCategory::ScheduleCreate | EvidenceCategory::ScheduleManage => {
             title.unwrap_or(action).chars().take(180).collect()
         }
@@ -218,6 +235,8 @@ pub(crate) fn build_receipt(
             exit_code.map_or("?".into(), |e| e.to_string()),
             if verified { "OK" } else { "FAILED" }
         )
+    } else if matches!(category, EvidenceCategory::ProjectIntegrate) {
+        raw_result.chars().take(180).collect()
     } else if matches!(category, EvidenceCategory::FileWrite | EvidenceCategory::PdfCreate) {
         raw_result.chars().take(180).collect()
     } else if verified {

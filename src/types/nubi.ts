@@ -88,6 +88,12 @@ export interface ProviderHealthReport {
   availableModels: string[];
   summary: string;
   checkedAt: string;
+  installed?: boolean;
+  authenticated?: boolean;
+  modelAvailable?: boolean;
+  inferenceVerified?: boolean;
+  catalogSupported?: boolean;
+  status?: string;
 }
 
 export interface ChatRoom {
@@ -133,6 +139,8 @@ export interface MessageMeta {
   reason?: string;
   actions?: Array<{ action: string; target?: string; title?: string | null }>;
   unparsedActions?: number;
+  goalTokens?: number;
+  goalUsd?: number;
 }
 
 export function parseMessageMeta(metadataJson: string | null | undefined): MessageMeta {
@@ -156,6 +164,15 @@ export interface MemoryEntry {
   store?: "legacy" | "cognitive";
   source?: string | null;
   memoryType?: string | null;
+}
+
+export interface MemoryReviewItem {
+  id: string;
+  content: string;
+  category: string;
+  createdAt: string;
+  reason?: string | null;
+  flaggedAt?: string | null;
 }
 
 export interface SkillProposal {
@@ -757,8 +774,25 @@ export interface GoalRunSummary {
   goal: string;
   status: string;
   calls?: number;
+  llmCalls?: number;
   tokens?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  usd?: number;
   elapsedMs?: number;
+  involvedAgents?: string[];
+  lastError?: string | null;
+  resultSummary?: string | null;
+  receipts?: string[];
+  verifiedReceipts?: Array<{
+    category?: string;
+    tool: string;
+    target: string;
+    summary: string;
+    verified: boolean;
+    exitCode?: number | null;
+  }>;
+  planSteps?: PlanStep[];
 }
 
 export interface NubiAppearancePrefs {
@@ -775,6 +809,7 @@ export interface SanctuarySummary {
   agent: AgentProfile | null;
   activeGoalId?: string | null;
   pausedGoals?: GoalRunSummary[];
+  recentGoals?: GoalRunSummary[];
   otherPendingApprovalsCount?: number;
   readyProvidersCount: number;
   activeProviderName?: string | null;

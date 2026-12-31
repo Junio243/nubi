@@ -126,6 +126,18 @@ pub struct ProviderHealthReport {
     pub available_models: Vec<String>,
     pub summary: String,
     pub checked_at: String,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub authenticated: bool,
+    #[serde(default)]
+    pub model_available: bool,
+    #[serde(default)]
+    pub inference_verified: bool,
+    #[serde(default)]
+    pub catalog_supported: bool,
+    #[serde(default)]
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,9 +232,17 @@ pub struct AgentTask {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParallelTaskItemInput {
+    #[serde(default)]
+    pub id: Option<String>,
     pub agent_id: String,
     pub title: String,
     pub instructions: String,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub deliver: Vec<String>,
+    #[serde(default)]
+    pub consolidate_in_agent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -21,8 +21,10 @@ use std::collections::HashSet;
 pub(crate) const MAX_REQUIREMENTS: usize = 8;
 pub(crate) const MAX_STEPS: usize = 24;
 pub(crate) const MAX_REPLANS: u8 = 1;
-/// Consecutive rounds that execute something but satisfy no requirement.
+/// Consecutive rounds that execute something but satisfy no requirement and yield no new info.
 pub(crate) const MAX_NO_GAIN_ROUNDS: u8 = 3;
+/// Consecutive rounds that yield novel info without closing any requirement.
+pub(crate) const MAX_EXPLORE_ROUNDS: u8 = 8;
 
 const VALID_DOMAINS: &[&str] = &[
     "research", "files", "coding", "routines", "writing", "planning", "general",
@@ -56,6 +58,8 @@ pub(crate) enum RequirementKind {
     WorkflowDrafted,
     /// A team whose agents and room exist.
     TeamCreated,
+    /// Deliverables from teammates integrated and verified as one coherent project.
+    ProjectIntegrated,
     /// A memory row retrievable later.
     MemoryRecorded,
     /// A page interaction that returned a real observation.
@@ -85,6 +89,7 @@ impl RequirementKind {
         RequirementKind::ScheduleCreated,
         RequirementKind::WorkflowDrafted,
         RequirementKind::TeamCreated,
+        RequirementKind::ProjectIntegrated,
         RequirementKind::MemoryRecorded,
         RequirementKind::BrowserAction,
         RequirementKind::GitHubBranch,
@@ -110,6 +115,7 @@ impl RequirementKind {
             RequirementKind::ScheduleCreated => "create_schedule",
             RequirementKind::WorkflowDrafted => "draft_workflow",
             RequirementKind::TeamCreated => "create_team",
+            RequirementKind::ProjectIntegrated => "integrate_project",
             RequirementKind::MemoryRecorded => "remember_fact",
             RequirementKind::BrowserAction => "browser",
             RequirementKind::GitHubBranch => "github.branch",
@@ -136,8 +142,14 @@ impl RequirementKind {
             RequirementKind::ScheduleCreated => &["create_schedule"],
             RequirementKind::WorkflowDrafted => &["draft_workflow"],
             RequirementKind::TeamCreated => &["create_team"],
+            RequirementKind::ProjectIntegrated => &["integrate_project"],
             RequirementKind::MemoryRecorded => &["remember_fact"],
-            RequirementKind::BrowserAction => &["browser"],
+            RequirementKind::BrowserAction => &[
+                "browser",
+                "intelligent_navigate",
+                "browser_inspect",
+                "web_source",
+            ],
             RequirementKind::GitHubBranch => &["github.branch"],
             RequirementKind::GitHubPr => &["github.pr"],
             RequirementKind::GitHubIssue => &["github.issue"],
@@ -180,6 +192,9 @@ impl RequirementKind {
             RequirementKind::ScheduleCreated => "the schedule was not created",
             RequirementKind::WorkflowDrafted => "the workflow draft was not saved",
             RequirementKind::TeamCreated => "the team was not created",
+            RequirementKind::ProjectIntegrated => {
+                "the project deliverables were not integrated and verified as one project"
+            }
             RequirementKind::MemoryRecorded => "nothing was stored in memory",
             RequirementKind::BrowserAction => "the page was not actually opened",
             RequirementKind::GitHubBranch => "the branch was not created",
@@ -246,7 +261,7 @@ impl Requirement {
             RequirementKind::FileWritten
             | RequirementKind::PdfCreated
             | RequirementKind::DirCreated
-            | RequirementKind::FileDeleted => subject_matches(detail, subject),
+            | RequirementKind::FileDeleted => file_detail_matches(detail, subject),
             RequirementKind::FileMoved => {
                 if let Some((req_src, req_dst)) = detail.split_once("->") {
                     let req_src = req_src.trim();
@@ -280,6 +295,9 @@ impl Requirement {
                 }
             }
             RequirementKind::CommandRan => command_matches(detail, subject),
+            RequirementKind::ProjectIntegrated => {
+                subject.is_empty() || subject_matches(detail, subject)
+            }
             RequirementKind::ScheduleCreated => {
                 if subject.is_empty() || subject.eq_ignore_ascii_case("ok") {
                     true
@@ -292,11 +310,74 @@ impl Requirement {
     }
 }
 
+/// Folds common PT-BR/Latin diacritics to ASCII so `relatório.md` matches `relatorio.md`.
+pub(crate) fn fold_diacritics(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'Á' | 'À' | 'Â' | 'Ã' | 'Ä' => 'A',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'É' | 'È' | 'Ê' | 'Ë' => 'E',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'Í' | 'Ì' | 'Î' | 'Ï' => 'I',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => 'O',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'Ú' | 'Ù' | 'Û' | 'Ü' => 'U',
+            'ç' => 'c',
+            'Ç' => 'C',
+            'ñ' => 'n',
+            'Ñ' => 'N',
+            other => other,
+        })
+        .collect()
+}
+
+fn looks_like_path_or_filename(detail: &str) -> bool {
+    let trimmed = detail.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if !trimmed.contains(char::is_whitespace) {
+        return true;
+    }
+    let last = trimmed.split_whitespace().last().unwrap_or("");
+    matches!(
+        last.rsplit('.').next().map(|e| e.to_lowercase()).as_deref(),
+        Some("md" | "txt" | "html" | "htm" | "css" | "js" | "ts" | "json" | "pdf" | "csv" | "py" | "rs" | "cjs" | "mjs" | "yaml" | "yml" | "toml" | "xml")
+    ) && last.contains('.')
+}
+
+fn file_detail_matches(detail: &str, subject: &str) -> bool {
+    if looks_like_path_or_filename(detail) {
+        return subject_matches(detail, subject);
+    }
+    let folded = fold_diacritics(detail).to_lowercase();
+    let reported = fold_diacritics(subject).to_lowercase();
+    for (hint, ext) in [
+        ("markdown", ".md"),
+        (".md", ".md"),
+        ("pdf", ".pdf"),
+        ("html", ".html"),
+        ("css", ".css"),
+        ("json", ".json"),
+        ("csv", ".csv"),
+        ("texto", ".txt"),
+        (".txt", ".txt"),
+    ] {
+        if folded.contains(hint) {
+            return reported.ends_with(ext);
+        }
+    }
+    !reported.trim().is_empty()
+}
+
 /// Compare a requested path/subject with the subject a receipt reports on whole
 /// path components (`notes.md` never satisfies `mynotes.md`).
 pub(crate) fn subject_matches(requested: &str, reported: &str) -> bool {
     let normalize = |value: &str| {
-        value
+        fold_diacritics(value)
             .trim()
             .replace('\\', "/")
             .trim_end_matches('/')
@@ -367,14 +448,46 @@ fn significant_tokens(text: &str) -> Vec<String> {
         "para", "com", "sobre", "uma", "umas", "uns", "dos", "das", "nos", "nas", "que", "por",
         "mais", "como", "esta", "este", "isso", "esse", "essa", "pelo", "pela", "seu", "sua",
     ];
-    text.to_lowercase()
+    fold_diacritics(text)
+        .to_lowercase()
         .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
         .filter(|tok| {
             let len = tok.chars().count();
-            len >= 3 && !STOPWORDS.contains(tok)
+            (len >= 3 || tok == &"ia" || tok == &"ai") && !STOPWORDS.contains(tok)
         })
         .map(str::to_string)
         .collect()
+}
+
+fn token_matches_with_synonyms(tok: &str, haystack: &str) -> bool {
+    if haystack.contains(tok) {
+        return true;
+    }
+    // Small PT<->EN stems for common research topics so English primary docs satisfy PT queries
+    // while unrelated domains (e.g. recipes) still fail.
+    let pairs: &[(&str, &str)] = &[
+        ("gratuit", "free"),
+        ("free", "gratuit"),
+        ("preco", "pric"),
+        ("pric", "preco"),
+        ("inteligencia", "ai"),
+        ("artificial", "ai"),
+        ("ia", "ai"),
+        ("ai", "inteligencia"),
+        ("modelo", "model"),
+        ("model", "modelo"),
+        ("documentac", "doc"),
+        ("limite", "limit"),
+        ("limit", "limite"),
+        ("pesquis", "research"),
+        ("plano", "plan"),
+    ];
+    for (prefix, alt) in pairs {
+        if tok.starts_with(prefix) && haystack.contains(alt) {
+            return true;
+        }
+    }
+    false
 }
 
 fn tokens_match(detail: &str, haystack: &str) -> bool {
@@ -382,8 +495,11 @@ fn tokens_match(detail: &str, haystack: &str) -> bool {
     if tokens.is_empty() {
         return !haystack.trim().is_empty();
     }
-    let lower = haystack.to_lowercase();
-    let matched = tokens.iter().filter(|tok| lower.contains(tok.as_str())).count();
+    let lower = fold_diacritics(haystack).to_lowercase();
+    let matched = tokens
+        .iter()
+        .filter(|tok| token_matches_with_synonyms(tok, &lower))
+        .count();
     let needed = if tokens.len() <= 2 {
         tokens.len()
     } else {
@@ -397,8 +513,10 @@ fn tokens_match_any(detail: &str, haystack: &str) -> bool {
     if tokens.is_empty() {
         return true;
     }
-    let lower = haystack.to_lowercase();
-    tokens.iter().any(|tok| lower.contains(tok.as_str()))
+    let lower = fold_diacritics(haystack).to_lowercase();
+    tokens
+        .iter()
+        .any(|tok| token_matches_with_synonyms(tok, &lower))
 }
 
 fn web_source_matches(detail: &str, reported_url: &str, full_rest: &str) -> bool {
@@ -412,13 +530,24 @@ fn web_source_matches(detail: &str, reported_url: &str, full_rest: &str) -> bool
 }
 
 fn command_matches(requested: &str, executed: &str) -> bool {
+    let strip_wrapper = |s: String| -> String {
+        for prefix in ["cmd /c ", "cmd.exe /c ", "bash -c ", "sh -c ", "powershell -c "] {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                return rest.trim().trim_matches(|c: char| c == '"' || c == '\'').to_string();
+            }
+        }
+        s
+    };
     let norm = |s: &str| {
-        s.trim()
-            .trim_matches(|c: char| c == '`' || c == '"' || c == '\'')
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
+        strip_wrapper(
+            fold_diacritics(s)
+                .trim()
+                .trim_matches(|c: char| c == '`' || c == '"' || c == '\'')
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase(),
+        )
     };
     let req = norm(requested);
     let exe = norm(executed);
@@ -444,9 +573,13 @@ fn command_matches(requested: &str, executed: &str) -> bool {
         .map(|tok| tok.trim_matches(|c: char| c == '"' || c == '\'' || c == '`').to_string())
         .collect();
     req_tokens.iter().all(|rt| {
-        exe_tokens
-            .iter()
-            .any(|et| et == rt || et.ends_with(&format!("/{rt}")) || et.ends_with(&format!("\\{rt}")))
+        exe_tokens.iter().any(|et| {
+            et == rt
+                || (*rt == "python" && et == "python3")
+                || (*rt == "python3" && et == "python")
+                || et.ends_with(&format!("/{rt}"))
+                || et.ends_with(&format!("\\{rt}"))
+        })
     })
 }
 
@@ -465,6 +598,7 @@ fn infer_domain_from_requirements(requirements: &[Requirement]) -> String {
                 return "research".into()
             }
             RequirementKind::CommandRan
+            | RequirementKind::ProjectIntegrated
             | RequirementKind::GitHubBranch
             | RequirementKind::GitHubPr
             | RequirementKind::GitHubIssue => return "coding".into(),
@@ -727,13 +861,36 @@ pub(crate) fn verify(requirements: &[Requirement], receipts: &[String]) -> Verif
 #[derive(Default)]
 pub(crate) struct Progress {
     pub no_gain: u8,
+    pub no_req_gain: u8,
     pub replans: u8,
 }
 
 impl Progress {
+    #[cfg(test)]
     pub(crate) fn record(&mut self, gained: bool) -> Result<(), String> {
-        if gained {
+        self.record_with_novelty(gained, false)
+    }
+
+    pub(crate) fn record_with_novelty(
+        &mut self,
+        req_gained: bool,
+        novel_output: bool,
+    ) -> Result<(), String> {
+        if req_gained {
             self.no_gain = 0;
+            self.no_req_gain = 0;
+            return Ok(());
+        }
+        self.no_req_gain = self.no_req_gain.saturating_add(1);
+        if novel_output {
+            self.no_gain = 0;
+            if self.no_req_gain >= MAX_EXPLORE_ROUNDS {
+                return Err(format!(
+                    "Stopped after {} exploratory rounds without closing any requirement. \
+                     Narrow the request or clarify what 'done' should look like.",
+                    self.no_req_gain
+                ));
+            }
             return Ok(());
         }
         self.no_gain = self.no_gain.saturating_add(1);
@@ -776,10 +933,10 @@ pub(crate) fn intention_prompt(goal: &str, agent: &AgentProfile) -> Vec<ChatTurn
          domain is one of: \"research\", \"files\", \"coding\", \"routines\", \"writing\", \"planning\", \"general\".\n\n\
          requirements list what a skeptic would need to SEE for the request to be honestly complete. \
          Use only these codes: {codes:?}. Never invent a code. Each entry needs a short unique id \
-         (a-z0-9-_), the code, and detail when the code names a subject: the exact workspace path for \
-         write_file/create_pdf/create_dir/delete_file (or \"src -> dst\" for move_file), the exact URL \
-         for web_source when given (or a short topic/domain when no URL was given), the expected command \
-         for run_command when a specific command was requested, or null otherwise. At most {MAX_REQUIREMENTS}.\n\n\
+         (a-z0-9-_), the code, and detail ONLY when it is an exact filename/path (for write_file/create_pdf/create_dir/delete_file, \
+         or \"src -> dst\" for move_file), exact URL/domain or concise topic (for web_source/browser), or exact command \
+         (for run_command); otherwise use null. Multi-file team builds (e.g. a website or app with teammates) can require \
+         integrate_project. At most {MAX_REQUIREMENTS}.\n\n\
          Judge meaning, not wording: 'save it as notes.md', 'grava isso em notes.md' and \
          'could you write notes.md for me' are the same requirement. Do not add a requirement for \
          something merely mentioned in passing; a request to only explain or discuss needs work=false \
@@ -1323,5 +1480,38 @@ mod tests {
         let mut progress = Progress::default();
         assert!(progress.may_replan());
         assert!(!progress.may_replan());
+    }
+
+    #[test]
+    fn browser_action_accepts_intelligent_navigate_receipt() {
+        let requirements = vec![Requirement::new(
+            "b",
+            RequirementKind::BrowserAction,
+            Some("https://example.org".into()),
+        )];
+        assert!(verify(
+            &requirements,
+            &["intelligent_navigate https://example.org/docs".into()]
+        )
+        .is_complete());
+        assert!(!verify(
+            &requirements,
+            &["intelligent_navigate https://other.example/docs".into()]
+        )
+        .is_complete());
+    }
+
+    #[test]
+    fn novelty_allows_bounded_exploration_while_preserving_stall_guard() {
+        let mut progress = Progress::default();
+        for _ in 0..4 {
+            assert!(progress.record_with_novelty(false, true).is_ok());
+        }
+        assert_eq!(progress.no_gain, 0);
+        // Three unproductive/duplicate rounds still stop the loop.
+        assert!(progress.record_with_novelty(false, false).is_ok());
+        assert!(progress.record_with_novelty(false, false).is_ok());
+        let err = progress.record_with_novelty(false, false).unwrap_err();
+        assert!(err.contains("without new evidence"), "{err}");
     }
 }

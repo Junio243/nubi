@@ -65,6 +65,7 @@ interface ChatRoomsPanelProps {
   locale: Locale;
   rooms: ChatRoom[];
   activeRoomId: string;
+  personalRoomId?: string | null;
   agents: AgentProfile[];
   onSelectRoom: (roomId: string) => void;
   onRefreshRooms: () => Promise<void>;
@@ -128,6 +129,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   locale,
   rooms,
   activeRoomId,
+  personalRoomId = null,
   agents,
   onSelectRoom,
   onRefreshRooms,
@@ -228,7 +230,15 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const [roomTitle, setRoomTitle] = useState("");
   const [roomKind, setRoomKind] = useState<"team" | "direct">("team");
   const [roomGoal, setRoomGoal] = useState("");
+  const [roomFormError, setRoomFormError] = useState("");
+  const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(null);
   const [selectedAgents, setSelectedAgents] = useState<string[]>(agents.map((a) => a.id));
+
+  useEffect(() => {
+    if (!confirmDeleteRoomId) return;
+    const timer = window.setTimeout(() => setConfirmDeleteRoomId(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteRoomId]);
 
   const streamRef = useRef<HTMLDivElement | null>(null);
   const stickToBottom = useRef(true);
@@ -548,15 +558,38 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     }
   };
 
+  const openNewRoomDialog = () => {
+    setRoomFormError("");
+    setRoomTitle("");
+    setRoomGoal("");
+    setRoomKind("team");
+    setSelectedAgents(agents.map((a) => a.id));
+    setNewRoomModal(true);
+  };
+
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!roomTitle.trim() || selectedAgents.length === 0) return;
+    const cleanTitle = roomTitle.trim();
+    if (!cleanTitle) {
+      setRoomFormError(
+        pt ? "Informe um título para a conversa." : "Enter a title for the conversation.",
+      );
+      return;
+    }
+    const cleanAgents = Array.from(new Set(selectedAgents));
+    if (cleanAgents.length === 0) {
+      setRoomFormError(
+        pt ? "Selecione pelo menos um agente." : "Select at least one agent.",
+      );
+      return;
+    }
+    setRoomFormError("");
     try {
       const created = await nubiRpc<ChatRoom>("create_room", {
-        title: roomTitle.trim(),
+        title: cleanTitle,
         kind: roomKind,
         goal: roomGoal.trim(),
-        agentIds: selectedAgents,
+        agentIds: cleanAgents,
       });
       setNewRoomModal(false);
       setRoomTitle("");
@@ -564,7 +597,24 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       await onRefreshRooms();
       onSelectRoom(created.id);
     } catch (err) {
-      onNotify(String(err));
+      const formatted = formatUserError(err, pt);
+      setRoomFormError(formatted);
+      onNotify(formatted);
+    }
+  };
+
+  const handleDeleteRoom = async (targetId: string) => {
+    setConfirmDeleteRoomId(null);
+    try {
+      await nubiRpc("delete_room", { roomId: targetId });
+      await onRefreshRooms();
+      const next =
+        rooms.find((r) => r.id !== targetId && r.id === personalRoomId) ??
+        rooms.find((r) => r.id !== targetId);
+      if (next) onSelectRoom(next.id);
+      onNotify(pt ? "Conversa excluída." : "Conversation deleted.");
+    } catch (err) {
+      onNotify(formatUserError(err, pt));
     }
   };
 
@@ -603,15 +653,27 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         <div className="modal-backdrop" onClick={() => setNewRoomModal(false)}>
           <div className="modal-panel" role="dialog" aria-modal="true" aria-label={tr.actions.newRoom} onClick={(e) => e.stopPropagation()}>
             <h3>{tr.actions.newRoom}</h3>
-            <form onSubmit={handleCreateRoom}>
+            <form onSubmit={handleCreateRoom} noValidate>
+              {roomFormError && (
+                <div
+                  className="nubi2-inline-error"
+                  role="alert"
+                  data-testid="room-form-error"
+                  style={{ marginBottom: 12, padding: "8px 12px", borderRadius: "var(--radius-sm)", background: "rgba(217, 79, 108, 0.12)", border: "1px solid rgba(217, 79, 108, 0.35)", color: "var(--accent-rose-text, #a62642)", fontSize: "0.82rem" }}
+                >
+                  {roomFormError}
+                </div>
+              )}
               <div className="form-group">
                 <label className="form-label" htmlFor="room-title">{tr.chat.roomTitle}</label>
                 <input
                   id="room-title"
                   className="input"
-                  required
                   value={roomTitle}
-                  onChange={(e) => setRoomTitle(e.target.value)}
+                  onChange={(e) => {
+                    setRoomTitle(e.target.value);
+                    if (roomFormError) setRoomFormError("");
+                  }}
                   placeholder="e.g. Release Sprint v1.0"
                 />
               </div>
@@ -622,7 +684,17 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                   id="room-kind"
                   className="select"
                   value={roomKind}
-                  onChange={(e) => setRoomKind(e.target.value as "team" | "direct")}
+                  onChange={(e) => {
+                    const nextKind = e.target.value as "team" | "direct";
+                    setRoomKind(nextKind);
+                    if (nextKind === "direct") {
+                      setSelectedAgents((prev) =>
+                        prev.length > 0 ? [prev[0]] : agents[0] ? [agents[0].id] : [],
+                      );
+                    } else if (selectedAgents.length === 0) {
+                      setSelectedAgents(agents.map((a) => a.id));
+                    }
+                  }}
                 >
                   <option value="team">{tr.labels.groupChat}</option>
                   <option value="direct">{tr.labels.directChat}</option>
@@ -651,11 +723,16 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                         aria-pressed={checked}
                         className={`mention-chip ${checked ? "btn-soft" : ""}`}
                         style={checked ? { background: "var(--accent-lavender-soft)", color: "var(--accent-lavender-text)", borderColor: "transparent" } : undefined}
-                        onClick={() =>
+                        onClick={() => {
+                          if (roomFormError) setRoomFormError("");
                           setSelectedAgents((prev) =>
-                            checked ? prev.filter((x) => x !== ag.id) : [...prev, ag.id]
-                          )
-                        }
+                            checked
+                              ? prev.filter((x) => x !== ag.id)
+                              : roomKind === "direct"
+                                ? [ag.id]
+                                : [...prev, ag.id],
+                          );
+                        }}
                       >
                         <NubiMascot
                           size={20}
@@ -706,10 +783,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             </div>
             <button
               className="btn btn-primary"
-              onClick={() => {
-                setSelectedAgents(agents.map((a) => a.id));
-                setNewRoomModal(true);
-              }}
+              onClick={openNewRoomDialog}
               data-testid="btn-new-room"
             >
               <Plus size={15} />
@@ -842,25 +916,62 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
 
         {!personal && activeRoom && <div className="chat-roombar">
           <div className="room-tabs" role="tablist" aria-label={tr.nav.rooms}>
-            {rooms.map((r) => (
-              <button
-                key={r.id}
-                role="tab"
-                aria-selected={r.id === activeRoom.id}
-                className={`room-tab ${r.id === activeRoom.id ? "active" : ""}`}
-                onClick={() => onSelectRoom(r.id)}
-              >
-                {r.kind === "team" ? <Users size={13} /> : <MessageCircle size={13} />}
-                {r.title}
-              </button>
-            ))}
+            {rooms.map((r) => {
+              const canDelete = r.id !== personalRoomId && rooms.length > 1;
+              const confirming = confirmDeleteRoomId === r.id;
+              return (
+                <div key={r.id} className="room-tab-wrap">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={r.id === activeRoom.id}
+                    className={`room-tab ${r.id === activeRoom.id ? "active" : ""}`}
+                    onClick={() => onSelectRoom(r.id)}
+                  >
+                    {r.kind === "team" ? <Users size={13} /> : <MessageCircle size={13} />}
+                    {r.title}
+                  </button>
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className={`room-tab-del ${confirming ? "is-confirm" : ""}`}
+                      data-testid={`btn-delete-room-${r.id}`}
+                      aria-label={
+                        confirming
+                          ? pt
+                            ? `Confirmar exclusão de ${r.title}`
+                            : `Confirm delete ${r.title}`
+                          : pt
+                            ? `Excluir ${r.title}`
+                            : `Delete ${r.title}`
+                      }
+                      title={
+                        confirming
+                          ? pt
+                            ? "Clique novamente para excluir"
+                            : "Click again to delete"
+                          : pt
+                            ? "Excluir conversa"
+                            : "Delete conversation"
+                      }
+                      onClick={() => {
+                        if (confirming) {
+                          void handleDeleteRoom(r.id);
+                        } else {
+                          setConfirmDeleteRoomId(r.id);
+                        }
+                      }}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
           <button
             className="btn btn-sm btn-primary"
-            onClick={() => {
-              setSelectedAgents(agents.map((a) => a.id));
-              setNewRoomModal(true);
-            }}
+            onClick={openNewRoomDialog}
             data-testid="btn-new-room"
           >
             <Plus size={14} />
