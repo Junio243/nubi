@@ -15,7 +15,7 @@ import {
   Workflow,
   Zap,
 } from "lucide-react";
-import { NubiStage3D } from "./NubiStage3D";
+import { PlushSceneStage, type PlushMood } from "./PlushSceneStage";
 import { ProvidersPanel } from "./ProvidersPanel";
 import { QuickConnectCard } from "./QuickConnectCard";
 import type { Companion3DState, RoomThemeId, TimeOfDayMode } from "./sanctuary3d";
@@ -36,10 +36,33 @@ interface SettingsHubPanelProps {
   onAppearanceChange: (next: NubiAppearancePrefs) => void;
   onThemeChange: (next: "light" | "dark") => void;
   onPaletteChange: (next: "lavender" | "peach" | "mint" | "berry") => void;
+  onLocaleChange?: (next: Locale) => void;
   onRefresh: () => Promise<void>;
   onOpenAdvancedSection: (section: string) => void;
   onNotify: Notify;
   initialTab?: SettingsTab;
+}
+
+function mapPreviewToPlushMood(state: Companion3DState): PlushMood {
+  switch (state) {
+    case "researching":
+      return "researching";
+    case "coding":
+    case "thinking":
+    case "collaborating":
+      return "working";
+    case "approval":
+      return "approval";
+    case "done":
+      return "celebrating";
+    case "error":
+      return "error";
+    case "sleeping":
+      return "resting";
+    case "idle":
+    default:
+      return "home";
+  }
 }
 
 const ALL_STATES: Companion3DState[] = [
@@ -65,13 +88,13 @@ export const SettingsHubPanel: React.FC<SettingsHubPanelProps> = ({
   locale,
   theme,
   palette,
-  accentColor,
   providers,
   hasReadyProvider,
   appearance,
   onAppearanceChange,
   onThemeChange,
   onPaletteChange,
+  onLocaleChange,
   onRefresh,
   onOpenAdvancedSection,
   onNotify,
@@ -154,27 +177,11 @@ export const SettingsHubPanel: React.FC<SettingsHubPanelProps> = ({
       {tab === "companion" && (
         <div className="nubi2-showcase-layout" data-testid="companion-showcase">
           <div className="nubi2-showcase-stage">
-            <NubiStage3D
-              variant="showcase"
-              mood={previewState}
-              domain={previewState === "researching" ? "research" : previewState === "coding" ? "coding" : "general"}
-              accentColor={appearance.color || accentColor}
-              dark={theme === "dark"}
-              helpers={
-                previewState === "collaborating"
-                  ? [{ id: "lumi", name: "Lumi", species: "bunny", accessory: "none", accentColor: "#F7A6C4" }]
-                  : []
-              }
-              roomTheme={appearance.roomTheme}
-              timeOfDay={appearance.timeOfDay}
-              look={{
-                species: appearance.species as Species,
-                color: appearance.color,
-                accessory: appearance.accessory,
-                eyes: appearance.eyes,
-              }}
-              hideFooter
+            <PlushSceneStage
+              variant="workspace"
+              mood={mapPreviewToPlushMood(previewState)}
               pt={pt}
+              caption={previewMeta.label}
             />
             <div className="nubi2-showcase-caption">
               <strong>{previewMeta.label}</strong>
@@ -321,6 +328,24 @@ export const SettingsHubPanel: React.FC<SettingsHubPanelProps> = ({
                   >
                     <Moon size={13} aria-hidden="true" /> {tr.actions.themeDark}
                   </button>
+                  {onLocaleChange && (
+                    <>
+                      <button
+                        type="button"
+                        className={`nubi2-mini-chip ${locale === "pt-BR" ? "is-active" : ""}`}
+                        onClick={() => onLocaleChange("pt-BR")}
+                      >
+                        PT-BR
+                      </button>
+                      <button
+                        type="button"
+                        className={`nubi2-mini-chip ${locale === "en" ? "is-active" : ""}`}
+                        onClick={() => onLocaleChange("en")}
+                      >
+                        English
+                      </button>
+                    </>
+                  )}
                   {(["lavender", "peach", "mint", "berry"] as const).map((pal) => (
                     <button
                       key={pal}

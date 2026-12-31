@@ -113,14 +113,31 @@ impl NubiCore {
     }
     pub fn cancel_turns(&self, room_id: Option<&str>) -> usize {
         let prefix = format!("{}:", turn_scope(room_id));
-        self.active_turns
+        let count = self
+            .active_turns
             .lock()
             .expect("active turns mutex poisoned")
             .iter()
             .filter(|(key, _)| key.starts_with(&prefix))
             .flat_map(|(_, turns)| turns)
             .map(|turn| turn.cancel.cancel())
-            .count()
+            .count();
+        if let Some(rid) = room_id {
+            if let Ok(list) = self.db.checkpoints(rid) {
+                for raw in list {
+                    if raw["status"].as_str() == Some("running") || raw["status"].as_str() == Some("paused") {
+                        if let Ok(mut cp) =
+                            serde_json::from_value::<super::session::Checkpoint>(raw)
+                        {
+                            cp.status = "cancelled".into();
+                            cp.pending = None;
+                            let _ = self.save_run(&cp);
+                        }
+                    }
+                }
+            }
+        }
+        count
     }
 
     /// What is running right now, for a UI that just (re)connected.
@@ -306,10 +323,18 @@ impl NubiCore {
             content: system_prompt,
         }];
 
-        // The most recent 14 room messages give every agent the same shared context.
+        // The most recent 14 room messages give shared context, bounded to keep prompts lean.
         let start = history.len().saturating_sub(14);
-        for message in &history[start..] {
-            if message.sender_kind == "tool" { continue; }
+        let slice = &history[start..];
+        let mut total_history_chars = 0usize;
+        const MAX_HISTORY_TOTAL: usize = 16_000;
+        const MAX_MSG_CHARS: usize = 2_400;
+        const MAX_TRIGGER_CHARS: usize = 12_000;
+        let mut hist_turns: Vec<ChatTurn> = Vec::new();
+        for (idx, message) in slice.iter().enumerate().rev() {
+            if message.sender_kind == "tool" {
+                continue;
+            }
             let own = message.sender_kind == "agent"
                 && message.sender_id.as_deref() == Some(agent.id.as_str());
             let prefix = if message.sender_kind == "user" {
@@ -317,11 +342,38 @@ impl NubiCore {
             } else {
                 format!("[{}]: ", message.sender_name)
             };
-            turns.push(ChatTurn {
+            let is_latest = idx + 1 == slice.len();
+            let raw_body = &message.content;
+            let cap = if is_latest { MAX_TRIGGER_CHARS } else { MAX_MSG_CHARS };
+            let char_count = raw_body.chars().count();
+            let body = if char_count > cap {
+                if is_latest {
+                    let head: String = raw_body.chars().take(MAX_TRIGGER_CHARS - 24).collect();
+                    format!("{head}\n…[truncated]…")
+                } else {
+                    let head: String = raw_body.chars().take(1_600).collect();
+                    let tail: String = raw_body
+                        .chars()
+                        .skip(char_count.saturating_sub(600))
+                        .collect();
+                    format!("{head}\n…[truncated]…\n{tail}")
+                }
+            } else {
+                raw_body.clone()
+            };
+            let entry = format!("{prefix}{body}");
+            let len = entry.chars().count();
+            if !is_latest && total_history_chars + len > MAX_HISTORY_TOTAL {
+                break;
+            }
+            total_history_chars += len;
+            hist_turns.push(ChatTurn {
                 role: if own { "assistant".into() } else { "user".into() },
-                content: format!("{prefix}{}", message.content),
+                content: entry,
             });
         }
+        hist_turns.reverse();
+        turns.extend(hist_turns);
 
         if depth > 0 {
             turns.push(ChatTurn {role:"user".into(),content:trigger_query.into()});
@@ -394,6 +446,58 @@ impl NubiCore {
                         "agentId": agent.id,
                         "phase": if out.stopped { "stopped" } else if out.truncated { "failed" } else { "completed" }
                     }),
+                );
+                Ok(vec![message])
+            }
+            Err(NubiError::Cancelled) if turn.cancel.paused() => {
+                let note = "Tarefa pausada. Clique em Retomar para continuar de onde parou.";
+                let meta = json!({
+                    "paused": true,
+                    "providerId": provider.id,
+                    "model": effective_agent.model,
+                    "durationMs": elapsed_ms()
+                });
+                let message = self.db.append_message(
+                    room_id,
+                    "system",
+                    Some(&agent.id),
+                    &agent.name,
+                    note,
+                    &meta.to_string(),
+                    0,
+                    0,
+                )?;
+                self.emit_event("room.message", serde_json::to_value(&message)?);
+                self.set_phase(agent, Some(room_id), "paused", "sleepy");
+                self.emit_event(
+                    "agent.turn",
+                    json!({ "roomId": room_id, "agentId": agent.id, "phase": "paused" }),
+                );
+                Ok(vec![message])
+            }
+            Err(NubiError::Cancelled) => {
+                let note = "Tarefa cancelada.";
+                let meta = json!({
+                    "stopped": true,
+                    "providerId": provider.id,
+                    "model": effective_agent.model,
+                    "durationMs": elapsed_ms()
+                });
+                let message = self.db.append_message(
+                    room_id,
+                    "system",
+                    Some(&agent.id),
+                    &agent.name,
+                    note,
+                    &meta.to_string(),
+                    0,
+                    0,
+                )?;
+                self.emit_event("room.message", serde_json::to_value(&message)?);
+                self.set_phase(agent, Some(room_id), "idle", "idle");
+                self.emit_event(
+                    "agent.turn",
+                    json!({ "roomId": room_id, "agentId": agent.id, "phase": "stopped" }),
                 );
                 Ok(vec![message])
             }
@@ -644,7 +748,7 @@ pub(super) fn split_action_blocks(text: &str) -> (String, Vec<AgentActionDirecti
             None => { unparsed += 1; rest = ""; break; },
         };
         let json = block.trim().trim_start_matches("json").trim();
-        match serde_json::from_str::<AgentActionDirective>(json) {
+        match super::parse_action_directive(json) {
             Ok(directive) => directives.push(directive),
             Err(_) => unparsed += 1,
         }

@@ -16,6 +16,8 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@fontsource-variable/nunito": "^6.0.2",
+    "@fontsource-variable/plus-jakarta-sans": "^6.0.2",
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-notification": "2.5.1",
     "@tauri-apps/plugin-shell": "^2.2.0",
@@ -28,6 +30,7 @@
     "three": "^0.180.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.50.1",
     "@tauri-apps/cli": "^2.2.0",
     "@testing-library/jest-dom": "^6.6.3",

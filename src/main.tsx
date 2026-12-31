@@ -1,11 +1,14 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import "@fontsource-variable/nunito";
+import "@fontsource-variable/plus-jakarta-sans";
 import App from "./App";
 import "./styles/theme.css";
 import "./styles/mascot.css";
 import "./styles/chat.css";
 import "./styles/sanctuary.css";
 import "./styles/nubi2.css";
+import "./styles/plush-stage.css";
 
 document.documentElement.lang =
   localStorage.getItem("nubi_locale") === "pt-BR"

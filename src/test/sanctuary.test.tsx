@@ -294,7 +294,7 @@ describe("App unified Sanctuary landing", () => {
     await waitFor(() => {
       expect(screen.getByTestId("sanctuary-welcome")).toBeInTheDocument();
     });
-    expect(screen.getByTestId("nubi-stage-hero")).toBeInTheDocument();
+    expect(screen.getByTestId("mascot-stage")).toBeInTheDocument();
     expect(screen.getByTestId("quick-connect-card")).toBeInTheDocument();
     expect(screen.getByTestId("chat-composer-input")).toBeInTheDocument();
   });
@@ -307,7 +307,7 @@ describe("App unified Sanctuary landing", () => {
     await waitFor(() => {
       expect(screen.getByTestId("sanctuary-welcome")).toBeInTheDocument();
     });
-    expect(screen.getByTestId("nubi-stage-hero")).toBeInTheDocument();
+    expect(screen.getByTestId("mascot-stage")).toBeInTheDocument();
     expect(screen.getByTestId("chat-composer-input")).toBeInTheDocument();
     expect(screen.queryByTestId("quick-connect-card")).toBeNull();
 

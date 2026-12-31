@@ -1081,8 +1081,17 @@ pub async fn execute_provider_turn_with_native_tools(
         }
         "gemini" => {
             if let Some(key) = secret.as_deref() {
-                return wire::call_gemini_rest_api(&base, key, model, turns, limits, cancel, on_delta)
-                    .await;
+                return wire::call_gemini_rest_api_with_tools(
+                    &base,
+                    key,
+                    model,
+                    turns,
+                    limits,
+                    cancel,
+                    native_tools,
+                    on_delta,
+                )
+                .await;
             }
             if let Some(bin) = locate_binary(&provider.binary_command) {
                 let prompt = cli::fit_cli_prompt(&cli::flatten_turns_for_cli(turns));
@@ -1127,13 +1136,14 @@ pub async fn execute_provider_turn_with_native_tools(
                 }
             }
             if let Some(key) = secret.as_deref() {
-                return wire::call_anthropic_messages_api(
+                return wire::call_anthropic_messages_api_with_tools(
                     &base,
                     key,
                     model,
                     turns,
                     limits,
                     cancel,
+                    native_tools,
                     on_delta,
                 )
                 .await;

@@ -124,6 +124,9 @@ describe("Nubi Visual Identity & Core UI", () => {
       ).toBeGreaterThan(0);
     });
 
+    // Open StudioDrawer to access utility controls kept out of the clean main rail
+    fireEvent.click(screen.getByTestId("btn-studio-menu"));
+
     // Toggle theme from Light -> Dark
     const themeBtn = screen.getByTestId("btn-toggle-theme");
     fireEvent.click(themeBtn);

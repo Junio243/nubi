@@ -38,8 +38,7 @@ import { NubiWorkspacePanel } from "./components/NubiWorkspacePanel";
 import { MemorySanctuaryPanel } from "./components/MemorySanctuaryPanel";
 import { RoutinesSanctuaryPanel } from "./components/RoutinesSanctuaryPanel";
 import { SettingsHubPanel } from "./components/SettingsHubPanel";
-import { TurnPulse, useAppMood } from "./hooks/useAppMood";
-import { teamBusy } from "./components/MascotWidgets";
+import { TurnPulse } from "./hooks/useAppMood";
 import { AgentsPanel } from "./components/AgentsPanel";
 import { AgentCreatorPanel } from "./components/AgentCreatorPanel";
 import { LauncherPanel } from "./components/LauncherPanel";
@@ -67,13 +66,10 @@ import {
   CalendarClock,
   CheckCircle2,
   Home,
-  Languages,
   ListChecks,
   Menu,
-  Moon,
   Settings,
   Sparkles,
-  Sun,
   X,
 } from "lucide-react";
 
@@ -229,7 +225,7 @@ export const App: React.FC = () => {
   const [recentMemories, setRecentMemories] = useState<MemoryEntry[]>([]);
   const [recentSchedules, setRecentSchedules] = useState<ScheduledJob[]>([]);
   const [liveSteps, setLiveSteps] = useState<WorkspaceStepEvent[]>([]);
-  const [turnPhase, setTurnPhase] = useState<"idle" | "started" | "completed" | "failed" | "stopped">("idle");
+  const [turnPhase, setTurnPhase] = useState<"idle" | "started" | "paused" | "completed" | "failed" | "stopped">("idle");
   const autoRoomTried = useRef(false);
   const [connectionError, setConnectionError] = useState("");
   const [opening, setOpening] = useState(false);
@@ -266,7 +262,6 @@ export const App: React.FC = () => {
   const [remoteTokenInput, setRemoteTokenInput] = useState(getRemoteConfig().token);
 
   const tr = t(locale);
-  const brandLook = useAppMood(teamBusy(agents), typing, pulse);
   const hasReadyProvider = providers.some(
     (p) => p.enabled && (p.lastStatus === "ready" || p.hasSecret),
   );
@@ -479,6 +474,27 @@ export const App: React.FC = () => {
     }
   };
 
+  const currentGoalTitle = (personal ?? rooms[0] ?? null)?.goal?.trim();
+  useEffect(() => {
+    if (needsRemoteLogin) {
+      document.title = "Nubi by Alxia — Remote Gateway";
+      return;
+    }
+    const label =
+      nav === "personal"
+        ? tr.nubi2.nav.home
+        : nav === "workspaceView"
+          ? currentGoalTitle || tr.nubi2.nav.tasks
+          : nav === "memoryView"
+            ? tr.nubi2.nav.memory
+            : nav === "routinesView"
+              ? tr.nubi2.nav.routines
+              : nav === "settingsView"
+                ? tr.nubi2.nav.settings
+                : tr.nav[nav as NavSection];
+    document.title = `Nubi by Alxia — ${label}`;
+  }, [needsRemoteLogin, nav, tr, currentGoalTitle]);
+
   if (needsRemoteLogin) {
     return (
       <div className="remote-gate">
@@ -548,7 +564,10 @@ export const App: React.FC = () => {
       await refreshCoreState();
       setPersonal(room);
       setActiveRoomId(room.id);
-      if (text && !sendNow) setFirstMessage({ room: room.id, text });
+      if (text && !sendNow) {
+        setFirstMessage({ room: room.id, text });
+        setPersonalDraft({ room: room.id, text });
+      }
       if (text && sendNow) {
         setPersonalDraft(undefined);
         setLiveSteps([]);
@@ -644,8 +663,26 @@ export const App: React.FC = () => {
     nav !== "routinesView" &&
     nav !== "settingsView";
 
+  const activeTaskLabel =
+    (turnPhase === "started" || turnPhase === "paused" || pendingPerms.length > 0) &&
+    activePersonalRoom?.goal
+      ? activePersonalRoom.goal
+      : null;
+
+  const toggleNotifications = async () => {
+    setShowNotifDrawer((v) => !v);
+    if (unreadCount > 0) {
+      await nubiRpc("mark_notifications_read");
+      await refreshCoreState();
+    }
+  };
+
   return (
     <div className="app-shell nubi2-shell">
+      <a className="skip-link" href="#main-content">
+        {pt ? "Pular para o conteúdo principal" : "Skip to main content"}
+      </a>
+
       <StudioDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
@@ -663,6 +700,12 @@ export const App: React.FC = () => {
         teamProgressLabel={teamProgressLabel}
         onOpenCreator={() => setNav("creator")}
         sysSnap={sysSnap}
+        locale={locale}
+        theme={theme}
+        unreadCount={unreadCount}
+        onToggleLocale={() => setLocale(locale === "pt-BR" ? "en" : "pt-BR")}
+        onToggleTheme={() => setTheme(theme === "light" ? "dark" : "light")}
+        onToggleNotifications={() => void toggleNotifications()}
       />
 
       <aside className="nubi2-sidebar" aria-label={pt ? "Menu Nubi" : "Nubi navigation"}>
@@ -672,13 +715,28 @@ export const App: React.FC = () => {
             className="nubi2-brand-btn"
             onClick={() => setNav("personal")}
           >
-            <NubiMascot
-              size={30}
-              mood={brandLook.mood}
-              activity={brandLook.activity}
-              accentColor={appearance.color || paletteAccent}
-              label=""
-            />
+            <span className="nubi2-brand-cloud" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                <path
+                  d="M8.2 20.5h11.3a4.6 4.6 0 0 0 .8-9.13A6.2 6.2 0 0 0 8.5 9.8a4.7 4.7 0 0 0-.3 10.7Z"
+                  fill="url(#nubi-cloud-grad)"
+                />
+                <circle cx="11.5" cy="15.2" r="1.15" fill="#3B1D5E" />
+                <circle cx="16.5" cy="15.2" r="1.15" fill="#3B1D5E" />
+                <path
+                  d="M12.7 17.5c.75.7 1.85.7 2.6 0"
+                  stroke="#3B1D5E"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                />
+                <defs>
+                  <linearGradient id="nubi-cloud-grad" x1="4" y1="6" x2="24" y2="21" gradientUnits="userSpaceOnUse">
+                    <stop stopColor="#F5EEFF" />
+                    <stop offset="1" stopColor="#C9AEFF" />
+                  </linearGradient>
+                </defs>
+              </svg>
+            </span>
             <span className="nubi2-brand-copy">
               <strong className="nubi2-brand-name">Nubi</strong>
               <span className="nubi2-brand-by">{tr.nubi2.brandBy}</span>
@@ -752,6 +810,8 @@ export const App: React.FC = () => {
         </nav>
 
         <div className="nubi2-sidebar-foot">
+          <div className="nubi2-rail-divider" aria-hidden="true" />
+
           <button
             type="button"
             data-testid="nav-settings-view"
@@ -768,73 +828,24 @@ export const App: React.FC = () => {
             </span>
           </button>
 
-          <div className="nubi2-rail-divider" aria-hidden="true" />
-
-          <div className="nubi2-util-row">
-            <div className="nubi2-palette-row" role="group" aria-label={tr.palettes.label}>
-              {PALETTE_SWATCHES.map((sw) => (
-                <button
-                  key={sw.id}
-                  type="button"
-                  className="palette-dot"
-                  data-testid={`palette-${sw.id}`}
-                  style={{ background: sw.color }}
-                  aria-pressed={palette === sw.id}
-                  aria-label={tr.palettes[sw.id]}
-                  title={tr.palettes[sw.id]}
-                  onClick={() => setPalette(sw.id)}
-                />
-              ))}
-            </div>
-
-            <div className="nubi2-util-btns">
-              <button
-                type="button"
-                className="nubi2-util-btn"
-                data-testid="btn-toggle-locale"
-                onClick={() => setLocale(locale === "pt-BR" ? "en" : "pt-BR")}
-                title="Switch Language (PT-BR / EN)"
-                aria-label="Switch language"
-              >
-                <Languages size={12} aria-hidden="true" />
-                {locale === "pt-BR" ? "PT" : "EN"}
-              </button>
-
-              <button
-                type="button"
-                className="nubi2-util-btn"
-                data-testid="btn-toggle-theme"
-                onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-                title={theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
-                aria-label={theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
-              >
-                {theme === "light" ? <Moon size={12} aria-hidden="true" /> : <Sun size={12} aria-hidden="true" />}
-              </button>
-
-              <button
-                type="button"
-                className="nubi2-util-btn"
-                onClick={async () => {
-                  setShowNotifDrawer((v) => !v);
-                  if (unreadCount > 0) {
-                    await nubiRpc("mark_notifications_read");
-                    await refreshCoreState();
-                  }
-                }}
-                aria-label={tr.chat.notifications}
-                title={tr.chat.notifications}
-              >
-                <Bell size={12} aria-hidden="true" />
-                {unreadCount > 0 && <span>{unreadCount}</span>}
-              </button>
-            </div>
-          </div>
-
-          <p className="nubi2-slogan-caption">{tr.slogan}</p>
+          {unreadCount > 0 && (
+            <button
+              type="button"
+              className="nubi2-nav-item nubi2-notif-item"
+              onClick={() => void toggleNotifications()}
+              aria-label={tr.chat.notifications}
+            >
+              <span className="nubi2-nav-left">
+                <Bell size={16} aria-hidden="true" />
+                <span>{tr.chat.notifications}</span>
+              </span>
+              <span className="nubi2-nav-badge">{unreadCount}</span>
+            </button>
+          )}
         </div>
       </aside>
 
-      <main className="nubi2-main">
+      <main id="main-content" tabIndex={-1} className="nubi2-main">
         {connectionError && nav === "personal" && (
           <div className="nubi2-conn-banner" role="alert">
             <span>{connectionError}</span>
@@ -906,19 +917,23 @@ export const App: React.FC = () => {
         {nav === "personal" && (
           <NubiHomePanel
             locale={locale}
-            dark={theme === "dark"}
-            accentColor={paletteAccent}
             hasReadyProvider={hasReadyProvider}
             providers={providers}
-            appearance={appearance}
-            onAppearanceChange={setAppearance}
+            agentId={personalAgent?.id ?? null}
+            roomId={activePersonalRoom?.id ?? null}
+            activeTaskLabel={activeTaskLabel}
+            onOpenActiveTask={() => setNav("workspaceView")}
             onSubmitGoal={(text) => openPersonal(text, true)}
+            onDraftChange={(text) =>
+              setPersonalDraft({ room: activePersonalRoom?.id ?? "__pending__", text })
+            }
             onConnected={refreshCoreState}
             onOpenAdvancedProviders={() => {
               setSettingsInitialTab("connection");
               setNav("settingsView");
             }}
             onTypingChange={setTyping}
+            onNotify={pushToast}
             initialDraft={personalDraft?.text ?? ""}
           />
         )}
@@ -926,12 +941,9 @@ export const App: React.FC = () => {
         {nav === "workspaceView" && (
           <NubiWorkspacePanel
             locale={locale}
-            dark={theme === "dark"}
-            accentColor={paletteAccent}
             hasReadyProvider={hasReadyProvider}
             room={activePersonalRoom}
             agent={personalAgent}
-            appearance={appearance}
             activePlan={activePlan}
             browserActivity={browserActivity}
             terminalLines={terminalLines}
@@ -980,6 +992,7 @@ export const App: React.FC = () => {
             onAppearanceChange={setAppearance}
             onThemeChange={setTheme}
             onPaletteChange={setPalette}
+            onLocaleChange={setLocale}
             onRefresh={refreshCoreState}
             onOpenAdvancedSection={(sec) => setNav(sec as NavSection)}
             onNotify={pushToast}

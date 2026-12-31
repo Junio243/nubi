@@ -39,12 +39,20 @@ pub const ALL_PERSONAL_CAPABILITIES: &[&str] = &[
     "discord_identity",
 ];
 
+fn default_step_status() -> String {
+    "pending".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanStep {
     pub id: String,
     pub label_pt: String,
     pub label_en: String,
+    #[serde(default = "default_step_status")]
+    pub status: String,
+    #[serde(default)]
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -144,10 +152,6 @@ fn helper_nubi() -> HelperSpec {
     }
 }
 
-fn matches_any(lower: &str, terms: &[&str]) -> bool {
-    terms.iter().any(|term| lower.contains(term))
-}
-
 fn push_unique_cap(caps: &mut Vec<String>, cap: &str) {
     if !caps.iter().any(|existing| existing == cap) {
         caps.push(cap.to_string());
@@ -160,56 +164,150 @@ fn push_unique_helper(helpers: &mut Vec<HelperSpec>, helper: HelperSpec) {
     }
 }
 
-/// Maps an everyday PT-BR or EN request to the capabilities, provider purpose,
-/// and up to 2 cute specialist mini-helpers ("Nubinhos") that Nubi coordinates.
-pub fn plan_request(message: &str) -> CoordinationPlan {
+struct IntentScores {
+    research: f32,
+    files: f32,
+    routines: f32,
+    coding: f32,
+    writing: f32,
+    planning: f32,
+}
+
+fn lexical_score(lower: &str, terms: &[(&str, f32)]) -> f32 {
+    terms
+        .iter()
+        .filter(|(term, _)| lower.contains(term))
+        .map(|(_, weight)| *weight)
+        .sum()
+}
+
+/// Combines weighted bilingual intent cues with local-embedding cosine similarity
+/// so paraphrases and indirect requests still activate the right domain and helpers.
+fn analyze_intent_semantics(message: &str) -> IntentScores {
     let lower = message.to_lowercase();
+    let query_vec = crate::semantic::local_embedding(&lower);
+    let sim = |prototype: &str| {
+        let p_vec = crate::semantic::local_embedding(prototype);
+        crate::semantic::cosine(&query_vec, &p_vec).max(0.0)
+    };
+
+    let mut research = lexical_score(
+        &lower,
+        &[
+            ("pesquis", 0.55), ("busca", 0.45), ("compar", 0.4), ("preço", 0.4),
+            ("preco", 0.4), ("notícia", 0.4), ("noticia", 0.4), ("search", 0.55),
+            ("research", 0.55), ("compare", 0.4), ("price", 0.4), ("news", 0.4),
+            ("site", 0.3), ("link", 0.25), ("fonte", 0.35), ("api gratuita", 0.45),
+            ("free api", 0.45), ("documentação", 0.35), ("documentation", 0.35),
+        ],
+    ) + 0.45 * sim("pesquisar buscar comparar fontes oficiais preços limites api web search research compare docs");
+
+    let mut files = lexical_score(
+        &lower,
+        &[
+            ("pdf", 0.55), ("arquivo", 0.5), ("pasta", 0.45), ("documento", 0.45),
+            ("relatório", 0.45), ("relatorio", 0.45), ("salve", 0.45), ("salvar", 0.45),
+            ("planilha", 0.4), ("mova", 0.4), ("mover", 0.4), ("file", 0.5),
+            ("folder", 0.45), ("document", 0.45), ("report", 0.45), ("save", 0.45),
+            ("export", 0.4), ("move ", 0.4),
+        ],
+    ) + 0.45 * sim("arquivo pasta documento pdf relatório salvar mover organizar arquivos folder file report save move");
+
+    let mut routines = lexical_score(
+        &lower,
+        &[
+            ("todos os dias", 0.65), ("todo dia", 0.6), ("rotina", 0.55), ("agende", 0.55),
+            ("agendar", 0.55), ("lembrete", 0.5), ("semanal", 0.45), ("every day", 0.65),
+            ("daily", 0.55), ("schedule", 0.55), ("routine", 0.55), ("remind", 0.5),
+            ("automação", 0.55), ("automacao", 0.55), ("automation", 0.55),
+            ("toda manhã", 0.55), ("every morning", 0.55), ("monitor", 0.4),
+        ],
+    ) + 0.45 * sim("todos os dias rotina agendar lembrete automação semanal daily schedule routine remind monitor");
+
+    let mut coding = lexical_score(
+        &lower,
+        &[
+            ("código", 0.55), ("codigo", 0.55), ("script", 0.5), ("bug", 0.55),
+            ("erro", 0.35), ("terminal", 0.5), ("comando", 0.45), ("programa", 0.4),
+            ("app", 0.25), ("code", 0.55), ("debug", 0.55), ("run ", 0.35),
+            ("node ", 0.45), ("python", 0.5), ("cargo", 0.5), ("npm ", 0.45),
+            ("github", 0.45), ("branch", 0.45), ("pull request", 0.55), ("teste", 0.35),
+            ("test", 0.35),
+        ],
+    ) + 0.45 * sim("código script bug terminal comando python node rust testes github code debug command tests");
+    if lower
+        .split_whitespace()
+        .any(|w| w.trim_matches(|c: char| !c.is_alphanumeric()) == "pr")
+    {
+        coding += 0.45;
+    }
+
+    let mut writing = lexical_score(
+        &lower,
+        &[
+            ("escrev", 0.5), ("texto", 0.4), ("e-mail", 0.55), ("email", 0.55),
+            ("gmail", 0.5), ("mensagem", 0.45), ("post", 0.35), ("roteiro", 0.45),
+            ("resumo", 0.4), ("telegram", 0.45), ("discord", 0.45), ("write", 0.5),
+            ("draft", 0.55), ("summary", 0.4), ("message", 0.45), ("rascunho", 0.5),
+        ],
+    ) + 0.45 * sim("escrever email rascunho mensagem resumo texto carta write draft email message summary");
+
+    let mut planning = lexical_score(
+        &lower,
+        &[
+            ("organiz", 0.5), ("planej", 0.55), ("semana", 0.35), ("dia", 0.15),
+            ("viagem", 0.45), ("estud", 0.4), ("meta", 0.45), ("prioridade", 0.5),
+            ("plan", 0.45), ("organize", 0.5), ("week", 0.35), ("trip", 0.45),
+            ("study", 0.4),
+        ],
+    ) + 0.45 * sim("organizar planejar prioridades semana viagem estudar meta plan organize priorities trip study");
+
+    // Suppress casual greetings from falsely firing domains via loose embedding overlap.
+    if lower.split_whitespace().count() <= 5
+        && ["oi ", "olá", "ola", "tudo bem", "bom dia", "boa tarde", "boa noite", "hello", "hi ", "hey"]
+            .iter()
+            .any(|g| lower.starts_with(g))
+        && research < 0.45
+        && files < 0.45
+        && routines < 0.45
+        && coding < 0.45
+        && writing < 0.45
+        && planning < 0.45
+    {
+        research = 0.0;
+        files = 0.0;
+        routines = 0.0;
+        coding = 0.0;
+        writing = 0.0;
+        planning = 0.0;
+    }
+
+    IntentScores {
+        research,
+        files,
+        routines,
+        coding,
+        writing,
+        planning,
+    }
+}
+
+/// Maps an everyday PT-BR or EN request to capabilities, provider purpose,
+/// initial plan steps, and up to 2 specialist mini-helpers ("Nubinhos").
+pub fn plan_request(message: &str) -> CoordinationPlan {
+    let scores = analyze_intent_semantics(message);
+    const THRESHOLD: f32 = 0.42;
+
+    let is_research = scores.research >= THRESHOLD;
+    let is_files = scores.files >= THRESHOLD;
+    let is_routines = scores.routines >= THRESHOLD;
+    let is_code = scores.coding >= THRESHOLD;
+    let is_writing = scores.writing >= THRESHOLD;
+    let is_planning = scores.planning >= THRESHOLD;
+
     let mut capabilities = Vec::new();
     let mut helpers = Vec::new();
     let mut domain: Option<&str> = None;
-
-    let is_research = matches_any(
-        &lower,
-        &[
-            "pesquis", "busca", "compar", "preço", "preco", "notícia", "noticia", "search",
-            "research", "compare", "price", "news", "site", "link",
-        ],
-    );
-    let is_files = matches_any(
-        &lower,
-        &[
-            "pdf", "arquivo", "documento", "relatório", "relatorio", "salve", "planilha", "file",
-            "document", "report", "save", "export",
-        ],
-    );
-    let is_routines = matches_any(
-        &lower,
-        &[
-            "todos os dias", "todo dia", "rotina", "agende", "lembrete", "semanal", "every day",
-            "daily", "schedule", "routine", "remind", "automação", "automacao", "automation",
-        ],
-    );
-    let is_code = matches_any(
-        &lower,
-        &[
-            "código", "codigo", "script", "bug", "erro", "terminal", "comando", "programa",
-            "app", "code", "debug", "run ", "node ", "python", "github", "branch", "pull request",
-        ],
-    ) || lower.split_whitespace().any(|w| w.trim_matches(|c: char| !c.is_alphanumeric()) == "pr");
-    let is_writing = matches_any(
-        &lower,
-        &[
-            "escrev", "texto", "e-mail", "email", "gmail", "mensagem", "post", "roteiro",
-            "resumo", "telegram", "discord", "write", "draft", "summary", "message",
-        ],
-    );
-    let is_planning = matches_any(
-        &lower,
-        &[
-            "organiz", "planej", "semana", "dia", "viagem", "estud", "meta", "prioridade",
-            "plan", "organize", "week", "trip", "study",
-        ],
-    );
 
     if is_research {
         push_unique_cap(&mut capabilities, "web");
@@ -291,12 +389,14 @@ pub fn plan_request(message: &str) -> CoordinationPlan {
         id: id.into(),
         label_pt: pt.into(),
         label_en: en.into(),
+        status: "pending".into(),
+        detail: String::new(),
     };
     let steps = match final_domain {
         "research" => vec![
             step("search", "Buscar fontes oficiais", "Search official sources"),
-            step("compare", "Conferir detalhes e limites", "Verify details and limits"),
-            step("report", "Entregar resumo organizado", "Deliver organized summary"),
+            step("compare", "Conferir limites e detalhes", "Verify limits and details"),
+            step("report", "Salvar relatório", "Save report"),
         ],
         "coding" => vec![
             step("inspect", "Ler arquivos do projeto", "Inspect project files"),

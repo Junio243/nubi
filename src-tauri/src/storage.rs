@@ -1154,16 +1154,7 @@ impl Database {
         current_room_id: Option<&str>,
         limit: usize,
     ) -> NubiResult<Vec<ConversationContext>> {
-        let tokens: Vec<String> = search_query
-            .split_whitespace()
-            .map(|word| {
-                word.chars()
-                    .filter(|character| character.is_alphanumeric() || *character == '_')
-                    .collect::<String>()
-            })
-            .filter(|word| !word.is_empty())
-            .map(|word| format!("\"{word}\"*"))
-            .collect();
+        let tokens = crate::memory::fts_meaningful_tokens(search_query);
         if tokens.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
@@ -1369,8 +1360,8 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT category, content FROM memories WHERE agent_id IS NULL
-             AND category IN ('auto.profile.name','auto.preference.response_language','auto.preference.response_style')
-             ORDER BY created_at DESC LIMIT 3",
+             AND category LIKE 'auto.%'
+             ORDER BY created_at DESC LIMIT 10",
         )?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1384,17 +1375,8 @@ impl Database {
     ) -> NubiResult<Vec<MemoryEntry>> {
         let conn = self.conn.lock().unwrap();
         if let Some(q) = search_query.map(str::trim).filter(|s| !s.is_empty()) {
-            // Sanitize query into safe FTS5 prefix tokens
-            let tokens: Vec<String> = q
-                .split_whitespace()
-                .map(|w| {
-                    w.chars()
-                        .filter(|c| c.is_alphanumeric() || *c == '_')
-                        .collect::<String>()
-                })
-                .filter(|w| !w.is_empty())
-                .map(|w| format!("\"{w}\"*"))
-                .collect();
+            // Sanitize query into meaningful FTS5 prefix tokens (drop PT-BR/EN stopwords).
+            let tokens = crate::memory::fts_meaningful_tokens(q);
 
             if !tokens.is_empty() {
                 let fts_expr = tokens.join(" OR ");
@@ -1423,10 +1405,9 @@ impl Database {
             })
                 })?;
                 let results = rows.collect::<Result<Vec<_>, _>>()?;
-                if !results.is_empty() {
-                    return Ok(results);
-                }
+                return Ok(results);
             }
+            return Ok(Vec::new());
         }
 
         let mut stmt = conn.prepare(

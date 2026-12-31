@@ -1,5 +1,42 @@
 # Nubi — diário de engenharia
 
+## 30–31/12/2026 · núcleo confiável, evidências verificáveis e reconstrução visual (Alxia)
+
+Branch: `feat/alxia-nubi-core-and-studio-rebuild` (sem merge na `main`, sem publicação de release).
+
+### Correções estruturais do núcleo (`src-tauri/`)
+- **Gate de evidências verificáveis** (`orchestrator/evidence.rs`): obrigações inferidas em PT-BR e EN (seguras contra negação/pergunta), recibos verificados em disco (`VerifiedReceipt`), bloqueio de afirmações de sucesso não executadas em todas as saídas de `goal_loop` (texto livre, `finish`, limite de rodadas e fallback `answer_with_what_it_has`).
+- **Coordenador semântico e planos dinâmicos** (`orchestrator/coordinator.rs`, `orchestrator/tools.rs`, `workspace.rs`, `policy.rs`): pontuação híbrida lexical + embeddings locais (`semantic::local_embedding`) com supressão de cumprimentos casuais; novas ferramentas confinadas `create_dir`, `move_file`, `delete_file` e `plan_steps` (com revisão obrigatória de `delete_file` em todos os modos e `move_file` em `supervised`/`balanced`).
+- **Memória automática persistente e orçamento de contexto** (`memory.rs`, `storage.rs`, `orchestrator.rs`, `orchestrator/session.rs`): extração síncrona de preferências/fatos com persistência real no SQLite + embeddings locais; busca híbrida (`0.55*bm25 + 0.35*cosine + 0.10*imp`, remoção de preenchimento aleatório `importance >= 5`); orçamentos rígidos de prompt (`PROFILE_BUDGET = 1_200`, `ITEM_CHAR_CAP = 360`, `TOTAL_MEMORY_CONTEXT_BUDGET = 6_000`, skills em divulgação progressiva máx. `5_000`); correção do vazamento de `| Outcome: ` e tokenização FTS5 preservando `_` e siglas (`IA`, `AI`, `UI`, `UX`, `DB`, `PR`, `CI`, `OS`).
+- **Pausa, cancelamento, retomada e navegador ao vivo** (`orchestrator/goals.rs`, `orchestrator/turns.rs`, `gateway.rs`, `intelligent_browser.rs`): checkpoints com `verified_receipts`, `plan_steps` e `partial_observations`; `resume_room_or_id` retomando sem repetir etapas concluídas; execução sequencial multi-ação com proteção anti-oscilação; roteamento `localhost` com `analyze_html_for_url` preservando capturas e tabelas; RPC `upload_workspace_file` (limite 8 MB).
+- **Chamada nativa de ferramentas em múltiplos provedores** (`providers/wire.rs`, `providers/stream.rs`, `providers/mod.rs`): suporte SSE + JSON para Anthropic (`tool_use`/`input_json_delta`), Gemini (`functionDeclarations` com remoção recursiva de `additionalProperties` + `functionCall`) e até 8 chamadas sequenciais OpenAI-compatible; normalização de aliases em `parse_action_directive`.
+- **Recorrência PT-BR/EN ampliada** (`orchestrator/recurrence.rs`) e envio local de rotinas na tela `Início` mesmo sem provedor externo pronto.
+
+### Skills auditadas e licenças (`.agents/skills/`)
+- 7 skills permanentes configuradas e validadas pelo parser (`skills::tests::all_bundled_nubi_skills_parse_cleanly`): `systematic-debugging`, `test-driven-development`, `writing-plans`, `verification-before-completion`, `frontend-design`, `webapp-testing` e `nubi-design-system` (contendo tokens, regras da pelúcia, gate de evidências e matriz SPDX verificada via `gh api` dos 19 repositórios solicitados).
+
+### Reconstrução visual (pelúcia realista + estúdio creme/lavanda/roxo)
+- 7 renders de pelúcia bouclé em `public/plush/*.webp` (334,6 KB no total): `home-sanctuary`, `state-working`, `state-researching`, `state-approval`, `state-celebrating`, `state-error`, `state-resting`.
+- `PlushSceneStage.tsx` + `plush-stage.css` (cross-fade 240ms GPU-only, carinho por clique/Enter/Space, `prefers-reduced-motion` e baixo hardware).
+- Fontes variáveis `@fontsource-variable/nunito` e `@fontsource-variable/plus-jakarta-sans`.
+- Nova barra lateral limpa (nuvem lavanda + `Nubi by Alxia`, `Início`, `Tarefas` em pill roxo `#7C3AED`, `Memória`, `Rotinas`, `Ajustes`), controles utilitários movidos ao `StudioDrawer`, `skip-link`, `#main-content`, título dinâmico, `NubiHomePanel`, `NubiWorkspacePanel` (abas WAI-ARIA com roving focus, destaque `#FEF5C8` para plano gratuito, card de evidências verificadas, controles reais de pausa/retomada/cancelamento, alternância Tela/Tabela) e `SettingsHubPanel` usando `PlushSceneStage`.
+
+### Validação real executada
+- `cargo test --lib` (`--no-default-features --locked`, `NUBI_DISABLE_OS_KEYCHAIN=1`, `NUBI_TERMINAL_NO_SANDBOX=1`): **122 passaram**, **5 falharam** (exclusivamente os testes dependentes de LSM Landlock em `pty_session` e `system_tools`, que removem `NUBI_TERMINAL_NO_SANDBOX` de propósito — o kernel deste container não expõe Landlock; `sandbox.rs` não foi enfraquecido). Inclui 3 novos testes de conformidade de protocolo nativo (Anthropic, Gemini, OpenAI).
+- `cargo test --test real_scenarios`: **9/9 passaram** (pesquisa de APIs + relatório com URLs/tabela, organização com autorização, comando de terminal + stdout/exit 0, aprendizado e recuperação de preferência entre sessões, criação e execução de rotina, pausa/retomada sem repetir recibo, detecção de falha + tentativa alternativa, bloqueio anti-alucinação e estresse de memória >350 mil caracteres mantido abaixo de 36 mil caracteres no prompt).
+- `npm run lint` (`tsc --noEmit`): **0 erros**.
+- `npm test` (Vitest): **18/18 arquivos, 73/73 testes passaram**.
+- `npm run build` (Vite + TypeScript): **ok** (3,60s).
+- `npm audit --omit=dev --audit-level=high`: **0 vulnerabilidades**.
+- `node --test e2e/browser-acceptance.cjs`: **3/3 passaram** (com `chromiumSandbox: true`).
+- Playwright E2E contra `nubi-daemon` real (`CI=1 npx playwright test`): **11/11 passaram** (todos os 10 objetivos originais da CI + fluxo `Início` -> `Tarefas` com tabela destacada, proteção anti-alucinação, `@axe-core/playwright` WCAG 2.1 A/AA com **0 violações críticas/sérias** nos temas claro e escuro, **0 erros de console/página**, **0 overflow horizontal** em `1024×574`, `768×1024` e `390×844`).
+- Build Linux `.deb` (`npm run tauri -- build --debug --bundles deb`): **ok** (`Nubi_2.0.0_amd64.deb`, 214,18 MiB).
+- Smoke test instalado (`bash e2e/installed-linux.sh`): **ok** (instalação `.deb`, worker Playwright empacotado, abertura Xvfb com SQLite limpo).
+
+### Limitações honestas de ambiente
+- O kernel deste container Linux não expõe **Landlock** (5.13+); por isso os 5 testes unitários específicos de sandbox OS falham aqui (enquanto `sandbox.rs` mantém recusa segura em produção). Revalidar em runner Ubuntu 24.04 kernel 6.8+, Windows e macOS na CI.
+- Não há chaves de API pagas nem CLIs externas instaladas (`ollama`, `codex`, `claude`, `gemini`, `opencode`, `cursor`) neste ambiente; a compatibilidade de protocolo real com múltiplos provedores foi validada via servidores HTTP locais de conformidade.
+
 ## 28/12/2026 · conversa pessoal e janelas compactas
 
 [Chat](docs/screens/chat-pessoal.png) · [Aprovação](docs/screens/chat-aprovacao.png) · [Salas](docs/screens/chat-salas.png) · [Novo Agente](docs/screens/chat-agente.png)

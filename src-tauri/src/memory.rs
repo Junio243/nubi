@@ -698,6 +698,28 @@ impl CognitiveMemoryManager {
             crate::storage::reject_secret(s)?;
         }
 
+        let trimmed_content = content.trim();
+        let summary = match summary {
+            Some(s) if !s.trim().is_empty() => Some(s),
+            _ if trimmed_content.chars().count() > 360 => {
+                let first_line = trimmed_content
+                    .split(['\n', '.'])
+                    .next()
+                    .unwrap_or(trimmed_content)
+                    .trim();
+                let base = if first_line.chars().count() >= 24 {
+                    first_line
+                } else {
+                    trimmed_content
+                };
+                Some(base.chars().take(260).collect::<String>())
+            }
+            _ => None,
+        };
+        if let Some(s) = &summary {
+            crate::storage::reject_secret(s)?;
+        }
+
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let tags_json = serde_json::to_string(&tags)?;
@@ -720,7 +742,7 @@ impl CognitiveMemoryManager {
                     &id,
                     memory_type.as_str(),
                     category,
-                    content.trim(),
+                    trimmed_content,
                     summary,
                     &tags_json,
                     importance.clamp(1, 10),
@@ -747,7 +769,7 @@ impl CognitiveMemoryManager {
             id,
             memory_type,
             category: category.to_string(),
-            content: content.trim().to_string(),
+            content: trimmed_content.to_string(),
             summary,
             tags,
             importance: importance.clamp(1, 10),
@@ -789,16 +811,7 @@ impl CognitiveMemoryManager {
 
         // Build FTS5 query if text search requested
         if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-            let tokens: Vec<String> = q
-                .split_whitespace()
-                .map(|w| {
-                    w.chars()
-                        .filter(|c| c.is_alphanumeric() || *c == '_')
-                        .collect::<String>()
-                })
-                .filter(|w| !w.is_empty())
-                .map(|w| format!("\"{w}\"*"))
-                .collect();
+            let tokens = fts_meaningful_tokens(q);
 
             if !tokens.is_empty() {
                 let fts_expr = tokens.join(" OR ");
@@ -1187,7 +1200,7 @@ impl CognitiveMemoryManager {
         let sentences: Vec<&str> = conversation_text
             .split(['.', '!', '?', '\n'])
             .map(|s| s.trim())
-            .filter(|s| s.len() > 20 && s.len() < 500)
+            .filter(|s| s.chars().count() >= 12 && s.chars().count() < 500)
             .collect();
 
         for sentence in sentences {
@@ -1240,38 +1253,55 @@ impl CognitiveMemoryManager {
         })
     }
 
-    /// Memories the agent should see for this turn: query matches plus recent learned lessons.
+    /// Memories the agent should see for this turn: selectively ranked via hybrid
+    /// BM25 + local-embedding cosine + importance score with hard per-item caps.
     pub fn memories_for_prompt(
         &self,
         query: &str,
         agent_id: Option<&str>,
         limit: usize,
     ) -> NubiResult<Vec<CognitiveMemory>> {
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        let mut push = |out: &mut Vec<CognitiveMemory>, mut memory: CognitiveMemory| {
-            if memory.supersedes.is_some() {
-                return;
-            }
-            if seen.insert(memory.id.clone()) {
-                // Work on a prompt-only copy. Older versions saved complete web
-                // responses and even nested recall results after this delimiter.
-                if matches!(memory.category.as_str(), "execution.success" | "execution.failure") {
-                    if let Some(end) = memory.content.find(" | Outcome: ") {
-                        memory.content.truncate(end);
-                    }
-                }
-                memory.content = memory.content.chars().take(1200).collect();
-                // recall serializes the entire row. Do not echo old error logs,
-                // task metadata or additional copies of text back to the model.
-                memory.metadata = Value::Null;
-                memory.summary = None;
-                out.push(memory);
-            }
-        };
-        for result in self.query_memories(Some(query), None, agent_id, None, None, Some(3), limit, false)? {
-            push(&mut out, result.memory);
+        if limit == 0 || query.trim().is_empty() {
+            return Ok(Vec::new());
         }
+        let query_vec = crate::semantic::local_embedding(query);
+        let mut seen = std::collections::HashSet::new();
+        let mut scored: Vec<(f32, CognitiveMemory)> = Vec::new();
+
+        let normalize_copy = |mut memory: CognitiveMemory| -> CognitiveMemory {
+            let mut text = memory
+                .summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&memory.content)
+                .to_string();
+            if matches!(memory.category.as_str(), "execution.success" | "execution.failure") {
+                if let Some(end) = text.find(" | Outcome: ") {
+                    text.truncate(end);
+                }
+            }
+            memory.content = text.chars().take(360).collect();
+            memory.metadata = Value::Null;
+            memory.summary = None;
+            memory
+        };
+
+        // 1. FTS5 candidates scored with hybrid BM25 + cosine + importance.
+        for result in self.query_memories(Some(query), None, agent_id, None, None, Some(3), limit * 3, false)? {
+            if result.memory.supersedes.is_some() || !seen.insert(result.memory.id.clone()) {
+                continue;
+            }
+            let mem_vec = crate::semantic::local_embedding(&result.memory.content);
+            let cos = crate::semantic::cosine(&query_vec, &mem_vec).max(0.0);
+            let bm25 = result.relevance_score.clamp(0.0, 1.0);
+            let imp = (result.memory.importance as f32 / 10.0).clamp(0.0, 1.0);
+            let hybrid = 0.55 * bm25 + 0.35 * cos + 0.10 * imp;
+            if hybrid >= 0.22 {
+                scored.push((hybrid, normalize_copy(result.memory)));
+            }
+        }
+
+        // 2. Include verified procedural execution lessons ONLY when semantically relevant.
         for result in self.query_memories(
             None,
             Some(MemoryType::Procedural),
@@ -1279,28 +1309,30 @@ impl CognitiveMemoryManager {
             Some("execution"),
             None,
             Some(4),
-            8,
+            12,
             false,
         )? {
+            if result.memory.supersedes.is_some() || !seen.insert(result.memory.id.clone()) {
+                continue;
+            }
             let verified = result
                 .memory
                 .tags
                 .iter()
                 .any(|tag| tag == "verified" || tag == "reusable");
-            if verified {
-                push(&mut out, result.memory);
+            if !verified {
+                continue;
+            }
+            let mem_vec = crate::semantic::local_embedding(&result.memory.content);
+            let cos = crate::semantic::cosine(&query_vec, &mem_vec).max(0.0);
+            if cos >= 0.25 {
+                let imp = (result.memory.importance as f32 / 10.0).clamp(0.0, 1.0);
+                scored.push((0.80 * cos + 0.20 * imp, normalize_copy(result.memory)));
             }
         }
-        if out.len() < limit {
-            for result in self.query_memories(None, None, agent_id, None, None, Some(5), limit, false)? {
-                push(&mut out, result.memory);
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-        out.truncate(limit);
-        Ok(out)
+
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(scored.into_iter().take(limit).map(|(_, m)| m).collect())
     }
 
     /// Collapse duplicate FTS rows left by earlier builds that inserted twice.
@@ -1317,6 +1349,45 @@ impl CognitiveMemoryManager {
         })
     }
 
+    fn persist_extracted(
+        &self,
+        memory_type: MemoryType,
+        category: &str,
+        content: &str,
+        tags: Vec<String>,
+        importance: i32,
+        confidence: f32,
+        agent_id: Option<&str>,
+        room_id: Option<&str>,
+        conversation_id: Option<&str>,
+        sentence: &str,
+    ) -> NubiResult<Option<CognitiveMemory>> {
+        if content.chars().count() > 240 {
+            return Ok(None);
+        }
+        if self.has_similar_memory(content, agent_id)? {
+            return Ok(None);
+        }
+        let stored = self.store_memory(
+            memory_type,
+            category,
+            content,
+            tags,
+            importance,
+            MemorySource::Automatic,
+            agent_id,
+            room_id,
+            conversation_id,
+            None,
+            confidence,
+            vec![],
+            json!({"extracted_from": sentence, "extractor": "heuristic"}),
+        )?;
+        let vector = crate::semantic::local_embedding(&stored.content);
+        let _ = self.attach_embedding(&stored.id, &vector, "local-fallback");
+        Ok(Some(stored))
+    }
+
     async fn try_extract_preference(
         &self,
         sentence: &str,
@@ -1324,36 +1395,19 @@ impl CognitiveMemoryManager {
         room_id: Option<&str>,
         conversation_id: Option<&str>,
     ) -> NubiResult<Option<CognitiveMemory>> {
-        let content = format!("Preference observed: {}", sentence);
-        if content.len() > 240 {
-            return Ok(None);
-        }
-        if self.has_similar_memory(&content, agent_id)? {
-            return Ok(None);
-        }
-        
-        Ok(Some(CognitiveMemory {
-            id: Uuid::new_v4().to_string(),
-            memory_type: MemoryType::Semantic,
-            category: "preference".into(),
-            content,
-            summary: None,
-            tags: vec!["preference".to_string(), "auto-extracted".to_string()],
-            importance: 4,
-            source: MemorySource::Automatic,
-            agent_id: agent_id.map(ToString::to_string),
-            room_id: room_id.map(ToString::to_string),
-            conversation_id: conversation_id.map(ToString::to_string),
-            created_at: Utc::now().to_rfc3339(),
-            updated_at: Utc::now().to_rfc3339(),
-            last_accessed: None,
-            access_count: 0,
-            embedding_id: None,
-            confidence: 0.7,
-            supersedes: None,
-            related_memories: vec![],
-            metadata: json!({"extracted_from": sentence, "extractor": "heuristic"}),
-        }))
+        let content = format!("Preference observed: {}", sentence.trim());
+        self.persist_extracted(
+            MemoryType::Semantic,
+            "preference",
+            &content,
+            vec!["preference".to_string(), "auto-extracted".to_string()],
+            5,
+            0.75,
+            agent_id,
+            room_id,
+            conversation_id,
+            sentence,
+        )
     }
 
     async fn try_extract_user_fact(
@@ -1363,36 +1417,19 @@ impl CognitiveMemoryManager {
         room_id: Option<&str>,
         conversation_id: Option<&str>,
     ) -> NubiResult<Option<CognitiveMemory>> {
-        let content = format!("User fact: {}", sentence);
-        if content.len() > 240 {
-            return Ok(None);
-        }
-        if self.has_similar_memory(&content, agent_id)? {
-            return Ok(None);
-        }
-        
-        Ok(Some(CognitiveMemory {
-            id: Uuid::new_v4().to_string(),
-            memory_type: MemoryType::Episodic,
-            category: "user.fact".into(),
-            content,
-            summary: None,
-            tags: vec!["user-fact".to_string(), "auto-extracted".to_string()],
-            importance: 5,
-            source: MemorySource::Automatic,
-            agent_id: agent_id.map(ToString::to_string),
-            room_id: room_id.map(ToString::to_string),
-            conversation_id: conversation_id.map(ToString::to_string),
-            created_at: Utc::now().to_rfc3339(),
-            updated_at: Utc::now().to_rfc3339(),
-            last_accessed: None,
-            access_count: 0,
-            embedding_id: None,
-            confidence: 0.7,
-            supersedes: None,
-            related_memories: vec![],
-            metadata: json!({"extracted_from": sentence, "extractor": "heuristic"}),
-        }))
+        let content = format!("User fact: {}", sentence.trim());
+        self.persist_extracted(
+            MemoryType::Episodic,
+            "user.fact",
+            &content,
+            vec!["user-fact".to_string(), "auto-extracted".to_string()],
+            5,
+            0.7,
+            agent_id,
+            room_id,
+            conversation_id,
+            sentence,
+        )
     }
 
     async fn try_extract_decision(
@@ -1402,36 +1439,19 @@ impl CognitiveMemoryManager {
         room_id: Option<&str>,
         conversation_id: Option<&str>,
     ) -> NubiResult<Option<CognitiveMemory>> {
-        let content = format!("Decision: {}", sentence);
-        if content.len() > 240 {
-            return Ok(None);
-        }
-        if self.has_similar_memory(&content, agent_id)? {
-            return Ok(None);
-        }
-        
-        Ok(Some(CognitiveMemory {
-            id: Uuid::new_v4().to_string(),
-            memory_type: MemoryType::Semantic,
-            category: "decision".into(),
-            content,
-            summary: None,
-            tags: vec!["decision".to_string(), "auto-extracted".to_string()],
-            importance: 6,
-            source: MemorySource::Automatic,
-            agent_id: agent_id.map(ToString::to_string),
-            room_id: room_id.map(ToString::to_string),
-            conversation_id: conversation_id.map(ToString::to_string),
-            created_at: Utc::now().to_rfc3339(),
-            updated_at: Utc::now().to_rfc3339(),
-            last_accessed: None,
-            access_count: 0,
-            embedding_id: None,
-            confidence: 0.8,
-            supersedes: None,
-            related_memories: vec![],
-            metadata: json!({"extracted_from": sentence, "extractor": "heuristic"}),
-        }))
+        let content = format!("Decision: {}", sentence.trim());
+        self.persist_extracted(
+            MemoryType::Semantic,
+            "decision",
+            &content,
+            vec!["decision".to_string(), "auto-extracted".to_string()],
+            6,
+            0.8,
+            agent_id,
+            room_id,
+            conversation_id,
+            sentence,
+        )
     }
 
     /// Learn from task execution (success or failure)
@@ -1902,6 +1922,42 @@ impl CognitiveMemoryManager {
             None => true,
         }
     }
+}
+
+/// Filters PT-BR/EN stopwords and short filler tokens before constructing FTS5 queries.
+pub(crate) fn fts_meaningful_tokens(query: &str) -> Vec<String> {
+    const STOPWORDS: &[&str] = &[
+        "de", "da", "do", "das", "dos", "em", "no", "na", "nos", "nas", "um", "uma", "uns",
+        "umas", "para", "por", "com", "sem", "que", "qual", "quais", "como", "sobre", "entre",
+        "mais", "menos", "muito", "muita", "este", "esta", "isso", "isto", "esse", "essa",
+        "aqui", "onde", "quando", "porque", "pelo", "pela", "seu", "sua", "seus", "suas",
+        "meu", "minha", "meus", "minhas", "você", "voce", "ele", "ela", "eles", "elas",
+        "the", "and", "for", "with", "from", "that", "this", "what", "how", "about", "into",
+        "your", "you", "our", "are", "was", "were", "has", "have", "had", "not", "but", "can",
+        "will", "should", "would", "could", "all", "any", "one", "out", "use", "get",
+    ];
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in query.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        let cleaned = raw;
+        if cleaned.is_empty() {
+            continue;
+        }
+        let is_short_acronym = cleaned.chars().count() == 2
+            && cleaned.chars().all(|c| c.is_ascii_uppercase())
+            && matches!(cleaned, "IA" | "AI" | "UI" | "UX" | "DB" | "PR" | "CI" | "OS");
+        let lower = cleaned.to_lowercase();
+        if !is_short_acronym && (lower.chars().count() < 3 || STOPWORDS.contains(&lower.as_str())) {
+            continue;
+        }
+        if seen.insert(lower) {
+            out.push(format!("\"{cleaned}\"*"));
+            if out.len() >= 12 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn normalize_memory_text(value: &str) -> String {

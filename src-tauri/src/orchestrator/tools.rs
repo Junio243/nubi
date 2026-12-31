@@ -20,6 +20,10 @@ pub(super) const CATALOG: &[ToolSpec] = &[
     ToolSpec { name: "read_file", permission: "read_file", parameters: "path" },
     ToolSpec { name: "list_files", permission: "read_file", parameters: "path" },
     ToolSpec { name: "write_file", permission: "write_file", parameters: "path,content" },
+    ToolSpec { name: "create_dir", permission: "write_file", parameters: "path" },
+    ToolSpec { name: "move_file", permission: "write_file", parameters: "path (source), destination (target path)" },
+    ToolSpec { name: "delete_file", permission: "write_file", parameters: "path" },
+    ToolSpec { name: "plan_steps", permission: "read_file", parameters: "arguments {steps: [{id, label_pt, label_en, status, detail?}]}" },
     ToolSpec { name: "remember_fact", permission: "remember_fact", parameters: "content,category" },
     ToolSpec { name: "recall", permission: "remember_fact", parameters: "content" },
     ToolSpec { name: "run_command", permission: "terminal_exec", parameters: "command" },
@@ -92,9 +96,11 @@ pub(super) fn manifest(agent: &AgentProfile, mcp_tool_available: bool) -> Vec<Va
                         | "delegate_task"
                         | "intelligent_search"
                         | "intelligent_navigate"
+                        | "delete_file"
+                        | "move_file"
                 ) {
                 "user approval may be required"
-            } else if tool.name == "write_file" && agent.autonomy_level == "supervised" {
+            } else if matches!(tool.name, "write_file" | "create_dir") && agent.autonomy_level == "supervised" {
                 "user approval required in supervised mode"
             } else {
                 "no additional approval by default"
@@ -177,9 +183,40 @@ fn native_parameters(name: &str) -> Value {
         "additionalProperties":true
     }});
     match name {
-        "read_file" | "list_files" | "browser_inspect" | "github_list" | "watch_actions" => {
+        "read_file" | "list_files" | "create_dir" | "delete_file" | "browser_inspect" | "github_list" | "watch_actions" => {
             object_schema(path, &["path"])
         }
+        "move_file" => object_schema(
+            json!({"path":string,"destination":{"type":"string"}}),
+            &["path","destination"],
+        ),
+        "plan_steps" => object_schema(
+            json!({
+                "arguments":{
+                    "type":"object",
+                    "properties":{
+                        "steps":{
+                            "type":"array",
+                            "items":{
+                                "type":"object",
+                                "properties":{
+                                    "id":{"type":"string"},
+                                    "label_pt":{"type":"string"},
+                                    "label_en":{"type":"string"},
+                                    "status":{"type":"string","enum":["pending","running","done","failed"]},
+                                    "detail":{"type":"string"}
+                                },
+                                "required":["id","label_pt","status"],
+                                "additionalProperties":false
+                            }
+                        }
+                    },
+                    "required":["steps"],
+                    "additionalProperties":false
+                }
+            }),
+            &["arguments"],
+        ),
         "write_file" | "create_pdf" => object_schema(
             json!({"path":string,"content":{"type":"string"}}),
             &["path","content"],

@@ -4,7 +4,7 @@ import { MascotActivity, MascotMood } from "../components/NubiMascot";
 /** The last turn lifecycle event the app saw, used for short-lived mascot reactions. */
 export interface TurnPulse {
   agentId?: string;
-  phase: "started" | "completed" | "failed" | "stopped";
+  phase: "started" | "paused" | "completed" | "failed" | "stopped";
   at: number;
 }
 
@@ -31,6 +31,9 @@ function computeLook(
   if (typing) return { mood: "listening", activity: "listening", statusKey: "listening" };
   if (busy === "thinking") return { mood: "thinking", activity: "thinking", statusKey: "thinking" };
   if (busy === "working") return { mood: "working", activity: "working", statusKey: "working" };
+  if (pulse && pulse.phase === "paused") {
+    return { mood: "sleepy", activity: "resting", statusKey: "resting" };
+  }
   if (pulse && pulse.phase === "failed" && now - pulse.at < ALERT_WINDOW_MS) {
     return { mood: "alert", activity: "alert", statusKey: "alert" };
   }

@@ -605,6 +605,11 @@ mod tests {
     /// One sequential test because `NUBI_TERMINAL_NO_SANDBOX` is process-wide environment.
     #[test]
     fn sandbox_prepares_env_and_reports_its_confinement_honestly() {
+        let prev_no_sandbox = std::env::var_os("NUBI_TERMINAL_NO_SANDBOX");
+        let restore_env = |prev: Option<std::ffi::OsString>| match prev {
+            Some(v) => std::env::set_var("NUBI_TERMINAL_NO_SANDBOX", v),
+            None => std::env::remove_var("NUBI_TERMINAL_NO_SANDBOX"),
+        };
         std::env::set_var("NUBI_TEST_SECRET_LEAK", "super-secret-value");
         std::env::remove_var("NUBI_TERMINAL_NO_SANDBOX");
         let dir = tempfile::tempdir().unwrap();
@@ -613,6 +618,7 @@ mod tests {
         if !landlock_supported() {
             // Kernel without Landlock: prepare() must refuse, never degrade silently.
             assert!(prepare(dir.path()).is_err());
+            restore_env(prev_no_sandbox);
             std::env::remove_var("NUBI_TEST_SECRET_LEAK");
             return;
         }
@@ -649,7 +655,7 @@ mod tests {
         std::env::set_var("NUBI_TERMINAL_NO_SANDBOX", "1");
         let setup = prepare(dir.path()).unwrap();
         assert!(setup.mode.contains("NUBI_TERMINAL_NO_SANDBOX"));
-        std::env::remove_var("NUBI_TERMINAL_NO_SANDBOX");
+        restore_env(prev_no_sandbox);
         std::env::remove_var("NUBI_TEST_SECRET_LEAK");
     }
 

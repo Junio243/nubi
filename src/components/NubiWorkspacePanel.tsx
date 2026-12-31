@@ -2,12 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeft,
   ArrowRight,
-  ArrowUp,
   Check,
+  CheckCircle2,
   ChevronRight,
   FileText,
   FolderOpen,
   Globe,
+  Image as ImageIcon,
   Lock,
   Maximize2,
   MessageSquare,
@@ -17,22 +18,17 @@ import {
   Play,
   Plus,
   RotateCw,
+  SendHorizontal,
   ShieldAlert,
+  Square,
   Star,
   Terminal as TerminalIcon,
   X,
 } from "lucide-react";
 import { nubiRpc } from "../api/bridge";
-import { NubiStage3D } from "./NubiStage3D";
+import { PlushSceneStage } from "./PlushSceneStage";
 import { ActivityCapsule } from "./ActivityCapsule";
 import { detectIntentWhispers } from "./intentWhisper";
-import {
-  normalizeCompanionState,
-  type Companion3DState,
-  type SanctuaryDomain,
-  type SanctuaryHelper,
-} from "./sanctuary3d";
-import type { Species } from "./NubiMascot";
 import {
   parseMessageMeta,
   type AgentProfile,
@@ -40,7 +36,6 @@ import {
   type ChatRoom,
   type CoordinatorPlanEvent,
   type Notify,
-  type NubiAppearancePrefs,
   type PermissionRequest,
   type RoomMessage,
   type TerminalExecResult,
@@ -50,22 +45,20 @@ import {
 import { t, type Locale } from "../i18n/translations";
 
 type WorkspaceTab = "browser" | "terminal" | "files" | "chat";
+const TAB_ORDER: WorkspaceTab[] = ["browser", "terminal", "files", "chat"];
 
 interface NubiWorkspacePanelProps {
   locale: Locale;
-  dark: boolean;
-  accentColor: string;
   hasReadyProvider: boolean;
   room: ChatRoom | null;
   agent: AgentProfile | null;
-  appearance: NubiAppearancePrefs;
   activePlan: CoordinatorPlanEvent | null;
   browserActivity: BrowserActivitySnapshot | null;
   terminalLines: string[];
   liveSteps: WorkspaceStepEvent[];
   pendingApprovals: PermissionRequest[];
   fallbackFiles?: WorkspaceFileEntry[];
-  turnPhase: "idle" | "started" | "completed" | "failed" | "stopped";
+  turnPhase: "idle" | "started" | "paused" | "completed" | "failed" | "stopped";
   onRefreshCore: () => Promise<void>;
   onSendGuidance: (text: string) => Promise<void>;
   onNewTask: () => void;
@@ -90,14 +83,31 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+async function fileToBase64(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function isFreeTierRow(row: string[], rIdx: number): boolean {
+  const joined = row.join(" ").toLowerCase();
+  return (
+    joined.includes("gratuit") ||
+    joined.includes("free") ||
+    joined.includes("sem custo") ||
+    (rIdx === 0 && !joined.includes("pago") && !joined.includes("paid"))
+  );
+}
+
 export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   locale,
-  dark,
-  accentColor,
   hasReadyProvider,
   room,
   agent,
-  appearance,
   activePlan,
   browserActivity,
   terminalLines,
@@ -116,6 +126,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   const tw = tr.nubi2.workspace;
 
   const [tab, setTab] = useState<WorkspaceTab>("browser");
+  const [browserViewMode, setBrowserViewMode] = useState<"reader" | "screenshot">("reader");
   const [fullscreen, setFullscreen] = useState(false);
   const [activeBrowserTab, setActiveBrowserTab] = useState(0);
   const [messages, setMessages] = useState<RoomMessage[]>([]);
@@ -127,11 +138,27 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   const [termBusy, setTermBusy] = useState(false);
   const [localTermLines, setLocalTermLines] = useState<string[]>([]);
   const [guidance, setGuidance] = useState("");
+  const [guidanceFile, setGuidanceFile] = useState<{ name: string; relativePath: string } | null>(
+    null,
+  );
+  const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [hasPausedCheckpoint, setHasPausedCheckpoint] = useState(false);
   const [deciding, setDeciding] = useState<string[]>([]);
   const prevBrowserUpdated = useRef<string>("");
   const prevTermLen = useRef<number>(0);
+  const tabRefs = useRef<Record<WorkspaceTab, HTMLButtonElement | null>>({
+    browser: null,
+    terminal: null,
+    files: null,
+    chat: null,
+  });
+  const attachRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setPaused(turnPhase === "paused" || hasPausedCheckpoint);
+  }, [turnPhase, hasPausedCheckpoint]);
 
   useEffect(() => {
     if (fallbackFiles.length > 0) {
@@ -142,8 +169,16 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   const loadRoomData = useCallback(async () => {
     if (!room) return;
     try {
-      const msgs = await nubiRpc<RoomMessage[]>("list_messages", { roomId: room.id });
+      const [msgs, runs] = await Promise.all([
+        nubiRpc<RoomMessage[]>("list_messages", { roomId: room.id }),
+        nubiRpc<Array<{ id: string; status: string }>>("goal_runs", { roomId: room.id }).catch(
+          () => [],
+        ),
+      ]);
       setMessages(Array.isArray(msgs) ? msgs : []);
+      setHasPausedCheckpoint(
+        Array.isArray(runs) && runs.some((r) => r.status === "paused"),
+      );
     } catch {
       // ignore transient error during load
     }
@@ -196,6 +231,9 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
             run_command: "Executar comando",
             read_file: "Ler arquivo",
             write_file: "Salvar arquivo",
+            create_dir: "Criar pasta",
+            move_file: "Mover arquivo",
+            delete_file: "Excluir arquivo",
             list_files: "Listar arquivos",
             intelligent_navigate: "Abrir página",
             intelligent_search: "Pesquisar na internet",
@@ -206,6 +244,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
             create_team: "Criar equipe",
             delegate_task: "Delegar tarefa",
             create_pdf: "Criar PDF",
+            plan_steps: "Atualizar plano",
           }
         : ({} as Record<string, string>),
     [pt],
@@ -217,8 +256,15 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
       prevBrowserUpdated.current = browserActivity.updatedAt;
       setActiveBrowserTab(0);
       setTab("browser");
+      setBrowserViewMode(
+        browserActivity.tables?.length
+          ? "reader"
+          : browserActivity.screenshotBase64
+          ? "screenshot"
+          : "reader",
+      );
     }
-  }, [browserActivity?.updatedAt]);
+  }, [browserActivity?.updatedAt, browserActivity?.tables?.length, browserActivity?.screenshotBase64]);
 
   // Auto-open terminal tab when new terminal chunks stream in during execution.
   useEffect(() => {
@@ -241,41 +287,20 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
       browserActivity?.status === "loading");
 
   const goalTitle = useMemo(() => {
-    if (room?.goal && room.goal.trim().length > 0) return room.goal.trim();
-    const firstUser = messages.find((m) => m.senderKind === "user");
-    if (firstUser?.content) {
-      const line = firstUser.content.split("\n")[0].trim();
-      return line.length > 64 ? `${line.slice(0, 61)}…` : line;
+    const lastUser = [...messages].reverse().find((m) => m.senderKind === "user");
+    if (lastUser?.content) {
+      const line = lastUser.content.split("\n")[0].trim();
+      if (line.length > 0) {
+        return line.length > 68 ? `${line.slice(0, 65)}…` : line;
+      }
     }
+    if (room?.goal && room.goal.trim().length > 0) return room.goal.trim();
     if (browserActivity?.query) return browserActivity.query;
     if (room?.title && room.title !== "Nubi") return room.title;
     return tw.defaultGoal;
   }, [room, messages, browserActivity?.query, tw.defaultGoal]);
 
-  const helpers: SanctuaryHelper[] = useMemo(() => {
-    const planned = activePlan?.plan.helpers ?? [];
-    if (planned.length > 0) {
-      return planned.map((h) => ({
-        id: h.id,
-        name: h.name,
-        species: h.species as Species,
-        accessory: h.accessory,
-        accentColor: h.accentColor,
-      }));
-    }
-    if (browserActivity && browserActivity.tabs?.length > 0) {
-      return [
-        {
-          id: "lumi",
-          name: "Lumi",
-          species: "bunny",
-          accessory: "none",
-          accentColor: "#F7A6C4",
-        },
-      ];
-    }
-    return [];
-  }, [activePlan, browserActivity]);
+  const helpers = activePlan?.plan.helpers ?? [];
 
   const hasFailedStep = useMemo(
     () =>
@@ -285,37 +310,33 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
     [turnPhase, liveSteps, browserActivity?.status],
   );
 
-  const companionState: Companion3DState = useMemo(() => {
+  const companionState = useMemo(() => {
     if (pendingApprovals.length > 0) return "approval";
     if (hasFailedStep) return "error";
-    if (!hasReadyProvider) return "sleeping";
-    if (paused) return "sleeping";
+    if (paused || turnPhase === "paused") return "resting";
+    if (!hasReadyProvider) return "resting";
     if (isBusy) {
-      if (browserActivity?.status === "loading") return "researching";
-      if (helpers.length > 0 && activePlan?.plan.domain !== "coding") return "collaborating";
-      if (activePlan?.plan.companionState) {
-        return normalizeCompanionState(
-          activePlan.plan.companionState as Companion3DState,
-          (activePlan.plan.domain as SanctuaryDomain) ?? "general",
-        );
+      if (
+        browserActivity?.status === "loading" ||
+        activePlan?.plan.domain === "research"
+      ) {
+        return "researching";
       }
-      return "thinking";
+      return "working";
     }
-    if (turnPhase === "completed") return "done";
-    if (helpers.length > 0) return "collaborating";
+    if (turnPhase === "completed") return "celebrating";
     if (browserActivity?.url) return "researching";
-    return "idle";
+    return "resting";
   }, [
     pendingApprovals.length,
     hasFailedStep,
-    hasReadyProvider,
     paused,
+    turnPhase,
+    hasReadyProvider,
     isBusy,
     browserActivity?.status,
     browserActivity?.url,
-    helpers.length,
-    activePlan,
-    turnPhase,
+    activePlan?.plan.domain,
   ]);
 
   const timelineSteps = useMemo(() => {
@@ -323,15 +344,27 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
     const planned = activePlan?.plan.steps ?? [];
     if (planned.length > 0) {
       return planned.map((s, idx) => {
+        const backendStatus = (s as { status?: string }).status;
+        if (backendStatus === "done" || backendStatus === "running" || backendStatus === "failed") {
+          return {
+            id: s.id,
+            label: pt ? s.labelPt : s.labelEn,
+            status: backendStatus as "done" | "running" | "failed" | "pending",
+          };
+        }
         const matchedLive = liveSteps[idx];
         const matchedMsg = toolMsgs[idx];
         const meta = matchedMsg ? parseMessageMeta(matchedMsg.metadataJson) : {};
         const phase = matchedLive?.phase ?? meta.phase;
-        let status: "done" | "running" | "pending" = "pending";
-        if (phase === "verified" || (!isBusy && turnPhase === "completed")) status = "done";
-        else if (phase === "running" || (isBusy && idx === Math.min(toolMsgs.length, planned.length - 1))) {
+        let status: "done" | "running" | "failed" | "pending" = "pending";
+        if (phase === "failed") status = "failed";
+        else if (phase === "verified") status = "done";
+        else if (
+          phase === "running" ||
+          (isBusy && idx === Math.min(toolMsgs.length, planned.length - 1))
+        ) {
           status = "running";
-        } else if (idx < toolMsgs.length) {
+        } else if (idx < toolMsgs.length && meta.phase === "verified") {
           status = "done";
         }
         return {
@@ -343,19 +376,21 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
     }
 
     if (toolMsgs.length > 0) {
-      return toolMsgs.slice(-4).map((m, idx, arr) => {
+      return toolMsgs.slice(-5).map((m, idx, arr) => {
         const meta = parseMessageMeta(m.metadataJson);
         const label =
           (meta as { plan?: string }).plan ||
           toolLabels[meta.tool ?? ""] ||
           meta.tool ||
-          m.content.slice(0, 42);
-        const status: "done" | "running" | "pending" =
-          meta.phase === "verified"
+          m.content.slice(0, 44);
+        const status: "done" | "running" | "failed" | "pending" =
+          meta.phase === "failed"
+            ? "failed"
+            : meta.phase === "verified"
             ? "done"
             : meta.phase === "running" || (isBusy && idx === arr.length - 1)
             ? "running"
-            : "done";
+            : "pending";
         return { id: m.id, label, status };
       });
     }
@@ -364,7 +399,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
       id: s.id,
       label: s.label,
       status:
-        turnPhase === "completed"
+        turnPhase === "completed" && toolMsgs.length > 0
           ? ("done" as const)
           : isBusy && idx === 0
           ? ("running" as const)
@@ -379,15 +414,69 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
   const whispers = useMemo(() => detectIntentWhispers(guidance), [guidance]);
 
   const handlePauseToggle = async () => {
-    if (!paused && isBusy && room) {
+    if (!room) return;
+    if (!paused) {
       try {
-        await nubiRpc("cancel_turns", { roomId: room.id });
+        await nubiRpc("pause_goal", { roomId: room.id });
+        setPaused(true);
+        setHasPausedCheckpoint(true);
+        onNotify(pt ? "Tarefa pausada com segurança." : "Task safely paused.", "info");
+        await loadRoomData();
       } catch (err) {
         onNotify(String(err), "error");
       }
-      setPaused(true);
     } else {
-      setPaused((p) => !p);
+      try {
+        setPaused(false);
+        setHasPausedCheckpoint(false);
+        await nubiRpc("resume_goal", { roomId: room.id });
+        await onRefreshCore();
+        await loadRoomData();
+      } catch (err) {
+        setPaused(true);
+        setHasPausedCheckpoint(true);
+        onNotify(String(err), "error");
+      }
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!room) return;
+    try {
+      await nubiRpc("cancel_turns", { roomId: room.id });
+      setPaused(false);
+      setHasPausedCheckpoint(false);
+      onNotify(pt ? "Tarefa cancelada." : "Task cancelled.", "info");
+      await onRefreshCore();
+      await loadRoomData();
+    } catch (err) {
+      onNotify(String(err), "error");
+    }
+  };
+
+  const handleAttachGuidance = async (file: File) => {
+    if (file.size > 8 * 1024 * 1024) {
+      onNotify(pt ? "Limite máximo de 8 MB." : "Maximum file size is 8 MB.", "error");
+      return;
+    }
+    setUploading(true);
+    try {
+      const contentBase64 = await fileToBase64(file);
+      const uploaded = await nubiRpc<{ relativePath: string }>("upload_workspace_file", {
+        ...(agent ? { agentId: agent.id } : {}),
+        ...(room ? { roomId: room.id } : {}),
+        fileName: file.name,
+        contentBase64,
+      });
+      setGuidanceFile({ name: file.name, relativePath: uploaded.relativePath });
+      onNotify(
+        pt ? `Arquivo anexado em ${uploaded.relativePath}` : `Attached at ${uploaded.relativePath}`,
+        "success",
+      );
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -395,12 +484,21 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
     e.preventDefault();
     const clean = guidance.trim();
     if (!clean || sending) return;
+    const payload = guidanceFile
+      ? `${clean}\n\n${
+          pt
+            ? `[Arquivo disponível no workspace: ${guidanceFile.relativePath}]`
+            : `[Workspace file uploaded: ${guidanceFile.relativePath}]`
+        }`
+      : clean;
     setSending(true);
     setPaused(false);
+    setHasPausedCheckpoint(false);
     try {
       setGuidance("");
+      setGuidanceFile(null);
       onTypingChange?.(false);
-      await onSendGuidance(clean);
+      await onSendGuidance(payload);
       await loadRoomData();
     } finally {
       setSending(false);
@@ -502,15 +600,63 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
     }
   };
 
-  const browserTabs = browserActivity?.tabs?.length
-    ? browserActivity.tabs
-    : [];
+  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const delta = e.key === "ArrowRight" ? 1 : -1;
+      const next = TAB_ORDER[(idx + delta + TAB_ORDER.length) % TAB_ORDER.length];
+      setTab(next);
+      tabRefs.current[next]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setTab(TAB_ORDER[0]);
+      tabRefs.current[TAB_ORDER[0]]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      const last = TAB_ORDER[TAB_ORDER.length - 1];
+      setTab(last);
+      tabRefs.current[last]?.focus();
+    }
+  };
+
+  const browserTabs = browserActivity?.tabs?.length ? browserActivity.tabs : [];
   const activeTabObj = browserTabs[activeBrowserTab] ?? browserTabs[0];
   const currentUrl = activeTabObj?.url || browserActivity?.url || "";
-  const stateMeta = tr.nubi2.states[companionState];
+  const stateLabel =
+    pendingApprovals.length > 0
+      ? pt
+        ? "Aguardando autorização"
+        : "Awaiting approval"
+      : hasFailedStep
+      ? pt
+        ? "Precisa de revisão"
+        : "Needs review"
+      : paused || turnPhase === "paused"
+      ? pt
+        ? "Pausado"
+        : "Paused"
+      : companionState === "researching"
+      ? pt
+        ? "Pesquisando fontes"
+        : "Researching sources"
+      : companionState === "working"
+      ? pt
+        ? "Trabalhando"
+        : "Working"
+      : companionState === "celebrating"
+      ? pt
+        ? "Concluído e verificado"
+        : "Done & verified"
+      : pt
+      ? "Descansando"
+      : "Resting";
 
   const toolMessages = messages.filter((m) => m.senderKind === "tool");
+  const verifiedReceipts = toolMessages.filter(
+    (m) => parseMessageMeta(m.metadataJson).phase === "verified",
+  );
   const pendingApprovalIds = pendingApprovals.map((p) => p.id);
+  const hasScreenshot = Boolean(browserActivity?.screenshotBase64);
 
   return (
     <section
@@ -518,17 +664,37 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
       data-testid="nubi-workspace-panel"
     >
       <header className="nubi2-ws-header">
-        <h2 className="nubi2-ws-title">{goalTitle}</h2>
+        <div className="nubi2-ws-title-group">
+          <h1 className="nubi2-ws-title">{goalTitle}</h1>
+          <span className={`nubi2-ws-inline-status is-${companionState}`} role="status" aria-live="polite">
+            <span className={`nubi2-status-dot is-${companionState}`} aria-hidden="true" />
+            {stateLabel}
+          </span>
+        </div>
+
         <div className="nubi2-ws-head-actions">
           <button
             type="button"
             className="nubi2-ws-pill-btn"
             data-testid="btn-workspace-pause"
             onClick={() => void handlePauseToggle()}
+            disabled={!room}
           >
             {paused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
             <span>{paused ? tw.resume : tw.pause}</span>
           </button>
+          {(isBusy || paused) && (
+            <button
+              type="button"
+              className="nubi2-ws-pill-btn is-subtle"
+              data-testid="btn-workspace-cancel"
+              onClick={() => void handleCancel()}
+              disabled={!room}
+            >
+              <Square size={12} aria-hidden="true" />
+              <span>{pt ? "Cancelar" : "Cancel"}</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-soft btn-sm"
@@ -543,28 +709,15 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
       <div className="nubi2-ws-grid">
         <aside className="nubi2-ws-left">
           <div className="nubi2-ws-companion-card">
-            <NubiStage3D
+            <PlushSceneStage
               variant="workspace"
               mood={companionState}
-              domain={(activePlan?.plan.domain as SanctuaryDomain) ?? "research"}
-              accentColor={appearance.color || accentColor}
-              dark={dark}
-              helpers={helpers}
-              roomTheme={appearance.roomTheme}
-              timeOfDay={appearance.timeOfDay}
-              look={{
-                species: appearance.species as Species,
-                color: appearance.color,
-                accessory: appearance.accessory,
-                eyes: appearance.eyes,
-              }}
-              hideFooter
-              statusCaption={stateMeta.label}
               pt={pt}
+              caption={stateLabel}
             />
             <div className="nubi2-ws-state-pill" role="status" aria-live="polite">
               <span className={`nubi2-status-dot is-${companionState}`} aria-hidden="true" />
-              <strong>{stateMeta.label}</strong>
+              <strong>{stateLabel}</strong>
               {helpers.length > 0 && (
                 <span className="nubi2-helper-count">
                   + {helpers.map((h) => h.name).join(", ")}
@@ -578,6 +731,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
               <li key={step.id} className={`nubi2-tl-item is-${step.status}`}>
                 <span className="nubi2-tl-node" aria-hidden="true">
                   {step.status === "done" ? <Check size={13} strokeWidth={3} /> : null}
+                  {step.status === "failed" ? <X size={12} strokeWidth={3} /> : null}
                 </span>
                 <span className="nubi2-tl-label">{step.label}</span>
               </li>
@@ -590,7 +744,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                 <ShieldAlert size={16} aria-hidden="true" />
                 <strong>{tw.approvalsTitle}</strong>
               </div>
-              {pendingApprovals.slice(0, 2).map((req) => {
+              {pendingApprovals.slice(0, 3).map((req) => {
                 const toolName = req.scope.replace(/^goal\./, "");
                 return (
                   <div key={req.id} className="nubi2-approval-item">
@@ -629,26 +783,61 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
               })}
             </div>
           )}
+
+          {turnPhase === "completed" && verifiedReceipts.length > 0 && (
+            <div className="nubi2-evidence-card" data-testid="workspace-evidence-summary">
+              <div className="nubi2-evidence-head">
+                <CheckCircle2 size={15} aria-hidden="true" />
+                <strong>
+                  {pt
+                    ? `${verifiedReceipts.length} evidência(s) verificada(s)`
+                    : `${verifiedReceipts.length} verified receipt(s)`}
+                </strong>
+              </div>
+              <ul className="nubi2-evidence-list">
+                {verifiedReceipts.slice(-4).map((m) => {
+                  const meta = parseMessageMeta(m.metadataJson);
+                  return (
+                    <li key={m.id}>
+                      <span>{toolLabels[meta.tool ?? ""] || meta.tool || "acao"}</span>
+                      <small>{m.content.slice(0, 64)}</small>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </aside>
 
         <div className="nubi2-ws-right" data-testid="workspace-viewport">
-          <div className="nubi2-vp-tabs" role="tablist">
+          <div
+            className="nubi2-vp-tabs"
+            role="tablist"
+            aria-label={pt ? "Ferramentas de execução" : "Execution tools"}
+          >
             {(
               [
-                { id: "browser", label: tw.tabs.browser, icon: <Globe size={14} /> },
-                { id: "terminal", label: tw.tabs.terminal, icon: <TerminalIcon size={14} /> },
-                { id: "files", label: tw.tabs.files, icon: <FolderOpen size={14} /> },
-                { id: "chat", label: tw.tabs.chat, icon: <MessageSquare size={14} /> },
+                { id: "browser", label: tw.tabs.browser, icon: <Globe size={14} aria-hidden="true" /> },
+                { id: "terminal", label: tw.tabs.terminal, icon: <TerminalIcon size={14} aria-hidden="true" /> },
+                { id: "files", label: tw.tabs.files, icon: <FolderOpen size={14} aria-hidden="true" /> },
+                { id: "chat", label: tw.tabs.chat, icon: <MessageSquare size={14} aria-hidden="true" /> },
               ] as const
-            ).map((item) => (
+            ).map((item, idx) => (
               <button
                 key={item.id}
+                ref={(el) => {
+                  tabRefs.current[item.id] = el;
+                }}
+                id={`ws-tab-${item.id}`}
                 type="button"
                 role="tab"
+                tabIndex={tab === item.id ? 0 : -1}
                 data-testid={`ws-tab-${item.id}`}
                 aria-selected={tab === item.id}
+                aria-controls={`ws-panel-${item.id}`}
                 className={`nubi2-vp-tab ${tab === item.id ? "is-active" : ""}`}
                 onClick={() => setTab(item.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
               >
                 {item.icon}
                 <span>{item.label}</span>
@@ -657,8 +846,19 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
           </div>
 
           {tab === "browser" && (
-            <div className="nubi2-browser-chrome" data-testid="live-browser-chrome">
+            <div
+              id="ws-panel-browser"
+              role="tabpanel"
+              aria-labelledby="ws-tab-browser"
+              className="nubi2-browser-chrome"
+              data-testid="live-browser-chrome"
+            >
               <div className="nubi2-browser-tabstrip">
+                <div className="nubi2-browser-lights" aria-hidden="true">
+                  <span className="light is-rose" />
+                  <span className="light is-amber" />
+                  <span className="light is-mint" />
+                </div>
                 {browserTabs.length > 0 ? (
                   browserTabs.slice(0, 4).map((bt, idx) => (
                     <button
@@ -669,7 +869,6 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                     >
                       <span className="nubi2-browser-tab-dot" aria-hidden="true" />
                       <span className="nubi2-browser-tab-title">{bt.title}</span>
-                      <X size={12} className="nubi2-browser-tab-x" aria-hidden="true" />
                     </button>
                   ))
                 ) : (
@@ -678,14 +877,6 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                     <span className="nubi2-browser-tab-title">{tw.browserIdle}</span>
                   </div>
                 )}
-                <button
-                  type="button"
-                  className="nubi2-browser-plus"
-                  aria-label={pt ? "Nova pesquisa" : "New search"}
-                  onClick={() => setTab("chat")}
-                >
-                  <Plus size={14} />
-                </button>
               </div>
 
               <div className="nubi2-browser-addrbar">
@@ -698,22 +889,80 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                   <Lock size={12} aria-hidden="true" />
                   <span>{currentUrl || "about:blank"}</span>
                 </div>
+                {hasScreenshot && (
+                  <button
+                    type="button"
+                    className="nubi2-mode-toggle"
+                    onClick={() =>
+                      setBrowserViewMode((m) => (m === "reader" ? "screenshot" : "reader"))
+                    }
+                    aria-label={
+                      browserViewMode === "reader"
+                        ? pt
+                          ? "Ver captura ao vivo"
+                          : "Show live capture"
+                        : pt
+                        ? "Ver leitura estruturada"
+                        : "Show reader view"
+                    }
+                  >
+                    {browserViewMode === "reader" ? (
+                      <ImageIcon size={13} aria-hidden="true" />
+                    ) : (
+                      <FileText size={13} aria-hidden="true" />
+                    )}
+                    <span>
+                      {browserViewMode === "reader"
+                        ? pt
+                          ? "Tela"
+                          : "Screen"
+                        : pt
+                        ? "Tabela"
+                        : "Table"}
+                    </span>
+                  </button>
+                )}
                 <Star size={14} className="nubi2-browser-star" aria-hidden="true" />
               </div>
 
               <div className="nubi2-browser-body">
-                {browserActivity?.screenshotBase64 ? (
+                {browserViewMode === "screenshot" && browserActivity?.screenshotBase64 ? (
                   <img
-                    src={`data:${browserActivity.screenshotMimeType || "image/png"};base64,${browserActivity.screenshotBase64}`}
+                    src={`data:${browserActivity.screenshotMimeType || "image/jpeg"};base64,${browserActivity.screenshotBase64}`}
                     alt={browserActivity.title || tw.browserLive}
                     className="nubi2-browser-frame"
                   />
-                ) : browserActivity && (browserActivity.title || browserActivity.tables?.length || browserActivity.results?.length) ? (
+                ) : browserActivity &&
+                  (browserActivity.title ||
+                    browserActivity.tables?.length ||
+                    browserActivity.results?.length ||
+                    browserActivity.headings?.length) ? (
                   <article className="nubi2-browser-reader">
-                    <h3 className="nubi2-reader-title">{activeTabObj?.title || browserActivity.title}</h3>
-                    {browserActivity.summary && (
-                      <p className="nubi2-reader-summary">{browserActivity.summary}</p>
-                    )}
+                    <h2 className="nubi2-reader-title">
+                      {(() => {
+                        const candidates = [
+                          activeTabObj?.title,
+                          browserActivity.title,
+                          browserActivity.citations?.[0]?.title,
+                          browserActivity.citations?.[0]?.label,
+                        ];
+                        return (
+                          candidates.find((c) => c && !/^https?:\/\//i.test(c.trim())) ||
+                          activeTabObj?.title ||
+                          browserActivity.title
+                        );
+                      })()}
+                    </h2>
+                    {browserActivity.summary &&
+                      !(
+                        browserActivity.tables?.length > 0 &&
+                        browserActivity.tables[0].headers?.length > 0 &&
+                        browserActivity.summary.includes(
+                          browserActivity.tables[0].headers.join(""),
+                        )
+                      ) && (
+                        <p className="nubi2-reader-summary">{browserActivity.summary}</p>
+                      )}
 
                     {browserActivity.tables?.length > 0 && (
                       <div className="nubi2-reader-table-wrap">
@@ -730,7 +979,10 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                             )}
                             <tbody>
                               {tbl.rows.slice(0, 8).map((row, rIdx) => (
-                                <tr key={rIdx} className={rIdx === 0 ? "is-highlighted" : ""}>
+                                <tr
+                                  key={rIdx}
+                                  className={isFreeTierRow(row, rIdx) ? "is-highlighted" : ""}
+                                >
                                   {row.map((cell, cIdx) => (
                                     <td key={cIdx}>{cell}</td>
                                   ))}
@@ -740,6 +992,14 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                           </table>
                         ))}
                       </div>
+                    )}
+
+                    {browserActivity.headings && browserActivity.headings.length > 0 && !browserActivity.tables?.length && (
+                      <ul className="nubi2-reader-headings">
+                        {browserActivity.headings.slice(0, 6).map((h, hi) => (
+                          <li key={hi}>{h}</li>
+                        ))}
+                      </ul>
                     )}
 
                     {browserActivity.results?.length > 0 && (
@@ -809,14 +1069,20 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                   title={fullscreen ? tw.exitFullscreen : tw.fullscreen}
                   onClick={() => setFullscreen((v) => !v)}
                 >
-                  {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                  {fullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
                 </button>
               </div>
             </div>
           )}
 
           {tab === "terminal" && (
-            <div className="nubi2-terminal-pane" data-testid="workspace-terminal-pane">
+            <div
+              id="ws-panel-terminal"
+              role="tabpanel"
+              aria-labelledby="ws-tab-terminal"
+              className="nubi2-terminal-pane"
+              data-testid="workspace-terminal-pane"
+            >
               <div className="nubi2-terminal-log" role="log" aria-live="polite">
                 {combinedTerminal.length === 0 ? (
                   <span className="nubi2-term-muted">{tw.terminalEmpty}</span>
@@ -829,15 +1095,22 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                 )}
               </div>
               <form className="nubi2-terminal-form" onSubmit={(e) => void handleRunTerminal(e)}>
-                <span className="nubi2-term-prompt" aria-hidden="true">$</span>
+                <span className="nubi2-term-prompt" aria-hidden="true">
+                  $
+                </span>
                 <input
                   className="nubi2-term-input"
                   value={termCmd}
                   onChange={(e) => setTermCmd(e.target.value)}
                   placeholder={tw.terminalPlaceholder}
+                  aria-label={tw.terminalPlaceholder}
                   disabled={!agent || termBusy}
                 />
-                <button type="submit" className="btn btn-sm btn-primary" disabled={!agent || termBusy || !termCmd.trim()}>
+                <button
+                  type="submit"
+                  className="btn btn-sm btn-primary"
+                  disabled={!agent || termBusy || !termCmd.trim()}
+                >
                   {tw.terminalRun}
                 </button>
               </form>
@@ -845,7 +1118,13 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
           )}
 
           {tab === "files" && (
-            <div className="nubi2-files-pane" data-testid="workspace-files-pane">
+            <div
+              id="ws-panel-files"
+              role="tabpanel"
+              aria-labelledby="ws-tab-files"
+              className="nubi2-files-pane"
+              data-testid="workspace-files-pane"
+            >
               {files.length === 0 ? (
                 <div className="nubi2-browser-empty">
                   <FileText size={32} aria-hidden="true" />
@@ -870,7 +1149,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                   <div className="nubi2-file-preview">
                     {selectedFile.endsWith(".pdf") && agent ? (
                       <div className="nubi2-pdf-box">
-                        <FileText size={28} />
+                        <FileText size={28} aria-hidden="true" />
                         <strong>{selectedFile}</strong>
                         <button
                           type="button"
@@ -895,6 +1174,7 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                         </div>
                         <textarea
                           className="nubi2-file-editor"
+                          aria-label={selectedFile}
                           value={fileContent}
                           onChange={(e) => setFileContent(e.target.value)}
                         />
@@ -907,7 +1187,13 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
           )}
 
           {tab === "chat" && (
-            <div className="nubi2-chat-pane" data-testid="workspace-chat-pane">
+            <div
+              id="ws-panel-chat"
+              role="tabpanel"
+              aria-labelledby="ws-tab-chat"
+              className="nubi2-chat-pane"
+              data-testid="workspace-chat-pane"
+            >
               {toolMessages.length > 0 && (
                 <ActivityCapsule
                   messages={toolMessages}
@@ -918,7 +1204,9 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                   routineAllowTools={ROUTINE_ALLOW_TOOLS}
                   approveLabel={tw.approve}
                   denyLabel={tw.deny}
-                  onDecide={(id, approved, always) => void handleApproval(id, approved, always ?? undefined)}
+                  onDecide={(id, approved, always) =>
+                    void handleApproval(id, approved, always ?? undefined)
+                  }
                   onDownloadPdf={(aid, receipt) => {
                     if (aid) void handleDownloadPdf(aid, receipt);
                   }}
@@ -928,7 +1216,11 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
                 {messages
                   .filter((m) => m.senderKind !== "tool")
                   .map((m) => (
-                    <div key={m.id} className={`nubi2-chat-msg is-${m.senderKind}`}>
+                    <div
+                      key={m.id}
+                      data-testid={`chat-message-${m.senderKind}`}
+                      className={`nubi2-chat-msg is-${m.senderKind}`}
+                    >
                       <span className="nubi2-chat-author">{m.senderName}</span>
                       <div className="nubi2-chat-bubble">{m.content}</div>
                     </div>
@@ -940,7 +1232,37 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
       </div>
 
       <form className="nubi2-guidance-bar" onSubmit={(e) => void handleSend(e)}>
-        <Paperclip size={17} className="nubi2-guidance-icon" aria-hidden="true" />
+        <input
+          ref={attachRef}
+          type="file"
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void handleAttachGuidance(file);
+            e.target.value = "";
+          }}
+        />
+        <button
+          type="button"
+          className="nubi2-attach-btn"
+          disabled={uploading}
+          aria-label={tr.nubi2.home.attachAria}
+          onClick={() => attachRef.current?.click()}
+        >
+          <Paperclip size={17} aria-hidden="true" />
+        </button>
+        {guidanceFile && (
+          <span className="nubi2-file-chip">
+            {guidanceFile.name}
+            <button
+              type="button"
+              onClick={() => setGuidanceFile(null)}
+              aria-label={tr.actions.cancel}
+            >
+              <X size={11} aria-hidden="true" />
+            </button>
+          </span>
+        )}
         <input
           className="nubi2-guidance-input"
           data-testid="workspace-guidance-input"
@@ -956,7 +1278,11 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
           <div className="nubi2-whisper-inline" aria-live="polite">
             {whispers.slice(0, 1).map((w) => (
               <span key={w.id} className="nubi2-whisper-pill">
-                <span className="nubi2-whisper-dot" style={{ background: w.accent }} aria-hidden="true" />
+                <span
+                  className="nubi2-whisper-dot"
+                  style={{ background: w.accent }}
+                  aria-hidden="true"
+                />
                 {pt ? w.labelPt : w.labelEn}
               </span>
             ))}
@@ -965,10 +1291,10 @@ export const NubiWorkspacePanel: React.FC<NubiWorkspacePanelProps> = ({
         <button
           type="submit"
           className="nubi2-send-btn is-sm"
-          disabled={sending || !guidance.trim()}
+          disabled={sending || uploading || !guidance.trim()}
           aria-label={tw.sendAria}
         >
-          <ArrowUp size={17} strokeWidth={2.4} aria-hidden="true" />
+          <SendHorizontal size={16} strokeWidth={2.2} aria-hidden="true" />
         </button>
       </form>
     </section>

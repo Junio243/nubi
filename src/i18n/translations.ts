@@ -672,13 +672,13 @@ const ptBR = {
     },
     settings: {
       title: "Ajustes",
-      subtitle: "Conecte uma IA, personalize o Nubi em 3D ou acesse ferramentas avançadas.",
+      subtitle: "Conecte uma IA, personalize o Nubi ou acesse ferramentas avançadas.",
       tabs: {
         connection: "Conexão de IA",
-        companion: "Personagem & Ambiente 3D",
+        companion: "Personagem & Ambiente",
         advanced: "Avançado",
       },
-      showcaseTitle: "Comportamentos 3D em tempo real",
+      showcaseTitle: "Comportamentos em tempo real",
       showcaseSubtitle: "Clique em qualquer estado para ver como o Nubi reage de verdade durante suas tarefas.",
       appearanceTitle: "Personalize o quarto e o mascote",
       advancedTitle: "Central avançada",
@@ -1359,13 +1359,13 @@ const en: typeof ptBR = {
     },
     settings: {
       title: "Settings",
-      subtitle: "Connect an AI, customize Nubi in 3D, or open advanced tools.",
+      subtitle: "Connect an AI, customize Nubi, or open advanced tools.",
       tabs: {
         connection: "AI Connection",
-        companion: "3D Companion & Room",
+        companion: "Companion & Room",
         advanced: "Advanced",
       },
-      showcaseTitle: "Real-time 3D behaviors",
+      showcaseTitle: "Real-time behaviors",
       showcaseSubtitle: "Click any state to preview how Nubi reacts during real tasks.",
       appearanceTitle: "Customize room and companion",
       advancedTitle: "Advanced hub",

@@ -641,6 +641,8 @@ export interface PlanStep {
   id: string;
   labelPt: string;
   labelEn: string;
+  status?: "pending" | "running" | "done" | "failed" | string;
+  detail?: string | null;
 }
 
 export interface CoordinationPlan {

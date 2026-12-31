@@ -1054,3 +1054,314 @@ async fn installed_github_cli_responds_to_version() {
         assert!(version.to_lowercase().contains("gh version") || version.contains("2."));
     }
 }
+
+// --- Native Multi-Provider Tool Calling Conformance -------------------------
+
+fn contains_key_recursive(val: &Value, needle: &str) -> bool {
+    match val {
+        Value::Object(map) => {
+            if map.contains_key(needle) {
+                return true;
+            }
+            map.values().any(|v| contains_key_recursive(v, needle))
+        }
+        Value::Array(arr) => arr.iter().any(|v| contains_key_recursive(v, needle)),
+        _ => false,
+    }
+}
+
+#[tokio::test]
+async fn anthropic_native_tool_use_sse_and_json_emit_structured_actions() {
+    let definitions = vec![json!({
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Write a text file",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["path", "content"],
+                "additionalProperties": false
+            }
+        }
+    })];
+
+    // 1. SSE stream with tool_use + input_json_delta
+    let log_sse = Log::default();
+    let sse_base = serve(
+        Router::new()
+            .route(
+                "/messages",
+                post(chat_handler(|_, _| {
+                    sse_response(sse(vec![
+                        format!(
+                            "event: message_start\ndata: {}\n\n",
+                            json!({"type":"message_start","message":{"usage":{"input_tokens":21}}})
+                        ),
+                        format!(
+                            "event: content_block_start\ndata: {}\n\n",
+                            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"write_file","input":{}}})
+                        ),
+                        format!(
+                            "event: content_block_delta\ndata: {}\n\n",
+                            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"notes.md\","}})
+                        ),
+                        format!(
+                            "event: content_block_delta\ndata: {}\n\n",
+                            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"content\":\"verified\"}"}})
+                        ),
+                        format!(
+                            "event: message_delta\ndata: {}\n\n",
+                            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":14}})
+                        ),
+                        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_string(),
+                    ]))
+                })),
+            )
+            .with_state(log_sse.clone()),
+    )
+    .await;
+
+    let out_sse = super::wire::call_anthropic_messages_api_with_tools(
+        &sse_base,
+        "sk-ant-test",
+        "claude-sonnet-test",
+        &user_turn("save notes.md"),
+        quick_limits(),
+        &CancelToken::default(),
+        Some(&definitions),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert!(out_sse.content.contains("```nubi-action"), "{}", out_sse.content);
+    assert!(out_sse.content.contains("\"action\":\"write_file\""), "{}", out_sse.content);
+    assert!(out_sse.content.contains("\"path\":\"notes.md\""), "{}", out_sse.content);
+    assert_eq!((out_sse.prompt_tokens, out_sse.completion_tokens), (21, 14));
+    {
+        let recs = log_sse.lock().unwrap();
+        assert_eq!(recs[0].body["tools"][0]["name"], "write_file");
+        assert!(recs[0].body["tools"][0].get("input_schema").is_some());
+    }
+
+    // 2. Non-streaming JSON fallback with tool_use block
+    let log_json = Log::default();
+    let json_base = serve(
+        Router::new()
+            .route(
+                "/messages",
+                post(chat_handler(|_, _| {
+                    json_response(json!({
+                        "type": "message",
+                        "content": [
+                            { "type": "text", "text": "Creating file." },
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_2",
+                                "name": "read_file",
+                                "input": { "path": "notes.md" }
+                            }
+                        ],
+                        "usage": { "input_tokens": 9, "output_tokens": 7 }
+                    }))
+                })),
+            )
+            .with_state(log_json.clone()),
+    )
+    .await;
+
+    let out_json = super::wire::call_anthropic_messages_api_with_tools(
+        &json_base,
+        "sk-ant-test",
+        "claude-sonnet-test",
+        &user_turn("read notes.md"),
+        quick_limits(),
+        &CancelToken::default(),
+        Some(&definitions),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert!(out_json.content.contains("Creating file."), "{}", out_json.content);
+    assert!(out_json.content.contains("\"action\":\"read_file\""), "{}", out_json.content);
+    assert!(out_json.content.contains("\"path\":\"notes.md\""), "{}", out_json.content);
+}
+
+#[tokio::test]
+async fn gemini_native_function_call_strips_additional_properties_and_emits_actions() {
+    let definitions = vec![json!({
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Write a nested file",
+            "parameters": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "path": { "type": "string" },
+                    "meta": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "tag": { "type": "string" }
+                        }
+                    }
+                },
+                "required": ["path"]
+            }
+        }
+    })];
+
+    let log_sse = Log::default();
+    let sse_base = serve(
+        Router::new()
+            .route(
+                "/models/gemini-test:streamGenerateContent",
+                post(chat_handler(|_, _| {
+                    sse_response(sse(vec![
+                        format!(
+                            "data: {}\n\n",
+                            json!({
+                                "candidates": [{
+                                    "content": {
+                                        "parts": [{
+                                            "functionCall": {
+                                                "name": "write_file",
+                                                "args": { "path": "gem.md", "meta": { "tag": "ok" } }
+                                            }
+                                        }]
+                                    },
+                                    "finishReason": "STOP"
+                                }],
+                                "usageMetadata": { "promptTokenCount": 13, "candidatesTokenCount": 6 }
+                            })
+                        ),
+                    ]))
+                })),
+            )
+            .with_state(log_sse.clone()),
+    )
+    .await;
+
+    let out_sse = super::wire::call_gemini_rest_api_with_tools(
+        &sse_base,
+        "gem-key",
+        "gemini-test",
+        &user_turn("write gem.md"),
+        quick_limits(),
+        &CancelToken::default(),
+        Some(&definitions),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert!(out_sse.content.contains("```nubi-action"), "{}", out_sse.content);
+    assert!(out_sse.content.contains("\"action\":\"write_file\""), "{}", out_sse.content);
+    assert!(out_sse.content.contains("\"path\":\"gem.md\""), "{}", out_sse.content);
+    assert_eq!((out_sse.prompt_tokens, out_sse.completion_tokens), (13, 6));
+    {
+        let recs = log_sse.lock().unwrap();
+        let decls = &recs[0].body["tools"][0]["functionDeclarations"];
+        assert!(decls.is_array());
+        assert!(
+            !contains_key_recursive(decls, "additionalProperties"),
+            "Gemini rejects additionalProperties: {decls}"
+        );
+    }
+
+    let log_json = Log::default();
+    let json_base = serve(
+        Router::new()
+            .route(
+                "/models/gemini-test:streamGenerateContent",
+                post(chat_handler(|_, _| {
+                    json_response(json!({
+                        "candidates": [{
+                            "content": {
+                                "parts": [
+                                    { "text": "Checking files. " },
+                                    { "functionCall": { "name": "list_files", "args": {} } }
+                                ]
+                            },
+                            "finishReason": "STOP"
+                        }],
+                        "usageMetadata": { "promptTokenCount": 8, "candidatesTokenCount": 4 }
+                    }))
+                })),
+            )
+            .with_state(log_json.clone()),
+    )
+    .await;
+    let out_json = super::wire::call_gemini_rest_api_with_tools(
+        &json_base,
+        "gem-key",
+        "gemini-test",
+        &user_turn("list files"),
+        quick_limits(),
+        &CancelToken::default(),
+        Some(&definitions),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert!(out_json.content.contains("Checking files."), "{}", out_json.content);
+    assert!(out_json.content.contains("\"action\":\"list_files\""), "{}", out_json.content);
+}
+
+#[tokio::test]
+async fn openai_sequential_multi_tool_calls_emit_ordered_actions() {
+    let log = Log::default();
+    let frames = vec![
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"tool_calls":[
+                {"index":0,"id":"c0","type":"function","function":{"name":"create_dir","arguments":"{\"path\":\"docs\"}"}},
+                {"index":1,"id":"c1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"docs/a.md\","}}
+            ]},"finish_reason":null}]})
+        ),
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"tool_calls":[
+                {"index":1,"function":{"arguments":"\"content\":\"ordered\"}"}}
+            ]},"finish_reason":"tool_calls"}]})
+        ),
+        "data: [DONE]\n\n".to_string(),
+    ];
+    let base = serve(
+        Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(chat_handler(move |_, _| {
+                    sse_response(sse(frames.clone()))
+                })),
+            )
+            .with_state(log.clone()),
+    )
+    .await;
+
+    let definitions = vec![
+        json!({"type":"function","function":{"name":"create_dir","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}),
+        json!({"type":"function","function":{"name":"write_file","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}}}}}),
+    ];
+    let out = super::wire::call_openai_compatible_api_with_tools(
+        &format!("{base}/v1"),
+        None,
+        "local-model",
+        &user_turn("create dir and file"),
+        None,
+        quick_limits(),
+        &CancelToken::default(),
+        Some(&definitions),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+
+    let first_idx = out.content.find("\"action\":\"create_dir\"").expect("create_dir block");
+    let second_idx = out.content.find("\"action\":\"write_file\"").expect("write_file block");
+    assert!(first_idx < second_idx, "actions must preserve tool call order: {}", out.content);
+}
+

@@ -102,7 +102,7 @@ export interface AgentDeltaPayload {
 export interface AgentTurnPayload {
   roomId: string;
   agentId: string;
-  phase: "started" | "completed" | "failed" | "stopped";
+  phase: "started" | "paused" | "completed" | "failed" | "stopped";
 }
 
 /** `coordinator.plan`: live automatic intent routing & mini-helper selection. */

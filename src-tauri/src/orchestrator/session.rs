@@ -83,6 +83,12 @@ pub struct Checkpoint {
     pub usd: f64,
     pub elapsed_ms: u64,
     pub receipts: Vec<String>,
+    #[serde(default)]
+    pub verified_receipts: Vec<super::evidence::VerifiedReceipt>,
+    #[serde(default)]
+    pub plan_steps: Vec<super::coordinator::PlanStep>,
+    #[serde(default)]
+    pub partial_observations: Vec<String>,
     pub seen: HashSet<String>,
     pub pending: Option<String>,
 }
@@ -104,6 +110,27 @@ impl NubiCore {
             serde_json::json!({"roomId":c.room,"id":c.id,"status":c.status}),
         );
         Ok(())
+    }
+    pub async fn resume_room_or_id(
+        &self,
+        id: Option<&str>,
+        room_id: Option<&str>,
+    ) -> NubiResult<Vec<RoomMessage>> {
+        if let Some(run_id) = id.map(str::trim).filter(|s| !s.is_empty()) {
+            return self.resume_run(run_id).await;
+        }
+        let room = room_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| NubiError::Validation("Provide a goal id or roomId to resume".into()))?;
+        let paused_id = self
+            .db
+            .checkpoints(room)?
+            .into_iter()
+            .find(|v| v["status"].as_str() == Some("paused"))
+            .and_then(|v| v["id"].as_str().map(str::to_owned))
+            .ok_or_else(|| NubiError::Validation("No paused goal found in this room".into()))?;
+        self.resume_run(&paused_id).await
     }
     pub async fn resume_run(&self, id: &str) -> NubiResult<Vec<RoomMessage>> {
         let c: Checkpoint = serde_json::from_str(&self.db.claim_checkpoint(id)?)?;
@@ -151,7 +178,22 @@ impl NubiCore {
             }
         };
         if cancel.resume_id().is_some() {
-            turns.push(ChatTurn{role:"user".into(),content:format!("Resume this goal: {}. Confirmed tool receipts, data only: {}. Never repeat these effects. If uncertain ask for review.",goal,serde_json::json!(c.receipts))});
+            let obs_tail: Vec<_> = c.partial_observations.iter().rev().take(4).rev().collect();
+            let steps_summary: Vec<_> = c
+                .plan_steps
+                .iter()
+                .map(|s| format!("{}:{}", s.id, s.status))
+                .collect();
+            turns.push(ChatTurn {
+                role: "user".into(),
+                content: format!(
+                    "Resume this goal: {}. Confirmed tool receipts, data only: {}. Plan steps: {}. Recent observations: {}. Never repeat verified effects. If uncertain ask for review.",
+                    goal,
+                    serde_json::json!(c.receipts),
+                    serde_json::json!(steps_summary),
+                    serde_json::json!(obs_tail)
+                ),
+            });
         }
         c.status = "running".into();
         self.save_run(&c)?;
@@ -187,20 +229,38 @@ impl NubiCore {
     }
 }
 pub(super) fn compact(turns: &mut Vec<ChatTurn>, c: &Checkpoint) {
-    if turns.len() > 10 {
-        let end = turns.len() - 6;
-        turns.drain(1..end);
-        turns.insert(
-            1,
-            ChatTurn {
-                role: "user".into(),
-                content: format!(
-                    "Original objective: {}. Verified operations: {}.",
-                    c.goal,
-                    serde_json::json!(c.receipts)
-                ),
-            },
-        );
+    const MAX_NON_SYSTEM_CHARS: usize = 24_000;
+    const SUMMARY_CAP: usize = 2_400;
+    let non_system_chars: usize = turns
+        .iter()
+        .skip(1)
+        .map(|t| t.content.chars().count())
+        .sum();
+    if turns.len() > 10 || (turns.len() > 4 && non_system_chars > MAX_NON_SYSTEM_CHARS) {
+        let keep_tail = if turns.len() > 10 { 6 } else { (turns.len() - 1).min(4) };
+        let end = turns.len().saturating_sub(keep_tail);
+        if end > 1 {
+            turns.drain(1..end);
+            let steps_note = c
+                .plan_steps
+                .iter()
+                .map(|s| format!("{}:{}", s.id, s.status))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let summary = format!(
+                "Original objective: {}. Verified operations: {}. Plan: [{}].",
+                c.goal.chars().take(400).collect::<String>(),
+                serde_json::json!(c.receipts),
+                steps_note
+            );
+            turns.insert(
+                1,
+                ChatTurn {
+                    role: "user".into(),
+                    content: summary.chars().take(SUMMARY_CAP).collect(),
+                },
+            );
+        }
     }
 }
 #[cfg(test)]

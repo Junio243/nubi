@@ -132,9 +132,9 @@ impl<'a> StreamedText<'a> {
         name: Option<&str>,
         arguments: Option<&str>,
     ) -> NubiResult<()> {
-        if index != 0 {
+        if index >= 8 {
             return Err(provider_err(
-                "Parallel native tool calls are unsupported; request one tool at a time.",
+                "Too many sequential native tool calls in one turn (max 8).",
             ));
         }
         let call = self.native_tool_calls.entry(index).or_default();
@@ -154,41 +154,47 @@ impl<'a> StreamedText<'a> {
         if self.native_tool_calls.is_empty() {
             return Ok(());
         }
-        if self.native_tool_calls.len() != 1 {
-            return Err(provider_err(
-                "Parallel native tool calls are unsupported; request one tool at a time.",
-            ));
-        }
-        let call = self.native_tool_calls.values().next().unwrap();
-        if call.name.is_empty() {
-            return Err(provider_err("Native tool call did not include a function name."));
-        }
-        let arguments: Value = serde_json::from_str(&call.arguments)
-            .map_err(|_| provider_err("Native tool call arguments were invalid JSON."))?;
-        let Some(arguments) = arguments.as_object() else {
-            return Err(provider_err(
-                "Native tool call arguments must be a JSON object.",
-            ));
-        };
-        let mut directive = serde_json::Map::new();
-        directive.insert("action".into(), Value::String(call.name.clone()));
-        directive.insert(
-            "plan".into(),
-            Value::String("Execute the provider's native tool call".into()),
-        );
-        for (key, value) in arguments {
-            if key == "action" || key == "plan" {
-                return Err(provider_err(
-                    "Native tool arguments cannot override the action or plan.",
-                ));
+        let mut rendered = String::new();
+        for call in self.native_tool_calls.values() {
+            if call.name.is_empty() {
+                return Err(provider_err("Native tool call did not include a function name."));
             }
-            directive.insert(key.clone(), value.clone());
+            let raw_args = if call.arguments.trim().is_empty() {
+                "{}"
+            } else {
+                call.arguments.as_str()
+            };
+            let arguments: Value = serde_json::from_str(raw_args)
+                .map_err(|_| provider_err("Native tool call arguments were invalid JSON."))?;
+            let Some(arguments) = arguments.as_object() else {
+                return Err(provider_err(
+                    "Native tool call arguments must be a JSON object.",
+                ));
+            };
+            let mut directive = serde_json::Map::new();
+            directive.insert("action".into(), Value::String(call.name.clone()));
+            directive.insert(
+                "plan".into(),
+                Value::String("Execute the provider's native tool call".into()),
+            );
+            for (key, value) in arguments {
+                if key == "action" {
+                    if value.as_str() != Some(call.name.as_str()) {
+                        return Err(provider_err(
+                            "Native tool arguments cannot override the action.",
+                        ));
+                    }
+                    continue;
+                }
+                directive.insert(key.clone(), value.clone());
+            }
+            let directive =
+                serde_json::to_string(&Value::Object(directive)).map_err(|error| {
+                    provider_err(format!("Could not encode native tool call: {error}"))
+                })?;
+            rendered.push_str(&format!("\n```nubi-action\n{directive}\n```\n"));
         }
-        let directive =
-            serde_json::to_string(&Value::Object(directive)).map_err(|error| {
-                provider_err(format!("Could not encode native tool call: {error}"))
-            })?;
-        self.push(&format!("\n```nubi-action\n{directive}\n```\n"));
+        self.push(&rendered);
         Ok(())
     }
 }

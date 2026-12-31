@@ -234,7 +234,14 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         }
         "goal_runs"=>Ok(json!(core.db.checkpoints(&req_str(&args,"roomId")?)?)),
         "pause_goal"=>Ok(json!(core.pause_room(&req_str(&args,"roomId")?))),
-        "resume_goal"=>Ok(json!(core.resume_run(&req_str(&args,"id")?).await?)),
+        "resume_goal" => {
+            let id = opt_str(&args, "id");
+            let room_id = opt_str(&args, "roomId");
+            Ok(json!(
+                core.resume_room_or_id(id.as_deref(), room_id.as_deref())
+                    .await?
+            ))
+        }
         "cancel_turns" => {
             let room_id = opt_str(&args, "roomId");
             Ok(json!({ "cancelled": core.cancel_turns(room_id.as_deref()) }))
@@ -388,6 +395,69 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             core.db
                 .record_audit("user", "workspace.write", &rel_path, &full, "info")?;
             Ok(json!({ "savedPath": full }))
+        }
+        "upload_workspace_file" => {
+            use base64::Engine;
+            let agent_id = if let Some(aid) = opt_str(&args, "agentId").filter(|s| !s.trim().is_empty()) {
+                aid
+            } else if let Some(rid) = opt_str(&args, "roomId").filter(|s| !s.trim().is_empty()) {
+                core.db
+                    .get_room(&rid)?
+                    .agent_ids
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| NubiError::Validation("Room has no agent workspace".into()))?
+            } else if let Some(room) = existing_personal_room(core)? {
+                room.agent_ids
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| NubiError::Validation("Personal room has no agent".into()))?
+            } else {
+                core.db
+                    .list_agents()?
+                    .into_iter()
+                    .next()
+                    .map(|a| a.id)
+                    .ok_or_else(|| NubiError::Validation("No agent workspace exists yet".into()))?
+            };
+            let agent = core.db.get_agent(&agent_id)?;
+            let raw_name = opt_str(&args, "relativePath")
+                .or_else(|| opt_str(&args, "fileName"))
+                .ok_or_else(|| NubiError::Validation("Missing fileName or relativePath".into()))?;
+            let rel_path = if opt_str(&args, "relativePath").is_some() {
+                raw_name
+            } else {
+                let safe_name: String = raw_name
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(&raw_name)
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+                    .collect();
+                let safe_name = safe_name.trim().trim_matches('.');
+                if safe_name.is_empty() {
+                    return Err(NubiError::Validation("Invalid file name".into()));
+                }
+                format!("uploads/{safe_name}")
+            };
+            let bytes = if let Some(b64) = opt_str(&args, "contentBase64") {
+                base64::engine::general_purpose::STANDARD
+                    .decode(b64.trim())
+                    .map_err(|e| NubiError::Validation(format!("Invalid base64 upload: {e}")))?
+            } else if let Some(text) = opt_str(&args, "content") {
+                text.into_bytes()
+            } else {
+                return Err(NubiError::Validation("Missing contentBase64 or content".into()));
+            };
+            let size_bytes = bytes.len();
+            let saved = core.workspaces.write_bytes_file(
+                &PathBuf::from(&agent.workspace_path),
+                &rel_path,
+                &bytes,
+            )?;
+            core.db
+                .record_audit("user", "workspace.upload", &rel_path, &saved, "info")?;
+            Ok(json!({ "relativePath": rel_path, "sizeBytes": size_bytes, "savedPath": saved }))
         }
         "delete_workspace_entry" => {
             let agent_id = req_str(&args, "agentId")?;

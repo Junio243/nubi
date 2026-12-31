@@ -74,6 +74,7 @@ fn local_read(tool: &str) -> bool {
             | "list_workflows"
             | "list_tasks"
             | "remember_fact"
+            | "plan_steps"
     )
 }
 
@@ -81,7 +82,13 @@ fn local_read(tool: &str) -> bool {
 fn local_write(tool: &str) -> bool {
     matches!(
         tool,
-        "write_file" | "create_pdf" | "propose_skill" | "delegate_task"
+        "write_file"
+            | "create_pdf"
+            | "create_dir"
+            | "move_file"
+            | "delete_file"
+            | "propose_skill"
+            | "delegate_task"
     )
 }
 
@@ -212,6 +219,9 @@ pub fn decide(
     if matches!(tool, "create_schedule" | "manage_schedule") {
         return Decision::Review("Changes what Nubi does on its own");
     }
+    if tool == "delete_file" {
+        return Decision::Review("Deletes a file in the workspace");
+    }
     if overwrite {
         return Decision::Review("Overwrites an existing file");
     }
@@ -236,6 +246,10 @@ pub fn decide(
             return Decision::Review("Destructive command");
         }
         return Decision::Allow;
+    }
+
+    if tool == "move_file" && mode != Autonomy::Autonomous {
+        return Decision::Review("Reorganizes or moves workspace files");
     }
 
     if tool == "run_command" {
@@ -430,5 +444,26 @@ mod tests {
         assert!(destructive_command("cargo publish"));
         assert!(!destructive_command("npm test"));
         assert!(!destructive_command("cargo build --release"));
+    }
+
+    #[test]
+    fn workspace_organization_and_plan_steps_follow_safety_rules() {
+        let supervised = agent("supervised");
+        let balanced = agent("balanced");
+        let autonomous = agent("autonomous");
+
+        assert_eq!(decide(&supervised, "plan_steps", "{}", None, false), Decision::Allow);
+        assert_eq!(decide(&balanced, "create_dir", "docs", None, false), Decision::Allow);
+        assert!(matches!(decide(&supervised, "create_dir", "docs", None, false), Decision::Review(_)));
+
+        assert!(matches!(decide(&supervised, "move_file", "a.txt -> docs/a.txt", None, false), Decision::Review(_)));
+        assert!(matches!(decide(&balanced, "move_file", "a.txt -> docs/a.txt", None, false), Decision::Review(_)));
+        assert_eq!(decide(&balanced, "move_file", "a.txt -> docs/a.txt", Some("allow"), false), Decision::Allow);
+        assert_eq!(decide(&autonomous, "move_file", "a.txt -> docs/a.txt", None, false), Decision::Allow);
+        assert!(matches!(decide(&autonomous, "move_file", "a.txt -> docs/a.txt", None, true), Decision::Review(_)));
+
+        for mode in [&supervised, &balanced, &autonomous] {
+            assert!(matches!(decide(mode, "delete_file", "a.txt", Some("allow"), false), Decision::Review(_)));
+        }
     }
 }

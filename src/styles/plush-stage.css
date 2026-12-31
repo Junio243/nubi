@@ -1,0 +1,223 @@
+/*
+ * PlushSceneStage — Studio-rendered realistic plush diorama frames.
+ * Only GPU-composited properties (transform, opacity) animate.
+ */
+
+.plush-stage {
+  position: relative;
+  display: block;
+  width: 100%;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 22px;
+  outline: none;
+}
+
+.plush-stage:focus-visible {
+  box-shadow: 0 0 0 3px var(--n2-bg), 0 0 0 6px var(--n2-primary);
+}
+
+.plush-stage.is-home {
+  max-width: 960px;
+  margin: 0 auto;
+  border-radius: 0;
+}
+
+.plush-stage.is-workspace {
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--n2-surface-soft);
+}
+
+.plush-stage-frame {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: var(--n2-bg);
+}
+
+.plush-stage.is-home .plush-stage-frame {
+  aspect-ratio: 16 / 9;
+  max-height: clamp(280px, 56vh, 540px);
+}
+
+.plush-stage.is-workspace .plush-stage-frame {
+  aspect-ratio: 4 / 3;
+}
+
+.plush-stage-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 18%;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.plush-stage.is-home .plush-stage-img {
+  object-position: center 14%;
+}
+
+.plush-stage-img.is-current {
+  animation: plush-fade-in 240ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+
+.plush-stage-img.is-outgoing {
+  opacity: 0;
+  transition: opacity 240ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.plush-stage:not(.is-reduced).is-state-home .plush-stage-img.is-current,
+.plush-stage:not(.is-reduced).is-state-working .plush-stage-img.is-current,
+.plush-stage:not(.is-reduced).is-state-researching .plush-stage-img.is-current,
+.plush-stage:not(.is-reduced).is-state-approval .plush-stage-img.is-current,
+.plush-stage:not(.is-reduced).is-state-resting .plush-stage-img.is-current {
+  animation:
+    plush-fade-in 240ms cubic-bezier(0.23, 1, 0.32, 1) forwards,
+    plush-breathe 5.2s ease-in-out 240ms infinite;
+}
+
+.plush-stage:not(.is-reduced).is-state-celebrating .plush-stage-img.is-current {
+  animation:
+    plush-fade-in 240ms cubic-bezier(0.23, 1, 0.32, 1) forwards,
+    plush-hop 1.4s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+}
+
+.plush-stage-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 60% 45% at 50% 40%,
+    rgba(255, 240, 214, 0.16) 0%,
+    transparent 70%
+  );
+  opacity: 0.7;
+}
+
+.plush-stage.is-home .plush-stage-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      to bottom,
+      transparent 52%,
+      color-mix(in srgb, var(--n2-bg) 72%, transparent) 84%,
+      var(--n2-bg) 100%
+    ),
+    linear-gradient(
+      to right,
+      var(--n2-bg) 0%,
+      transparent 11%,
+      transparent 89%,
+      var(--n2-bg) 100%
+    );
+}
+
+.plush-stage.is-workspace .plush-stage-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px rgba(124, 58, 237, 0.08);
+  background: linear-gradient(
+    to bottom,
+    transparent 82%,
+    color-mix(in srgb, var(--n2-surface) 38%, transparent) 100%
+  );
+}
+
+.plush-greeting-bubble {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--n2-surface);
+  color: var(--n2-ink);
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  font-weight: 700;
+  box-shadow: var(--n2-shadow-float);
+  border: 1px solid var(--n2-line);
+  white-space: nowrap;
+  z-index: 4;
+  animation: plush-pop-in 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.plush-heart-burst {
+  position: absolute;
+  top: 26%;
+  left: 52%;
+  z-index: 5;
+  pointer-events: none;
+  animation: plush-heart-float 900ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+
+.plush-confetti-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 3;
+}
+
+.plush-confetti {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  opacity: 0;
+  animation: plush-confetti-drift 2.6s ease-out infinite;
+}
+
+.plush-confetti.c1 { left: 18%; top: 20%; background: #c4b5fd; animation-delay: 0s; }
+.plush-confetti.c2 { left: 82%; top: 18%; background: #fde68a; animation-delay: 0.45s; }
+.plush-confetti.c3 { left: 26%; top: 14%; background: #86efac; animation-delay: 0.9s; }
+.plush-confetti.c4 { left: 74%; top: 26%; background: #f9a8d4; animation-delay: 1.35s; }
+
+@keyframes plush-fade-in {
+  from { opacity: 0; transform: scale(1.015); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes plush-breathe {
+  0%, 100% { transform: scale(1) translateY(0); }
+  50% { transform: scale(1.018) translateY(-2px); }
+}
+
+@keyframes plush-hop {
+  0%, 100% { transform: translateY(0) scale(1); }
+  45% { transform: translateY(-4px) scale(1.02); }
+}
+
+@keyframes plush-pop-in {
+  from { opacity: 0; transform: translate(-50%, 6px) scale(0.95); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+@keyframes plush-heart-float {
+  0% { opacity: 0; transform: translate(-50%, 0) scale(0.6); }
+  25% { opacity: 1; transform: translate(-50%, -14px) scale(1.1); }
+  100% { opacity: 0; transform: translate(-50%, -44px) scale(0.9); }
+}
+
+@keyframes plush-confetti-drift {
+  0% { opacity: 0; transform: translateY(0) rotate(0deg); }
+  20% { opacity: 0.9; }
+  100% { opacity: 0; transform: translateY(60px) rotate(160deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plush-stage-img.is-current,
+  .plush-stage-img.is-outgoing,
+  .plush-greeting-bubble,
+  .plush-heart-burst,
+  .plush-confetti {
+    animation: none !important;
+    transition: none !important;
+  }
+}

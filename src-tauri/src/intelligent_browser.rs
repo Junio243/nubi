@@ -1535,6 +1535,50 @@ pub async fn intelligent_search(
     }))
 }
 
+/// Analyzes extracted HTML into structured citations, tables, headings, and live screenshot fields.
+pub(crate) fn analyze_html_for_url(
+    url: &str,
+    html: &str,
+    page: Option<&Value>,
+) -> NubiResult<Value> {
+    let analysis = IntelligentBrowser::analyze_page_content(url, html)?;
+    let doc = Html::parse_document(html);
+    let heading_sel = Selector::parse("h1, h2, h3").expect("static selector");
+    let headings: Vec<String> = doc
+        .select(&heading_sel)
+        .map(|el| el.text().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+        .take(12)
+        .collect();
+    let main_text = analysis
+        .main_content
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut value = serde_json::to_value(&analysis)?;
+    value["main_text"] = json!(main_text.chars().take(6000).collect::<String>());
+    value["headings"] = json!(headings);
+    if let Some(p) = page {
+        if let Some(shot) = p.get("screenshotBase64").and_then(Value::as_str) {
+            value["screenshotBase64"] = json!(shot);
+            value["screenshotMimeType"] = json!(p
+                .get("screenshotMimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("image/jpeg"));
+        }
+        if let Some(status) = p.get("status").and_then(Value::as_i64) {
+            value["status"] = json!(status);
+        }
+    }
+    value["citation"] = json!({
+        "url": url,
+        "title": analysis.title,
+        "verification_status": "verified",
+        "accessed_at": chrono::Utc::now().to_rfc3339(),
+    });
+    Ok(value)
+}
+
 /// Opens a URL in the live Playwright session and returns structured, citable content.
 pub async fn intelligent_navigate(workspace: &Path, url: &str) -> NubiResult<Value> {
     let parsed = validate_navigation_url(url)?;
@@ -1545,15 +1589,7 @@ pub async fn intelligent_navigate(workspace: &Path, url: &str) -> NubiResult<Val
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let analysis = IntelligentBrowser::analyze_page_content(url, &html)?;
-    let mut value = serde_json::to_value(&analysis)?;
-    value["citation"] = json!({
-        "url": url,
-        "title": analysis.title,
-        "verification_status": "verified",
-        "accessed_at": chrono::Utc::now().to_rfc3339(),
-    });
-    Ok(value)
+    analyze_html_for_url(url, &html, Some(&page))
 }
 
 #[cfg(test)]

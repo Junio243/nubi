@@ -219,6 +219,7 @@ fn openai_json(body: &Value, out: &mut StreamedText<'_>) -> NubiResult<()> {
 
 // --- Anthropic Messages API --------------------------------------------------
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn call_anthropic_messages_api(
     base_url: &str,
@@ -227,6 +228,85 @@ pub(crate) async fn call_anthropic_messages_api(
     turns: &[ChatTurn],
     limits: TurnLimits,
     cancel: &CancelToken,
+    on_delta: DeltaSink<'_>,
+) -> NubiResult<InferenceOutput> {
+    call_anthropic_messages_api_with_tools(
+        base_url, api_key, model, turns, limits, cancel, None, on_delta,
+    )
+    .await
+}
+
+fn to_anthropic_tools(native_tools: &[Value]) -> Vec<Value> {
+    native_tools
+        .iter()
+        .filter_map(|t| {
+            let f = t.get("function")?;
+            let name = f.get("name")?.as_str()?;
+            let description = f.get("description").and_then(Value::as_str).unwrap_or("");
+            let input_schema = f
+                .get("parameters")
+                .cloned()
+                .unwrap_or_else(|| json!({"type":"object","properties":{}}));
+            Some(json!({
+                "name": name,
+                "description": description,
+                "input_schema": input_schema
+            }))
+        })
+        .collect()
+}
+
+fn strip_additional_properties(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                if k == "additionalProperties" {
+                    continue;
+                }
+                out.insert(k.clone(), strip_additional_properties(v));
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(strip_additional_properties).collect()),
+        other => other.clone(),
+    }
+}
+
+fn to_gemini_tools(native_tools: &[Value]) -> Vec<Value> {
+    let decls: Vec<Value> = native_tools
+        .iter()
+        .filter_map(|t| {
+            let f = t.get("function")?;
+            let name = f.get("name")?.as_str()?;
+            let description = f.get("description").and_then(Value::as_str).unwrap_or("");
+            let params = f
+                .get("parameters")
+                .map(strip_additional_properties)
+                .unwrap_or_else(|| json!({"type":"object","properties":{}}));
+            Some(json!({
+                "name": name,
+                "description": description,
+                "parameters": params
+            }))
+        })
+        .collect();
+    if decls.is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({ "functionDeclarations": decls })]
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn call_anthropic_messages_api_with_tools(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    turns: &[ChatTurn],
+    limits: TurnLimits,
+    cancel: &CancelToken,
+    native_tools: Option<&[Value]>,
     on_delta: DeltaSink<'_>,
 ) -> NubiResult<InferenceOutput> {
     let base = base_url.trim_end_matches('/');
@@ -240,6 +320,7 @@ pub(crate) async fn call_anthropic_messages_api(
         .iter()
         .map(|t| json!({ "role": t.role, "content": t.content }))
         .collect();
+    let anthropic_tools = native_tools.map(to_anthropic_tools);
     let client = http_client();
 
     let make_request = move |level: usize| {
@@ -251,6 +332,9 @@ pub(crate) async fn call_anthropic_messages_api(
         });
         if level < 2 {
             payload["stream"] = json!(true);
+        }
+        if let Some(tools) = anthropic_tools.as_ref().filter(|t| !t.is_empty()) {
+            payload["tools"] = json!(tools);
         }
         let accept = if level == 2 {
             "application/json"
@@ -265,6 +349,9 @@ pub(crate) async fn call_anthropic_messages_api(
             .json(&payload)
     };
 
+    let mut tool_idx = 0usize;
+    let mut active_tool_blocks = std::collections::HashMap::<usize, usize>::new();
+    let mut saw_tool_call = false;
     run_wire(
         WireContext {
             host: host_label(base),
@@ -274,7 +361,9 @@ pub(crate) async fn call_anthropic_messages_api(
             secret: Some(api_key),
         },
         make_request,
-        anthropic_frame,
+        |payload, out| {
+            anthropic_frame_with_tools(payload, out, &mut tool_idx, &mut active_tool_blocks, &mut saw_tool_call)
+        },
         anthropic_json,
         turns,
         limits,
@@ -330,7 +419,13 @@ pub(crate) fn strict_alternating(turns: &[ChatTurn]) -> Vec<ChatTurn> {
     out
 }
 
-fn anthropic_frame(payload: &str, out: &mut StreamedText<'_>) -> NubiResult<Flow> {
+fn anthropic_frame_with_tools(
+    payload: &str,
+    out: &mut StreamedText<'_>,
+    next_tool_idx: &mut usize,
+    block_map: &mut std::collections::HashMap<usize, usize>,
+    _saw_tool_call: &mut bool,
+) -> NubiResult<Flow> {
     let Some(frame) = parse_frame_json(payload) else {
         return Ok(Flow::More);
     };
@@ -344,11 +439,33 @@ fn anthropic_frame(payload: &str, out: &mut StreamedText<'_>) -> NubiResult<Flow
                 .or(out.prompt_tokens);
             Ok(Flow::More)
         }
+        Some("content_block_start") => {
+            if frame.pointer("/content_block/type").and_then(Value::as_str) == Some("tool_use") {
+                let block_idx = frame.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let assigned = *next_tool_idx;
+                *next_tool_idx += 1;
+                block_map.insert(block_idx, assigned);
+                let name = frame.pointer("/content_block/name").and_then(Value::as_str);
+                let input_seed = frame
+                    .pointer("/content_block/input")
+                    .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+                    .map(|v| v.to_string());
+                out.add_native_tool_fragment(assigned, name, input_seed.as_deref())?;
+            }
+            Ok(Flow::More)
+        }
         Some("content_block_delta") => {
-            if frame.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") {
-                text_frame(out, &frame, "/delta/text", Flow::More)
-            } else {
-                Ok(Flow::More)
+            match frame.pointer("/delta/type").and_then(Value::as_str) {
+                Some("text_delta") => text_frame(out, &frame, "/delta/text", Flow::More),
+                Some("input_json_delta") => {
+                    let block_idx = frame.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    if let Some(&assigned) = block_map.get(&block_idx) {
+                        let partial = frame.pointer("/delta/partial_json").and_then(Value::as_str);
+                        out.add_native_tool_fragment(assigned, None, partial)?;
+                    }
+                    Ok(Flow::More)
+                }
+                _ => Ok(Flow::More),
             }
         }
         // `message_delta` carries the final usage; `message_stop` closes the stream right after.
@@ -370,21 +487,37 @@ fn anthropic_json(body: &Value, out: &mut StreamedText<'_>) -> NubiResult<()> {
         )));
     }
     read_usage(body, "/usage", "input_tokens", "output_tokens", out);
-    for text in body
+    let mut tool_idx = 0usize;
+    for block in body
         .get("content")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
     {
-        out.push(text);
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                    out.push(text);
+                }
+            }
+            Some("tool_use") => {
+                let name = block.get("name").and_then(Value::as_str);
+                let args = block
+                    .get("input")
+                    .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".into()))
+                    .unwrap_or_else(|| "{}".into());
+                out.add_native_tool_fragment(tool_idx, name, Some(&args))?;
+                tool_idx += 1;
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
 
 // --- Google Gemini generateContent ------------------------------------------
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn call_gemini_rest_api(
     base_url: &str,
@@ -393,6 +526,23 @@ pub(crate) async fn call_gemini_rest_api(
     turns: &[ChatTurn],
     limits: TurnLimits,
     cancel: &CancelToken,
+    on_delta: DeltaSink<'_>,
+) -> NubiResult<InferenceOutput> {
+    call_gemini_rest_api_with_tools(
+        base_url, api_key, model, turns, limits, cancel, None, on_delta,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn call_gemini_rest_api_with_tools(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    turns: &[ChatTurn],
+    limits: TurnLimits,
+    cancel: &CancelToken,
+    native_tools: Option<&[Value]>,
     on_delta: DeltaSink<'_>,
 ) -> NubiResult<InferenceOutput> {
     let base = base_url.trim_end_matches('/');
@@ -411,6 +561,7 @@ pub(crate) async fn call_gemini_rest_api(
             })
         })
         .collect();
+    let gemini_tools = native_tools.map(to_gemini_tools);
     let model_path = path_safe(model);
     let client = http_client();
 
@@ -425,6 +576,9 @@ pub(crate) async fn call_gemini_rest_api(
         if !system_prompt.is_empty() {
             payload["systemInstruction"] = json!({ "parts": [{ "text": system_prompt }] });
         }
+        if let Some(tools) = gemini_tools.as_ref().filter(|t| !t.is_empty()) {
+            payload["tools"] = json!(tools);
+        }
         if level == 0 {
             payload["generationConfig"] = json!({ "temperature": 0.2 });
         }
@@ -434,6 +588,7 @@ pub(crate) async fn call_gemini_rest_api(
             .json(&payload)
     };
 
+    let mut fn_idx = 0usize;
     run_wire(
         WireContext {
             host: host_label(base),
@@ -443,7 +598,7 @@ pub(crate) async fn call_gemini_rest_api(
             secret: Some(api_key),
         },
         make_request,
-        gemini_frame,
+        |payload, out| gemini_frame_with_tools(payload, out, &mut fn_idx),
         gemini_json,
         turns,
         limits,
@@ -478,7 +633,35 @@ fn visible_parts(candidate: Option<&Value>) -> impl Iterator<Item = &str> {
         .filter_map(|part| part.get("text").and_then(Value::as_str))
 }
 
-fn gemini_frame(payload: &str, out: &mut StreamedText<'_>) -> NubiResult<Flow> {
+fn push_gemini_function_calls(
+    candidate: Option<&Value>,
+    out: &mut StreamedText<'_>,
+    fn_idx: &mut usize,
+) -> NubiResult<()> {
+    for part in candidate
+        .and_then(|c| c.pointer("/content/parts"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(fc) = part.get("functionCall") {
+            let name = fc.get("name").and_then(Value::as_str);
+            let args = fc
+                .get("args")
+                .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".into()))
+                .unwrap_or_else(|| "{}".into());
+            out.add_native_tool_fragment(*fn_idx, name, Some(&args))?;
+            *fn_idx += 1;
+        }
+    }
+    Ok(())
+}
+
+fn gemini_frame_with_tools(
+    payload: &str,
+    out: &mut StreamedText<'_>,
+    fn_idx: &mut usize,
+) -> NubiResult<Flow> {
     let Some(frame) = parse_frame_json(payload) else {
         return Ok(Flow::More);
     };
@@ -495,6 +678,7 @@ fn gemini_frame(payload: &str, out: &mut StreamedText<'_>) -> NubiResult<Flow> {
         .and_then(|c| c.get("finishReason"))
         .and_then(Value::as_str)
         .is_some();
+    push_gemini_function_calls(candidate, out, fn_idx)?;
     let mut alive = true;
     for text in visible_parts(candidate) {
         alive &= out.push(text);
@@ -511,7 +695,10 @@ fn gemini_json(body: &Value, out: &mut StreamedText<'_>) -> NubiResult<()> {
         "candidatesTokenCount",
         out,
     );
-    for text in visible_parts(body.pointer("/candidates/0")) {
+    let candidate = body.pointer("/candidates/0");
+    let mut fn_idx = 0usize;
+    push_gemini_function_calls(candidate, out, &mut fn_idx)?;
+    for text in visible_parts(candidate) {
         out.push(text);
     }
     Ok(())

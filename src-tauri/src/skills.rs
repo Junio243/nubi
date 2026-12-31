@@ -120,11 +120,24 @@ fn collect_skills(root: &Path, dir: &Path, found: &mut Vec<DiscoveredSkill>) {
 
 pub fn default_skill_roots(app_data: &Path, workspaces: &[PathBuf]) -> Vec<PathBuf> {
     let mut roots = vec![app_data.join("skills")];
+    if let Ok(cwd) = std::env::current_dir() {
+        let repo_skills = cwd.join(".agents").join("skills");
+        if repo_skills.is_dir() {
+            roots.push(repo_skills);
+        }
+    }
     if let Some(home) = dirs_home() {
-        roots.push(home.join(".agents").join("skills"));
+        let home_agents = home.join(".agents").join("skills");
+        if !roots.contains(&home_agents) {
+            roots.push(home_agents);
+        }
         roots.push(home.join(".nubi").join("skills"));
     }
-    roots.extend(workspaces.iter().cloned());
+    for ws in workspaces {
+        if !roots.contains(ws) {
+            roots.push(ws.clone());
+        }
+    }
     roots
 }
 
@@ -150,5 +163,31 @@ mod tests {
     fn rejects_skill_with_embedded_secret() {
         let text = "---\nname: leak\ndescription: bad\n---\napi_key=sk-proj-secret\n";
         assert!(parse_skill_md(text, Path::new("/tmp/leak/SKILL.md"), "test").is_none());
+    }
+
+    #[test]
+    fn all_bundled_nubi_skills_parse_cleanly() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join(".agents")
+            .join("skills");
+        for name in [
+            "systematic-debugging",
+            "test-driven-development",
+            "writing-plans",
+            "verification-before-completion",
+            "frontend-design",
+            "webapp-testing",
+            "nubi-design-system",
+        ] {
+            let path = root.join(name).join("SKILL.md");
+            let text = fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("missing skill {}: {e}", path.display()));
+            let parsed = parse_skill_md(&text, &path, "repo-skill")
+                .unwrap_or_else(|| panic!("skill failed parse or secret check: {name}"));
+            assert_eq!(parsed.name, name);
+            assert!(!parsed.description.is_empty());
+        }
     }
 }
