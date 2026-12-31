@@ -139,15 +139,44 @@ test("starts empty and retains a private unsent goal across provider setup", asy
 
   const server = createServer((req, res) => {
     if (req.method === "POST" && req.url?.endsWith("/chat/completions")) {
-      req.resume();
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          choices: [
-            { message: { role: "assistant", content: "Which day should we start with?" }, finish_reason: "stop" },
-          ],
-        }),
-      );
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        let first = "";
+        try {
+          const parsed = JSON.parse(body);
+          first = String(parsed?.messages?.[0]?.content || "");
+        } catch {}
+        if (first.startsWith("You interpret a request")) {
+          res.end(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: JSON.stringify({
+                      work: false,
+                      domain: "planning",
+                      objective: "Plan my week",
+                      requirements: [],
+                    }),
+                  },
+                  finish_reason: "stop",
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.end(
+          JSON.stringify({
+            choices: [
+              { message: { role: "assistant", content: "Which day should we start with?" }, finish_reason: "stop" },
+            ],
+          }),
+        );
+      });
       return;
     }
     res.writeHead(req.url === "/models" ? 200 : 404, { "Content-Type": "application/json" });
@@ -555,7 +584,8 @@ test("Nubi 2.0 research flow, anti-hallucination gate, axe WCAG audit, and respo
   let step = 0;
   let hallucinateMode = false;
   const llm = createServer((req, res) => {
-    req.resume();
+    let rawBody = "";
+    req.on("data", (chunk) => { rawBody += chunk; });
     req.on("end", () => {
       if (req.url === "/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -563,6 +593,49 @@ test("Nubi 2.0 research flow, anti-hallucination gate, axe WCAG audit, and respo
         return;
       }
       res.writeHead(200, { "Content-Type": "application/json" });
+      let first = "";
+      let allText = "";
+      try {
+        const parsed = JSON.parse(rawBody);
+        first = String(parsed?.messages?.[0]?.content || "");
+        allText = JSON.stringify(parsed?.messages || []);
+      } catch {}
+      if (allText.includes("You extract structured memory") || first.includes("extract structured memory")) {
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: '{"facts":[]}' }, finish_reason: "stop" }] }));
+        return;
+      }
+      if (first.startsWith("You interpret a request")) {
+        const intentionPayload = hallucinateMode
+          ? {
+              work: true,
+              domain: "files",
+              objective: "Save fantasma.md",
+              requirements: [{ id: "f1", code: "write_file", detail: "fantasma.md" }],
+            }
+          : {
+              work: true,
+              domain: "research",
+              objective: "Research free AI APIs and save relatorio_apis.md",
+              requirements: [
+                { id: "w1", code: "web_source", detail: fixtureUrl },
+                { id: "f1", code: "write_file", detail: "relatorio_apis.md" },
+              ],
+            };
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(intentionPayload) }, finish_reason: "stop" }] }));
+        return;
+      }
+      if (first.startsWith("You plan tool use")) {
+        const planPayload = hallucinateMode
+          ? { steps: [{ action: "write_file", purpose: "Salvar fantasma.md", satisfies: ["f1"] }] }
+          : {
+              steps: [
+                { action: "intelligent_navigate", purpose: "Ler fontes oficiais", satisfies: ["w1"] },
+                { action: "write_file", purpose: "Salvar relatorio_apis.md", satisfies: ["f1"] },
+              ],
+            };
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: JSON.stringify(planPayload) }, finish_reason: "stop" }] }));
+        return;
+      }
       if (hallucinateMode) {
         res.end(
           JSON.stringify({

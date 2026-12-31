@@ -89,6 +89,10 @@ pub struct Checkpoint {
     pub plan_steps: Vec<super::coordinator::PlanStep>,
     #[serde(default)]
     pub partial_observations: Vec<String>,
+    #[serde(default)]
+    pub(crate) intention: Option<super::plan::Intention>,
+    #[serde(default)]
+    pub planned_outline: Option<String>,
     pub seen: HashSet<String>,
     pub pending: Option<String>,
 }

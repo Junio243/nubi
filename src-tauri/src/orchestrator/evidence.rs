@@ -121,7 +121,7 @@ pub(crate) fn build_receipt(
                         if category == EvidenceCategory::PdfCreate {
                             verified = bytes.starts_with(b"%PDF-");
                         } else {
-                            verified = true;
+                            verified = !bytes.is_empty();
                         }
                         artifact_hash = Some(format!("{:x}", Sha256::digest(&bytes))[..16].to_string());
                     } else {
@@ -136,6 +136,7 @@ pub(crate) fn build_receipt(
             p.to_string()
         }
         EvidenceCategory::FileMove => {
+            let src = path.unwrap_or("").trim();
             let dst = destination.unwrap_or("").trim();
             if !dst.is_empty() {
                 if let Ok(confined) = ws_mgr.resolve_confined_path(workspace, dst) {
@@ -147,10 +148,17 @@ pub(crate) fn build_receipt(
                 } else {
                     verified = false;
                 }
+                if verified && !src.is_empty() {
+                    if let Ok(src_confined) = ws_mgr.resolve_confined_path(workspace, src) {
+                        if src_confined.exists() {
+                            verified = false;
+                        }
+                    }
+                }
             } else {
                 verified = false;
             }
-            format!("{} -> {}", path.unwrap_or(""), dst)
+            format!("{} -> {}", src, dst)
         }
         EvidenceCategory::DirCreate => {
             let p = path.unwrap_or("").trim();
@@ -512,6 +520,174 @@ pub(crate) fn infer_goal_obligations(goal: &str) -> Vec<&'static str> {
     required
 }
 
+/// Validates a readable HTTP 2xx web source returned by `intelligent_navigate`,
+/// `browser`, or `browser_inspect`. `intelligent_search` never produces a web source.
+pub(crate) fn verified_web_source(action: &str, raw_result: &str) -> Option<(String, String)> {
+    if !matches!(action, "intelligent_navigate" | "browser") {
+        return None;
+    }
+    let v: Value = serde_json::from_str(raw_result).ok()?;
+    if !crate::intelligent_browser::successful_page(&v) {
+        return None;
+    }
+    let (url_raw, text) = match action {
+        "browser" if v["read"] == true => (
+            v["source"].as_str()?,
+            v["observations"].as_array()?.last()?.as_str()?,
+        ),
+        "intelligent_navigate" => (
+            v.get("finalUrl")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| v.get("url").and_then(Value::as_str))?,
+            v.get("mainContent")
+                .or_else(|| v.get("main_content"))
+                .or_else(|| v.get("main_text"))
+                .and_then(Value::as_str)?,
+        ),
+        _ => return None,
+    };
+    let title = v["title"].as_str().unwrap_or_default();
+    if !crate::intelligent_browser::readable_page(title, text) {
+        return None;
+    }
+    let mut parsed = reqwest::Url::parse(url_raw.trim()).ok()?;
+    let public_https = crate::intelligent_browser::validate_navigation_url(parsed.as_str()).is_ok();
+    let local_fixture_http = parsed.scheme() == "http" && super::browser_url_allowed(&parsed);
+    if !public_https && !local_fixture_http {
+        return None;
+    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let clean_url = parsed.to_string();
+    crate::storage::reject_secret(&clean_url).ok()?;
+    let snippet_words: String = text
+        .split_whitespace()
+        .take(18)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let excerpt: String = format!("{title} {snippet_words}")
+        .trim()
+        .replace(" · ", " ")
+        .chars()
+        .take(160)
+        .collect();
+    Some((clean_url, excerpt))
+}
+
+fn extract_first_url(goal: &str) -> Option<String> {
+    for raw in goal.split_whitespace() {
+        let tok = raw.trim_matches(|c: char| {
+            matches!(c, '`' | '"' | '\'' | ',' | '.' | ';' | '(' | ')' | '[' | ']' | '<' | '>')
+        });
+        if tok.starts_with("https://") || tok.starts_with("http://") {
+            if let Ok(parsed) = reqwest::Url::parse(tok) {
+                if crate::intelligent_browser::validate_navigation_url(parsed.as_str()).is_ok()
+                    || super::browser_url_allowed(&parsed)
+                {
+                    return Some(tok.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_explicit_command(goal: &str) -> Option<String> {
+    let lower = goal.to_lowercase();
+    for marker in [
+        "o comando ",
+        "the command ",
+        "execute ",
+        "run ",
+        "rode ",
+        "executar ",
+    ] {
+        if let Some(pos) = lower.find(marker) {
+            let tail = goal[pos + marker.len()..].trim();
+            if let Some(rest) = tail.strip_prefix('`') {
+                if let Some((cmd, _)) = rest.split_once('`') {
+                    if !cmd.trim().is_empty() {
+                        return Some(cmd.trim().to_string());
+                    }
+                }
+            }
+            let first = tail.split_whitespace().next().unwrap_or("");
+            let second = tail.split_whitespace().nth(1).unwrap_or("");
+            let clean_first = first.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | ';'));
+            if matches!(
+                clean_first.to_lowercase().as_str(),
+                "node" | "python" | "python3" | "npm" | "pnpm" | "cargo" | "git" | "bash" | "sh" | "pwsh" | "ls" | "cat" | "echo"
+            ) {
+                let clean_second = second.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '.' | ';'));
+                let mut cmd = clean_first.to_string();
+                if !clean_second.is_empty()
+                    && !matches!(
+                        clean_second.to_lowercase().as_str(),
+                        "no" | "in" | "and" | "e" | "na" | "em" | "agora" | "now"
+                    )
+                {
+                    cmd.push(' ');
+                    cmd.push_str(clean_second);
+                }
+                return Some(cmd);
+            }
+        }
+    }
+    None
+}
+
+/// Explicit fallback converter used ONLY when the AI interpreter cannot be reached.
+/// Extracts explicit targets (filename, URL, command) so even degraded runs enforce relevance.
+pub(crate) fn infer_fallback_requirements(goal: &str) -> Vec<super::plan::Requirement> {
+    use super::plan::{Requirement, RequirementKind};
+    let ops = infer_goal_obligations(goal);
+    let files = extract_claimed_filenames(goal);
+    let first_url = extract_first_url(goal);
+    let explicit_cmd = extract_explicit_command(goal);
+
+    let mut reqs = Vec::new();
+    for (idx, op) in ops.into_iter().enumerate() {
+        let id = format!("floor-{idx}");
+        let (kind, detail) = match op {
+            "web_research" => (RequirementKind::WebSource, first_url.clone()),
+            "write_file" => (
+                RequirementKind::FileWritten,
+                files
+                    .iter()
+                    .find(|f| !f.to_lowercase().ends_with(".pdf"))
+                    .cloned(),
+            ),
+            "create_pdf" => (
+                RequirementKind::PdfCreated,
+                files
+                    .iter()
+                    .find(|f| f.to_lowercase().ends_with(".pdf"))
+                    .cloned(),
+            ),
+            "organize_files" => {
+                let lower = goal.to_lowercase();
+                if (lower.contains("crie a pasta") || lower.contains("create folder"))
+                    && !lower.contains("mova")
+                    && !lower.contains("move")
+                    && !lower.contains("organize")
+                {
+                    (RequirementKind::DirCreated, None)
+                } else {
+                    (RequirementKind::FileMoved, None)
+                }
+            }
+            "run_command" => (RequirementKind::CommandRan, explicit_cmd.clone()),
+            other => match RequirementKind::parse(other) {
+                Some(k) => (k, None),
+                None => continue,
+            },
+        };
+        reqs.push(Requirement::new(&id, kind, detail));
+    }
+    reqs
+}
+
 pub(crate) fn obligation_satisfied(
     op: &str,
     completed: &HashSet<String>,
@@ -645,29 +821,49 @@ pub(crate) fn audit_completion_claims(
                 "Reply claims a file/report was created or saved, but no verified write_file/create_pdf receipt exists.".into(),
             );
         } else {
+            // Every filename named in a file-saving claim must exist non-empty on
+            // disk AND match a verified receipt on whole path components.
             for candidate in extract_claimed_filenames(reply) {
-                if let Ok(resolved) = ws_mgr.resolve_confined_path(workspace, &candidate) {
-                    let exists_non_empty = resolved
-                        .metadata()
-                        .is_ok_and(|m| m.is_file() && m.len() > 0);
-                    if !exists_non_empty {
-                        // Only flag if the receipt list references this file or no other file matches.
-                        let in_receipts = receipts.iter().any(|r| {
-                            r.verified
-                                && matches!(
-                                    r.category,
-                                    EvidenceCategory::FileWrite
-                                        | EvidenceCategory::PdfCreate
-                                        | EvidenceCategory::FileMove
-                                )
-                                && r.target.contains(&candidate)
-                        });
-                        if in_receipts || !receipts.iter().any(|r| r.verified && matches!(r.category, EvidenceCategory::FileWrite | EvidenceCategory::PdfCreate)) {
-                            violations.push(format!(
-                                "Claimed file `{candidate}` does not exist or is empty on disk."
-                            ));
-                        }
+                let exists_non_empty = ws_mgr
+                    .resolve_confined_path(workspace, &candidate)
+                    .ok()
+                    .is_some_and(|resolved| {
+                        resolved
+                            .metadata()
+                            .is_ok_and(|m| m.is_file() && m.len() > 0)
+                    });
+                if !exists_non_empty {
+                    violations.push(format!(
+                        "Claimed file `{candidate}` does not exist or is empty on disk."
+                    ));
+                    continue;
+                }
+                let matched_receipt = receipts.iter().any(|r| {
+                    if !r.verified
+                        || !matches!(
+                            r.category,
+                            EvidenceCategory::FileWrite
+                                | EvidenceCategory::PdfCreate
+                                | EvidenceCategory::FileMove
+                        )
+                    {
+                        return false;
                     }
+                    let reported = if r.category == EvidenceCategory::FileMove {
+                        r.target
+                            .rsplit("->")
+                            .next()
+                            .unwrap_or(&r.target)
+                            .trim()
+                    } else {
+                        r.target.trim()
+                    };
+                    super::plan::subject_matches(&candidate, reported)
+                });
+                if !matched_receipt {
+                    violations.push(format!(
+                        "Claimed file `{candidate}` has no matching verified receipt in this run."
+                    ));
                 }
             }
         }
@@ -772,6 +968,7 @@ pub(crate) fn audit_completion_claims(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn infers_natural_language_obligations_and_ignores_negations_and_questions() {
@@ -827,6 +1024,20 @@ mod tests {
         );
         assert!(!v_cmd.is_empty());
 
+        // Empty 0-byte file must NOT verify
+        ws_mgr.write_text_file(&ws, "vazio.md", "").unwrap();
+        let empty_receipt = build_receipt(
+            "write_file",
+            Some("vazio.md"),
+            None,
+            None,
+            None,
+            "vazio.md · 0 bytes ✓",
+            &ws,
+            &ws_mgr,
+        );
+        assert!(!empty_receipt.verified, "0-byte file must fail receipt verification");
+
         // Verified write receipt + file on disk
         ws_mgr.write_text_file(&ws, "relatorio.md", "# Report\nOK").unwrap();
         let receipt = build_receipt(
@@ -845,11 +1056,64 @@ mod tests {
         done.insert("write_file".into());
         let v_ok = audit_completion_claims(
             "Pronto! Salvei o arquivo relatorio.md com os dados.",
-            &[receipt],
+            &[receipt.clone()],
             &done,
             &ws,
             &ws_mgr,
         );
         assert!(v_ok.is_empty(), "got {v_ok:?}");
+
+        // Unrelated receipt MUST NOT excuse claiming a nonexistent file was saved!
+        let v_unrelated = audit_completion_claims(
+            "Pronto! Salvei o arquivo fantasma.md com os dados.",
+            &[receipt],
+            &done,
+            &ws,
+            &ws_mgr,
+        );
+        assert!(
+            !v_unrelated.is_empty(),
+            "unrelated write receipt must not excuse fantasma.md"
+        );
+    }
+
+    #[test]
+    fn verified_web_source_accepts_only_readable_2xx_public_or_localhost_pages() {
+        let ok_https = json!({
+            "status": 200,
+            "url": "https://example.org/guide?token=abc#sec",
+            "title": "Free AI APIs",
+            "mainContent": "Gemini Flash provides a free tier for testing."
+        })
+        .to_string();
+        let (clean, excerpt) = verified_web_source("intelligent_navigate", &ok_https).unwrap();
+        assert_eq!(clean, "https://example.org/guide");
+        assert!(excerpt.contains("Free AI APIs"));
+
+        // Localhost fixture allowed for local tests
+        let ok_local = json!({
+            "status": 200,
+            "url": "http://127.0.0.1:4321/apis-ia",
+            "title": "Local AI APIs",
+            "main_text": "Gemini Flash Gratuito 15 RPM"
+        })
+        .to_string();
+        assert!(verified_web_source("intelligent_navigate", &ok_local).is_some());
+
+        // Search results never count as a read source
+        assert!(verified_web_source("intelligent_search", &ok_https).is_none());
+
+        // HTTP 404, empty body, bot challenge, and private LAN IP rejected
+        for bad in [
+            json!({"status": 404, "url": "https://example.org/missing", "title": "Not Found", "mainContent": "Page not found here"}),
+            json!({"status": 200, "url": "https://example.org/empty", "title": "Empty", "mainContent": "   "}),
+            json!({"status": 200, "url": "https://example.org/bot", "title": "Just a moment...", "mainContent": "Checking your browser before accessing"}),
+            json!({"status": 200, "url": "http://192.168.1.10/admin", "title": "Router", "mainContent": "Private network admin panel"}),
+        ] {
+            assert!(
+                verified_web_source("intelligent_navigate", &bad.to_string()).is_none(),
+                "must reject {bad}"
+            );
+        }
     }
 }

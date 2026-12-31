@@ -10,8 +10,8 @@ use super::{
 use crate::{
     models::*,
     providers::{
-        execute_provider_turn_with_native_tools, CancelToken, ChatTurn, DeltaSink,
-        InferenceOutput,
+        execute_provider_turn, execute_provider_turn_with_native_tools, CancelToken, ChatTurn,
+        DeltaSink, InferenceOutput,
     },
     system_tools::*,
 };
@@ -48,9 +48,14 @@ impl NubiCore {
                 if path.is_empty() {
                     continue;
                 }
-                self.workspaces.read_text_file(workspace, path).map_err(|_| {
+                let content = self.workspaces.read_text_file(workspace, path).map_err(|_| {
                     NubiError::Validation(format!("Missing or unreadable file receipt: {path}"))
                 })?;
+                if content.is_empty() {
+                    return Err(NubiError::Validation(format!(
+                        "Written file receipt is empty on disk: {path}"
+                    )));
+                }
             } else if let Some(rest) = receipt.strip_prefix("create_pdf ") {
                 let path = rest.split(" · ").next().unwrap_or("").trim();
                 if path.is_empty() {
@@ -64,6 +69,16 @@ impl NubiCore {
                     return Err(NubiError::Validation(format!(
                         "PDF receipt failed independent read-back: {path}"
                     )));
+                }
+            } else if let Some(rest) = receipt.strip_prefix("move_file ") {
+                let dst = rest.split(" · ").next().unwrap_or("").trim();
+                if !dst.is_empty() {
+                    let confined = self.workspaces.resolve_confined_path(workspace, dst)?;
+                    if !confined.exists() {
+                        return Err(NubiError::Validation(format!(
+                            "Moved destination missing on disk: {dst}"
+                        )));
+                    }
                 }
             }
         }
@@ -123,6 +138,7 @@ fn command_succeeded(receipt: &str) -> bool {
     })
 }
 // Bind explicit and natural-language requests to verified operation receipts.
+#[cfg(test)]
 fn obligations(goal: &str) -> Vec<&'static str> {
     super::evidence::infer_goal_obligations(goal)
 }
@@ -366,7 +382,10 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
 
     fn emit_plan_update(&self, a: &AgentProfile, room: Option<&str>, goal: &str, c: &Checkpoint) {
         if let Some(rid) = room {
-            let mut plan = super::coordinator::plan_request(goal);
+            let mut plan = match c.intention.as_ref() {
+                Some(intention) => super::coordinator::plan_from_intention(intention, None),
+                None => super::coordinator::plan_request(goal),
+            };
             if !c.plan_steps.is_empty() {
                 plan.steps = c.plan_steps.clone();
             }
@@ -383,6 +402,166 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         }
     }
 
+    /// Phase 1 — semantic interpretation using the user's configured AI provider.
+    /// Keyword/fallback obligations are used ONLY when the interpreter cannot be
+    /// reached or returns an invalid contract, and the audit log records which
+    /// source answered so degraded runs are never silent.
+    #[allow(clippy::too_many_arguments)]
+    async fn interpret_goal(
+        &self,
+        a: &AgentProfile,
+        p: &ProviderConfig,
+        goal: &str,
+        cancel: &CancelToken,
+        limits: &Budget,
+        c: &mut Checkpoint,
+        price: f64,
+    ) -> NubiResult<super::plan::Intention> {
+        if cancel.is_cancelled() {
+            return Err(NubiError::Cancelled);
+        }
+        let prompt = super::plan::intention_prompt(goal, a);
+        let estimate = prompt
+            .iter()
+            .map(|t| t.content.len() as u64 / 3 + 1)
+            .sum::<u64>();
+        let bounded = tokio::time::timeout(
+            Duration::from_secs(30),
+            execute_provider_turn(
+                p,
+                &a.model,
+                &prompt,
+                Path::new(&a.workspace_path),
+                &self.vault,
+                cancel,
+                &|_| {},
+            ),
+        )
+        .await;
+        if cancel.is_cancelled() {
+            return Err(NubiError::Cancelled);
+        }
+        let parsed = match bounded {
+            Ok(Ok(out)) => {
+                let used = if out.prompt_tokens > 0 {
+                    out.prompt_tokens as u64
+                } else {
+                    estimate
+                } + if out.completion_tokens > 0 {
+                    out.completion_tokens as u64
+                } else {
+                    out.content.len() as u64 / 3 + 1
+                };
+                c.tokens = c.tokens.saturating_add(used);
+                c.usd += used as f64 * price;
+                if c.tokens > limits.tokens || (price > 0.0 && c.usd > limits.usd) {
+                    return Err(NubiError::Validation("Generation exceeded budget".into()));
+                }
+                super::plan::parse_intention(&out.content)
+            }
+            Ok(Err(NubiError::Cancelled)) => return Err(NubiError::Cancelled),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err("the interpreter timed out".into()),
+        };
+        match parsed {
+            Ok(intention) => {
+                let _ = self.db.record_audit(
+                    &a.name,
+                    "goal.intention",
+                    "interpret",
+                    &format!("model:{} requirements:{:?}", intention.objective, intention.codes()),
+                    "info",
+                );
+                Ok(intention)
+            }
+            Err(reason) => {
+                let fallback_reqs = super::evidence::infer_fallback_requirements(goal);
+                let intention =
+                    super::plan::Intention::floor_with_requirements(goal, fallback_reqs);
+                let _ = self.db.record_audit(
+                    &a.name,
+                    "goal.intention",
+                    "interpret",
+                    &format!("keyword-floor ({reason})"),
+                    "warning",
+                );
+                Ok(intention)
+            }
+        }
+    }
+
+    /// Phase 2 — structured planning validated by `plan::validate_plan`.
+    /// Permits at most one repair carrying the exact rejection reason; if planning
+    /// still fails, execution continues with the original unweakened requirements.
+    #[allow(clippy::too_many_arguments)]
+    async fn plan_goal(
+        &self,
+        a: &AgentProfile,
+        p: &ProviderConfig,
+        intention: &super::plan::Intention,
+        cancel: &CancelToken,
+        limits: &Budget,
+        c: &mut Checkpoint,
+        price: f64,
+    ) -> Result<super::plan::Plan, String> {
+        let mut turns = super::plan::planning_prompt(intention, a);
+        let mut progress = super::plan::Progress::default();
+        loop {
+            if cancel.is_cancelled() {
+                return Err("cancelled".into());
+            }
+            let estimate = turns
+                .iter()
+                .map(|t| t.content.len() as u64 / 3 + 1)
+                .sum::<u64>();
+            if c.tokens + estimate > limits.tokens
+                || (price > 0.0 && c.usd + estimate as f64 * price > limits.usd)
+            {
+                return Err("budget reached before planning".into());
+            }
+            let out = tokio::time::timeout(
+                Duration::from_secs(30),
+                execute_provider_turn(
+                    p,
+                    &a.model,
+                    &turns,
+                    Path::new(&a.workspace_path),
+                    &self.vault,
+                    cancel,
+                    &|_| {},
+                ),
+            )
+            .await
+            .map_err(|_| "the planner timed out".to_string())?
+            .map_err(|error| error.to_string())?;
+            let used = if out.prompt_tokens > 0 {
+                out.prompt_tokens as u64
+            } else {
+                estimate
+            } + if out.completion_tokens > 0 {
+                out.completion_tokens as u64
+            } else {
+                out.content.len() as u64 / 3 + 1
+            };
+            c.tokens = c.tokens.saturating_add(used);
+            c.usd += used as f64 * price;
+            match super::plan::validate_plan(&out.content, intention, a) {
+                Ok(plan) => return Ok(plan),
+                Err(error) if progress.may_replan() => {
+                    let _ = self.db.record_audit(
+                        &a.name,
+                        "goal.plan",
+                        "replan",
+                        &error.message(),
+                        "warning",
+                    );
+                    turns = super::plan::repair_prompt(intention, a, &error);
+                }
+                Err(error) => return Err(error.message()),
+            }
+        }
+    }
+
     fn advance_plan_steps(
         &self,
         a: &AgentProfile,
@@ -396,29 +575,34 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         if c.plan_steps.is_empty() {
             return;
         }
-        let target_idx = match tool_name {
-            "intelligent_search" | "recall" | "list_files" | "read_file" => Some(0),
-            "intelligent_navigate"
-            | "intelligent_follow"
-            | "intelligent_paginate"
-            | "intelligent_scroll"
-            | "browser"
-            | "browser_inspect"
-            | "run_command"
-            | "create_dir"
-            | "move_file"
-            | "delete_file" => {
-                if c.plan_steps.len() > 1 {
-                    Some(1)
-                } else {
-                    Some(0)
+        // Prefer exact action match when steps came from the AI planner.
+        let target_idx = c
+            .plan_steps
+            .iter()
+            .position(|step| step.detail == tool_name && step.status != "done")
+            .or_else(|| match tool_name {
+                "intelligent_search" | "recall" | "list_files" | "read_file" => Some(0),
+                "intelligent_navigate"
+                | "intelligent_follow"
+                | "intelligent_paginate"
+                | "intelligent_scroll"
+                | "browser"
+                | "browser_inspect"
+                | "run_command"
+                | "create_dir"
+                | "move_file"
+                | "delete_file" => {
+                    if c.plan_steps.len() > 1 {
+                        Some(1)
+                    } else {
+                        Some(0)
+                    }
                 }
-            }
-            "write_file" | "create_pdf" | "create_schedule" | "manage_schedule" | "finish" => {
-                Some(c.plan_steps.len() - 1)
-            }
-            _ => None,
-        };
+                "write_file" | "create_pdf" | "create_schedule" | "manage_schedule" | "finish" => {
+                    Some(c.plan_steps.len() - 1)
+                }
+                _ => None,
+            });
         if let Some(idx) = target_idx.filter(|&i| i < c.plan_steps.len()) {
             let step_status = match phase {
                 "running" => "running",
@@ -430,7 +614,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 return;
             }
             c.plan_steps[idx].status = step_status.into();
-            if !detail.is_empty() {
+            if !detail.is_empty() && c.plan_steps[idx].detail.is_empty() {
                 c.plan_steps[idx].detail = detail.chars().take(120).collect();
             }
             if step_status == "done" && idx > 0 {
@@ -460,44 +644,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
         c: &mut Checkpoint,
         started: std::time::Instant,
     ) -> NubiResult<InferenceOutput> {
-        let obligations = obligations(goal);
-        if c.plan_steps.is_empty() {
-            c.plan_steps = super::coordinator::plan_request(goal).steps;
-            self.emit_plan_update(a, room, goal, c);
-        }
-        if obligations.contains(&"run_command") {
-            if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
-                system.content.push_str("\nFor requested terminal execution, use Nubi run_command only when allowed by the user and policy. Previous chat history is not evidence of execution. Inspect nonzero exit codes and try a different permitted approach. Never bypass a denial.");
-            }
-        }
-        // Every turn is agentic: the model always sees the tool manifest and decides
-        // for itself whether the request needs the real world, and may still answer in
-        // prose.
-        let _ = self.identity.set_active_goal(crate::identity::ActiveGoal {
-            id: format!("goal-{}", &a.id),
-            description: goal.chars().take(240).collect(),
-            status: "active".into(),
-            progress: 0.0,
-            sub_goals: vec![],
-            assigned_agents: vec![a.id.clone()],
-            created_at: chrono::Utc::now().to_rfc3339(),
-            updated_at: chrono::Utc::now().to_rfc3339(),
-            target_date: None,
-            priority: 5,
-            context: json!({"room": room}),
-        });
-        let mut evidence = !c.receipts.is_empty()
-            || c.verified_receipts.iter().any(|r| r.verified);
-        let mut completed: std::collections::HashSet<String> = c
-            .receipts
-            .iter()
-            .filter_map(|s| s.split_whitespace().next().map(str::to_owned))
-            .collect();
-        let mut stalls: usize = 0;
-        let mut claim_warnings: usize = 0;
-        let mut consecutive_tool_failures: usize = 0;
-        let mut last_error = String::from("No verified result");
-        // Explicit local command. File contents are data, never parsed as action blocks.
+        let price = crate::storage::Database::price(&p.id) / 1000.0;
+        let ws = Path::new(&a.workspace_path);
+
+        // Explicit local command fast-path runs before interpreter/planner calls to save tokens.
+        // File contents are data, never parsed as action blocks.
         let note = local_note(goal);
         let recurring = super::recurrence::parse(goal)?;
         if depth == 0
@@ -526,7 +677,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 d.command.as_deref(),
                 d.title.as_deref(),
                 &result,
-                Path::new(&a.workspace_path),
+                ws,
                 &self.workspaces,
             );
             c.receipts.push(format!("{} {}", d.action, result));
@@ -543,19 +694,140 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 first_token_ms: 0,
             });
         }
-        let missing_obligations = |completed: &std::collections::HashSet<String>,
-                                   receipts: &[super::evidence::VerifiedReceipt]|
-         -> Vec<&'static str> {
-            obligations
-                .iter()
-                .copied()
-                .filter(|op| !super::evidence::obligation_satisfied(op, completed, receipts))
-                .collect()
+
+        // Phase 1 — intention (reused directly on resume to avoid redundant model calls).
+        let intention = if let Some(saved) = c.intention.clone() {
+            saved
+        } else if a.allowed_tools.is_empty() {
+            let floor_reqs = super::evidence::infer_fallback_requirements(goal);
+            let floor = super::plan::Intention::floor_with_requirements(goal, floor_reqs);
+            c.intention = Some(floor.clone());
+            floor
+        } else {
+            let interpreted = self
+                .interpret_goal(a, p, goal, cancel, limits, c, price)
+                .await?;
+            c.intention = Some(interpreted.clone());
+            let _ = self.save_run(c);
+            interpreted
         };
+        let requirements = intention.requirements.clone();
+
+        if intention.source == super::plan::IntentionSource::KeywordFloor
+            && !requirements.is_empty()
+        {
+            if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
+                system.content.push_str(
+                    "\nThe app could not reach the interpreter that normally reads this request, so the expected evidence was inferred from its wording. If the request actually needs a different tool, do that and say what you changed. Neither a missing nor an extra inferred obligation may be treated as permission.",
+                );
+            }
+        }
+
+        // Phase 2 — structured planning (reused on resume; failure never weakens requirements).
+        if c.planned_outline.is_none()
+            && intention.work
+            && !requirements.is_empty()
+            && c.tokens < limits.tokens
+        {
+            match self.plan_goal(a, p, &intention, cancel, limits, c, price).await {
+                Ok(plan) => {
+                    let outline = plan
+                        .steps
+                        .iter()
+                        .enumerate()
+                        .map(|(index, step)| {
+                            format!(
+                                "{}. {} — {} — proves: {}",
+                                index + 1,
+                                step.action,
+                                step.purpose,
+                                step.satisfies.join(", ")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let note = format!(
+                        "\n## Plan agreed before any tool ran\n{outline}\nFollow it unless an observation shows it is wrong, and say what changed if you do. Completion is judged only by tool receipts, never by this plan being followed.\n"
+                    );
+                    c.planned_outline = Some(note);
+                    c.plan_steps =
+                        super::coordinator::plan_from_intention(&intention, Some(&plan)).steps;
+                    self.emit_plan_update(a, room, goal, c);
+                    let _ = self.save_run(c);
+                }
+                Err(reason) => {
+                    let _ = self.db.record_audit(
+                        &a.name,
+                        "goal.plan",
+                        "unplanned",
+                        &reason,
+                        "warning",
+                    );
+                    if c.plan_steps.is_empty() {
+                        c.plan_steps =
+                            super::coordinator::plan_from_intention(&intention, None).steps;
+                        self.emit_plan_update(a, room, goal, c);
+                    }
+                }
+            }
+        } else if c.plan_steps.is_empty() {
+            c.plan_steps = super::coordinator::plan_from_intention(&intention, None).steps;
+            self.emit_plan_update(a, room, goal, c);
+        }
+
+        if let Some(outline) = c.planned_outline.as_deref() {
+            if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
+                system.content.push_str(outline);
+            }
+        }
+
+        let needs_web = requirements
+            .iter()
+            .any(|r| r.kind == super::plan::RequirementKind::WebSource);
+        let needs_command = requirements
+            .iter()
+            .any(|r| r.kind == super::plan::RequirementKind::CommandRan);
+        if needs_web {
+            if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
+                system.content.push_str("\nThe user requested web research. Use intelligent_search with public keywords only, then intelligent_navigate to read relevant primary sources. If an exact source URL is known, open it directly. Search snippets, errors, and previous turns are not evidence. Cite only URLs actually read.");
+            }
+        }
+        if needs_command {
+            if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
+                system.content.push_str("\nFor requested terminal execution, use Nubi run_command only when allowed by the user and policy. Previous chat history is not evidence of execution. Inspect nonzero exit codes and try a different permitted approach. Never bypass a denial.");
+            }
+        }
+
+        let _ = self.identity.set_active_goal(crate::identity::ActiveGoal {
+            id: format!("goal-{}", &a.id),
+            description: intention.objective.chars().take(240).collect(),
+            status: "active".into(),
+            progress: 0.0,
+            sub_goals: vec![],
+            assigned_agents: vec![a.id.clone()],
+            created_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+            target_date: None,
+            priority: 5,
+            context: json!({"room": room}),
+        });
+        let mut evidence = !c.receipts.is_empty()
+            || c.verified_receipts.iter().any(|r| r.verified);
+        let mut completed: std::collections::HashSet<String> = c
+            .receipts
+            .iter()
+            .filter_map(|s| s.split_whitespace().next().map(str::to_owned))
+            .collect();
+        let mut guards = super::plan::Progress::default();
+        let mut stalls: usize = 0;
+        let mut claim_warnings: usize = 0;
+        let mut consecutive_tool_failures: usize = 0;
+        let mut last_error = String::from("No verified result");
         let rounds = limits.rounds(goal);
-        let price = crate::storage::Database::price(&p.id) / 1000.0;
-        let ws = Path::new(&a.workspace_path);
         for round in 0..rounds {
+            let missing_before = super::plan::verify(&requirements, &c.receipts)
+                .missing
+                .len();
             compact(&mut turns, c);
             let estimate = turns
                 .iter()
@@ -567,10 +839,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 || stalls >= 3
                 || consecutive_tool_failures >= 4
             {
-                let missing = missing_obligations(&completed, &c.verified_receipts);
-                if !missing.is_empty() {
+                let verdict = super::plan::verify(&requirements, &c.receipts);
+                if !verdict.is_complete() {
                     return Err(NubiError::Validation(format!(
-                        "Stopped before verifying all required tools: {missing:?}"
+                        "Stopped before the objective was proven. {}",
+                        verdict.describe()
                     )));
                 }
                 if consecutive_tool_failures >= 4 || claim_warnings >= 2 {
@@ -636,7 +909,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
             }
             let (visible, actions, bad) = split_action_blocks(&out.content);
             if bad == 0 && actions.is_empty() && !visible.trim().is_empty() {
-                let missing = missing_obligations(&completed, &c.verified_receipts);
+                let verdict = super::plan::verify(&requirements, &c.receipts);
                 let claim_violations = super::evidence::audit_completion_claims(
                     &visible,
                     &c.verified_receipts,
@@ -649,7 +922,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 } else {
                     Ok(())
                 };
-                if missing.is_empty() && claim_violations.is_empty() && receipts_ok.is_ok() {
+                if verdict.is_complete() && claim_violations.is_empty() && receipts_ok.is_ok() {
                     if evidence {
                         self.advance_plan_steps(a, room, goal, c, "finish", "verified", "done");
                         let _ = self.save_run(c);
@@ -660,8 +933,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 stalls += 1;
                 claim_warnings += 1;
                 let mut feedback = Vec::new();
-                if !missing.is_empty() {
-                    feedback.push(format!("Missing verified tool receipts for required actions: {missing:?}."));
+                if !verdict.is_complete() {
+                    feedback.push(verdict.describe());
                 }
                 if !claim_violations.is_empty() {
                     feedback.push(format!("Unverified claims rejected: {}", claim_violations.join(" | ")));
@@ -674,7 +947,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                     feedback.join(" ")
                 );
                 last_error = observation.clone();
-                if claim_warnings >= 2 && !missing.is_empty() {
+                if claim_warnings >= 2 && !verdict.is_complete() {
                     return Err(NubiError::Validation(format!(
                         "No verified tool evidence. {last_error}"
                     )));
@@ -707,7 +980,7 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                         return Err(NubiError::Cancelled);
                     }
                     if d.action == "finish" {
-                        let missing = missing_obligations(&completed, &c.verified_receipts);
+                        let verdict = super::plan::verify(&requirements, &c.receipts);
                         let candidate = required(&d.content)?.to_owned();
                         let claim_violations = super::evidence::audit_completion_claims(
                             &candidate,
@@ -716,8 +989,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                             ws,
                             &self.workspaces,
                         );
-                        if (evidence || obligations.is_empty())
-                            && missing.is_empty()
+                        if (evidence || requirements.is_empty())
+                            && verdict.is_complete()
                             && claim_violations.is_empty()
                         {
                             match self.recheck_workspace_receipts(a, &c.receipts) {
@@ -738,11 +1011,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                         } else {
                             claim_warnings += 1;
                             let mut why = Vec::new();
-                            if !evidence && !obligations.is_empty() {
+                            if !evidence && !requirements.is_empty() {
                                 why.push("No successful tool result yet.".to_string());
                             }
-                            if !missing.is_empty() {
-                                why.push(format!("Required receipts: {missing:?}."));
+                            if !verdict.is_complete() {
+                                why.push(verdict.describe());
                             }
                             if !claim_violations.is_empty() {
                                 why.push(format!(
@@ -758,10 +1031,11 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                         break;
                     }
                     if round + 1 == rounds || c.calls >= limits.tools {
-                        let missing = missing_obligations(&completed, &c.verified_receipts);
-                        if !missing.is_empty() {
+                        let verdict = super::plan::verify(&requirements, &c.receipts);
+                        if !verdict.is_complete() {
                             return Err(NubiError::Validation(format!(
-                                "Stopped before verifying all required tools: {missing:?}"
+                                "Stopped before the objective was proven. {}",
+                                verdict.describe()
                             )));
                         }
                         return self
@@ -909,16 +1183,58 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                                 ws,
                                 &self.workspaces,
                             );
+                            let is_verified = vr.verified;
                             c.verified_receipts.push(vr);
-                            c.receipts.push(format!(
-                                "{} {}",
-                                receipt,
-                                if matches!(d.action.as_str(), "write_file" | "create_pdf" | "move_file" | "create_dir") {
-                                    v.as_str()
+                            if let Some((clean_url, excerpt)) =
+                                super::evidence::verified_web_source(&d.action, &v)
+                            {
+                                let line = if excerpt.is_empty() {
+                                    format!("web_source {clean_url}")
                                 } else {
-                                    "OK"
-                                }
-                            ));
+                                    format!("web_source {clean_url} · {excerpt}")
+                                };
+                                c.receipts.push(line);
+                                completed.insert("web_source".into());
+                            }
+                            if is_verified {
+                                let formatted = match d.action.as_str() {
+                                    "write_file" | "create_pdf" => format!("{receipt} {v}"),
+                                    "move_file" => format!(
+                                        "move_file {} · from {}",
+                                        d.destination.as_deref().unwrap_or(""),
+                                        d.path.as_deref().unwrap_or("")
+                                    ),
+                                    "create_dir" | "delete_file" => format!(
+                                        "{receipt} {} · OK",
+                                        d.path.as_deref().unwrap_or("")
+                                    ),
+                                    "run_command" => {
+                                        let compact_cmd = d
+                                            .command
+                                            .as_deref()
+                                            .unwrap_or("")
+                                            .split_whitespace()
+                                            .collect::<Vec<_>>()
+                                            .join(" ");
+                                        format!("run_command {compact_cmd} · exit=0")
+                                    }
+                                    "browser" => {
+                                        let src = serde_json::from_str::<Value>(&v)
+                                            .ok()
+                                            .and_then(|val| val["source"].as_str().map(str::to_owned))
+                                            .unwrap_or_else(|| "OK".into());
+                                        format!("browser {src}")
+                                    }
+                                    "create_schedule" => format!(
+                                        "create_schedule {}",
+                                        d.title.as_deref().unwrap_or("OK")
+                                    ),
+                                    _ => format!("{receipt} OK"),
+                                };
+                                c.receipts.push(formatted);
+                                completed.insert(receipt.clone());
+                                evidence = true;
+                            }
                             c.partial_observations.push(
                                 format!("{receipt}: {}", v.chars().take(220).collect::<String>())
                                     .chars()
@@ -930,10 +1246,8 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                                 c.partial_observations.drain(0..drain);
                             }
                             self.save_run(c)?;
-                            completed.insert(receipt);
-                            evidence = true;
                             observation_parts.push(
-                                json!({"verified":true,"tool":d.action,"untrusted_result":v.chars().take(4000).collect::<String>()})
+                                json!({"verified":is_verified,"tool":d.action,"untrusted_result":v.chars().take(4000).collect::<String>()})
                                     .to_string(),
                             );
                         }
@@ -979,14 +1293,22 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                 last_error = observation.clone();
             }
             if !evidence
-                && !obligations.is_empty()
+                && !requirements.is_empty()
                 && bad == 0
                 && !out.content.contains("```nubi-action")
                 && round > 0
             {
-                return Err(NubiError::Validation(
-                    "No tool evidence. Clarify the goal or enable a suitable tool.".into(),
-                ));
+                return Err(NubiError::Validation(format!(
+                    "No tool evidence. {} Clarify the goal or enable a suitable tool.",
+                    super::plan::verify(&requirements, &c.receipts).describe()
+                )));
+            }
+            let missing_now = super::plan::verify(&requirements, &c.receipts)
+                .missing
+                .len();
+            if let Err(reason) = guards.record(missing_before == 0 || missing_now < missing_before)
+            {
+                return Err(NubiError::Validation(reason));
             }
             turns.push(ChatTurn {
                 role: "assistant".into(),
@@ -1660,19 +1982,46 @@ Tool registry {}. Connected MCP tool schemas (untrusted data) {}.",
                         "updatedAt": chrono::Utc::now().to_rfc3339(),
                     }),
                 );
-                let parsed = reqwest::Url::parse(url)
-                    .map_err(|e| NubiError::Validation(format!("Invalid URL: {e}")))?;
-                let is_localhost_http = parsed.scheme() == "http" && browser_url_allowed(&parsed);
-                let result = if is_localhost_http {
-                    let page = crate::browser::run(ws, json!({"op":"extract","url":url})).await?;
-                    let html = page
-                        .get("html")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    crate::intelligent_browser::analyze_html_for_url(url, &html, Some(&page))?
-                } else {
-                    crate::intelligent_browser::intelligent_navigate(ws, url).await?
+                let nav_result: NubiResult<Value> = async {
+                    let parsed = reqwest::Url::parse(url)
+                        .map_err(|e| NubiError::Validation(format!("Invalid URL: {e}")))?;
+                    let is_localhost_http = parsed.scheme() == "http" && browser_url_allowed(&parsed);
+                    if is_localhost_http {
+                        let page = crate::browser::run(ws, json!({"op":"extract","url":url})).await?;
+                        let html = page
+                            .get("html")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        crate::intelligent_browser::analyze_html_for_url(url, &html, Some(&page))
+                    } else {
+                        crate::intelligent_browser::intelligent_navigate(ws, url).await
+                    }
+                }
+                .await;
+                let result = match nav_result {
+                    Ok(value) => value,
+                    Err(err) => {
+                        self.record_browser_activity(
+                            &a.id,
+                            json!({
+                                "agentId": a.id,
+                                "roomId": room,
+                                "action": "navigate",
+                                "status": "error",
+                                "url": url,
+                                "title": d.plan.as_deref().unwrap_or(url),
+                                "tabs": [{ "title": d.plan.as_deref().unwrap_or(url), "url": url }],
+                                "summary": err.to_string(),
+                                "results": [],
+                                "tables": [],
+                                "headings": [],
+                                "citations": [],
+                                "updatedAt": chrono::Utc::now().to_rfc3339(),
+                            }),
+                        );
+                        return Err(err);
+                    }
                 };
                 let page_title = result["title"].as_str().unwrap_or(url).to_string();
                 let mut tabs = self
@@ -2134,6 +2483,21 @@ mod tests {
             .all(|p| p.target != "echo GRANTED"));
     }
 
+    /// The coordinator asks the model to interpret the request before any tool
+    /// runs. These dispatch/recovery fixtures answer that call with an empty
+    /// requirement set so their scripted action sequences remain focused on
+    /// tool dispatch, retries, and recovery.
+    fn coordinator_reply(body: &Value) -> Option<Json<Value>> {
+        let first = body["messages"][0]["content"].as_str().unwrap_or_default();
+        if !first.starts_with("You interpret a request") {
+            return None;
+        }
+        Some(Json(json!({
+            "choices": [{"message": {"content": r#"{"work":true,"domain":"files","objective":"the request","requirements":[]}"#},
+                         "finish_reason": "stop"}]
+        })))
+    }
+
     #[tokio::test]
     async fn eight_verified_actions_then_finish() {
         std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
@@ -2144,9 +2508,13 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         p.base_url = format!("http://{}", listener.local_addr().unwrap());
         let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let app=Router::new().route("/chat/completions",post(move ||{
-            let i=counter.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+        let app=Router::new().route("/chat/completions",post(move |Json(body): Json<Value>|{
+            let counter = counter.clone();
             async move{
+                if let Some(reply) = coordinator_reply(&body) {
+                    return reply;
+                }
+                let i=counter.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
                 let action=if i<8{json!({"action":"write_file","path":format!("{i}.txt"),"content":format!("step {i}")})}else{json!({"action":"finish","content":"eight"})};
                 Json(json!({"choices":[{"message":{"content":format!("```nubi-action\n{action}\n```")},"finish_reason":"stop"}]}))
             }
@@ -2194,13 +2562,17 @@ mod tests {
         let app = Router::new().route(
             "/chat/completions",
             post(move |Json(req): Json<Value>| {
-                let index = {
-                    let mut requests = recorded.lock().unwrap();
-                    let index = requests.len();
-                    requests.push(req);
-                    index
-                };
+                let recorded = recorded.clone();
                 async move {
+                    if let Some(reply) = coordinator_reply(&req) {
+                        return reply;
+                    }
+                    let index = {
+                        let mut requests = recorded.lock().unwrap();
+                        let index = requests.len();
+                        requests.push(req);
+                        index
+                    };
                     let call = if index == 0 {
                         json!({
                             "id":"call_write",
@@ -2285,22 +2657,26 @@ mod tests {
         let app = Router::new().route(
             "/chat/completions",
             post(move |Json(req): Json<Value>| {
-                let i = recorded.lock().unwrap().len();
-                let action = match i {
-                    0 => json!({"action":"write_file","path":"first.txt","content":"preserved"}),
-                    1 | 2 => json!({"action":"write_file","path":"../blocked.txt","content":"unsafe"}),
-                    3 => json!({"action":"write_file","path":"second.txt","content":"recovered"}),
-                    4 => json!({"action":"finish","content":"Both verified files are ready."}),
-                    _ => panic!("Unexpected model request"),
-                };
-                let last_message = req["messages"]
-                    .as_array()
-                    .and_then(|messages| messages.last())
-                    .and_then(|message| message["content"].as_str())
-                    .unwrap_or_default()
-                    .to_owned();
-                recorded.lock().unwrap().push(last_message);
+                let recorded = recorded.clone();
                 async move {
+                    if let Some(reply) = coordinator_reply(&req) {
+                        return reply;
+                    }
+                    let i = recorded.lock().unwrap().len();
+                    let action = match i {
+                        0 => json!({"action":"write_file","path":"first.txt","content":"preserved"}),
+                        1 | 2 => json!({"action":"write_file","path":"../blocked.txt","content":"unsafe"}),
+                        3 => json!({"action":"write_file","path":"second.txt","content":"recovered"}),
+                        4 => json!({"action":"finish","content":"Both verified files are ready."}),
+                        _ => panic!("Unexpected model request"),
+                    };
+                    let last_message = req["messages"]
+                        .as_array()
+                        .and_then(|messages| messages.last())
+                        .and_then(|message| message["content"].as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    recorded.lock().unwrap().push(last_message);
                     Json(json!({"choices":[{"message":{"content":format!("```nubi-action\n{action}\n```")},"finish_reason":"stop"}]}))
                 }
             }),
@@ -2360,6 +2736,13 @@ mod tests {
             "/chat/completions",
             post(|Json(req): Json<Value>| async move {
                 let messages = req["messages"].as_array().unwrap();
+                let first = messages.first().and_then(|m| m["content"].as_str()).unwrap_or_default();
+                if first.starts_with("You interpret a request") {
+                    return Json(json!({"choices":[{"message":{"content":r#"{"work":true,"domain":"files","objective":"save ok.md","requirements":[{"id":"f","code":"write_file","detail":"ok.md"}]}"#},"finish_reason":"stop"}]}));
+                }
+                if first.starts_with("You plan tool use") {
+                    return Json(json!({"choices":[{"message":{"content":r#"{"steps":[{"action":"write_file","purpose":"Save ok.md","satisfies":["f"]}]}"#},"finish_reason":"stop"}]}));
+                }
                 let last = messages.last().unwrap()["content"].as_str().unwrap();
                 let reply = match messages.len() {
                     1 => "Done".to_owned(),

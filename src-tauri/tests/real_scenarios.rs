@@ -1,7 +1,7 @@
 // Copyright 2026 Nubi Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! End-to-end integration tests exercising the 9 user-mandated Nubi scenarios
+//! End-to-end integration tests exercising the 10 user-mandated Nubi scenarios
 //! against real SQLite storage, real confined workspaces, real policy gates,
 //! real local HTTP fixtures, and real OpenAI-compatible wire turns.
 
@@ -17,7 +17,16 @@ use tokio::sync::Notify;
 
 fn init_env() {
     std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
-    std::env::set_var("NUBI_TERMINAL_NO_SANDBOX", "1");
+}
+
+/// Panic-safe guard so persistent Node/Chromium browser workers never block
+/// Tokio's `Runtime::drop` waiting on blocking stdout `ReadFile()` on Windows.
+struct BrowserWorkerGuard;
+
+impl Drop for BrowserWorkerGuard {
+    fn drop(&mut self) {
+        nubi_lib::shutdown_browser_workers_sync();
+    }
 }
 
 async fn start_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
@@ -45,7 +54,11 @@ fn configure_lm_studio(core: &NubiCore, base_url: &str) {
     core.db.update_provider_health("lm-studio", "ready").unwrap();
 }
 
-fn create_test_agent(core: &NubiCore, autonomy: &str, tools: Vec<&str>) -> nubi_lib::models::AgentProfile {
+fn create_test_agent(
+    core: &NubiCore,
+    autonomy: &str,
+    tools: Vec<&str>,
+) -> nubi_lib::models::AgentProfile {
     core.db
         .create_agent(
             CreateAgentInput {
@@ -100,9 +113,40 @@ fn text_reply(text: &str) -> Json<Value> {
     }))
 }
 
+fn first_system(req: &Value) -> &str {
+    req["messages"][0]["content"].as_str().unwrap_or_default()
+}
+
+fn is_extractor(req: &Value) -> bool {
+    let serialized = serde_json::to_string(&req["messages"]).unwrap_or_default();
+    serialized.contains("You extract structured memory")
+        || serialized.contains("extract structured memory")
+        || serialized.contains("Extract durable facts")
+}
+
+fn maybe_coordinator_or_extractor(
+    req: &Value,
+    intention_json: &Value,
+    plan_json: &Value,
+) -> Option<Json<Value>> {
+    if is_extractor(req) {
+        return Some(text_reply(r#"{"facts":[]}"#));
+    }
+    let sys = first_system(req);
+    if sys.starts_with("You interpret a request") {
+        return Some(text_reply(&intention_json.to_string()));
+    }
+    if sys.starts_with("You plan tool use") {
+        return Some(text_reply(&plan_json.to_string()));
+    }
+    None
+}
+
 #[tokio::test]
 async fn scenario_1_research_free_ai_apis_and_save_verified_report() {
     init_env();
+    let _browser_guard = BrowserWorkerGuard;
+
     let html_fixture = r#"<!doctype html>
 <html>
   <head><title>Comparativo de APIs de IA Gratuitas</title></head>
@@ -132,17 +176,37 @@ async fn scenario_1_research_free_ai_apis_and_save_verified_report() {
     let step_idx = Arc::new(Mutex::new(0usize));
     let step_idx_srv = step_idx.clone();
     let nav_url = target_url.clone();
+    let int_url = target_url.clone();
     let (llm_url, llm_srv) = start_server(Router::new().route(
         "/chat/completions",
-        post(move |Json(_req): Json<Value>| {
-            let i = {
-                let mut g = step_idx_srv.lock().unwrap();
-                let cur = *g;
-                *g += 1;
-                cur
-            };
+        post(move |Json(req): Json<Value>| {
+            let intention_json = json!({
+                "work": true,
+                "domain": "research",
+                "objective": "Pesquisar APIs gratuitas e salvar relatório",
+                "requirements": [
+                    { "id": "w1", "code": "web_source", "detail": int_url },
+                    { "id": "f1", "code": "write_file", "detail": "relatorio_apis_gratuitas.md" }
+                ]
+            });
+            let plan_json = json!({
+                "steps": [
+                    { "action": "intelligent_navigate", "purpose": "Ler fonte oficial", "satisfies": ["w1"] },
+                    { "action": "write_file", "purpose": "Salvar relatório", "satisfies": ["f1"] }
+                ]
+            });
             let nav_url = nav_url.clone();
+            let step_idx_srv = step_idx_srv.clone();
             async move {
+                if let Some(reply) = maybe_coordinator_or_extractor(&req, &intention_json, &plan_json) {
+                    return reply;
+                }
+                let i = {
+                    let mut g = step_idx_srv.lock().unwrap();
+                    let cur = *g;
+                    *g += 1;
+                    cur
+                };
                 match i {
                     0 => action_reply(json!({
                         "action": "intelligent_navigate",
@@ -181,6 +245,7 @@ async fn scenario_1_research_free_ai_apis_and_save_verified_report() {
         .await
         .unwrap();
 
+    nubi_lib::shutdown_browser_workers().await;
     site_srv.abort();
     llm_srv.abort();
 
@@ -212,14 +277,33 @@ async fn scenario_2_organize_folder_files_with_authorization() {
     let step_idx_srv = step_idx.clone();
     let (llm_url, llm_srv) = start_server(Router::new().route(
         "/chat/completions",
-        post(move |Json(_req): Json<Value>| {
-            let i = {
-                let mut g = step_idx_srv.lock().unwrap();
-                let cur = *g;
-                *g += 1;
-                cur
-            };
+        post(move |Json(req): Json<Value>| {
+            let intention_json = json!({
+                "work": true,
+                "domain": "files",
+                "objective": "Organizar nota.txt em organizados/nota.txt",
+                "requirements": [
+                    { "id": "d1", "code": "create_dir", "detail": "organizados" },
+                    { "id": "m1", "code": "move_file", "detail": "bagunca/nota.txt -> organizados/nota.txt" }
+                ]
+            });
+            let plan_json = json!({
+                "steps": [
+                    { "action": "create_dir", "purpose": "Criar pasta organizados", "satisfies": ["d1"] },
+                    { "action": "move_file", "purpose": "Mover nota.txt", "satisfies": ["m1"] }
+                ]
+            });
+            let step_idx_srv = step_idx_srv.clone();
             async move {
+                if let Some(reply) = maybe_coordinator_or_extractor(&req, &intention_json, &plan_json) {
+                    return reply;
+                }
+                let i = {
+                    let mut g = step_idx_srv.lock().unwrap();
+                    let cur = *g;
+                    *g += 1;
+                    cur
+                };
                 match i {
                     0 => action_reply(json!({ "action": "create_dir", "path": "organizados" })),
                     1 => action_reply(json!({
@@ -263,9 +347,9 @@ async fn scenario_2_organize_folder_files_with_authorization() {
             .await
     });
 
-    // Wait for pending permission request for move_file
+    // Wait for pending permission request for move_file (longer window for Windows CI)
     let mut approved_any = false;
-    for _ in 0..80 {
+    for _ in 0..200 {
         let perms = core.db.list_permission_requests().unwrap();
         if let Some(req) = perms.iter().find(|p| p.status == "pending" && p.scope.contains("move_file")) {
             assert!(
@@ -280,7 +364,7 @@ async fn scenario_2_organize_folder_files_with_authorization() {
     }
     assert!(approved_any, "move_file must require user authorization in balanced mode");
 
-    let _ = tokio::time::timeout(Duration::from_secs(10), turn)
+    let _ = tokio::time::timeout(Duration::from_secs(20), turn)
         .await
         .expect("turn completes after approval")
         .expect("join ok")
@@ -303,18 +387,35 @@ async fn scenario_3_terminal_command_verifies_stdout_and_exit_code() {
     let step_idx_srv = step_idx.clone();
     let (llm_url, llm_srv) = start_server(Router::new().route(
         "/chat/completions",
-        post(move |Json(_req): Json<Value>| {
-            let i = {
-                let mut g = step_idx_srv.lock().unwrap();
-                let cur = *g;
-                *g += 1;
-                cur
-            };
+        post(move |Json(req): Json<Value>| {
+            let intention_json = json!({
+                "work": true,
+                "domain": "coding",
+                "objective": "Executar echo nubi-real-check-ok",
+                "requirements": [
+                    { "id": "c1", "code": "run_command", "detail": "echo nubi-real-check-ok" }
+                ]
+            });
+            let plan_json = json!({
+                "steps": [
+                    { "action": "run_command", "purpose": "Executar comando no terminal", "satisfies": ["c1"] }
+                ]
+            });
+            let step_idx_srv = step_idx_srv.clone();
             async move {
+                if let Some(reply) = maybe_coordinator_or_extractor(&req, &intention_json, &plan_json) {
+                    return reply;
+                }
+                let i = {
+                    let mut g = step_idx_srv.lock().unwrap();
+                    let cur = *g;
+                    *g += 1;
+                    cur
+                };
                 match i {
                     0 => action_reply(json!({
                         "action": "run_command",
-                        "command": "printf 'nubi-real-check-ok'"
+                        "command": "echo nubi-real-check-ok"
                     })),
                     _ => action_reply(json!({
                         "action": "finish",
@@ -332,9 +433,12 @@ async fn scenario_3_terminal_command_verifies_stdout_and_exit_code() {
     let agent = create_test_agent(&core, "autonomous", vec!["terminal_exec"]);
     let room = create_test_room(&core, &agent.id, "Executar comando no terminal");
 
-    core.send_room_message(&room.id, "Execute o comando printf 'nubi-real-check-ok' no terminal e confirme o resultado.")
-        .await
-        .unwrap();
+    core.send_room_message(
+        &room.id,
+        "Execute o comando echo nubi-real-check-ok no terminal e confirme o resultado.",
+    )
+    .await
+    .unwrap();
     llm_srv.abort();
 
     let messages = core.db.list_messages(&room.id).unwrap();
@@ -356,7 +460,9 @@ async fn scenario_3_terminal_command_verifies_stdout_and_exit_code() {
         "expected real command stdout in terminal_logs, got: {logs}"
     );
     assert!(
-        messages.iter().any(|m| m.sender_kind == "agent" && m.content.contains("nubi-real-check-ok")),
+        messages
+            .iter()
+            .any(|m| m.sender_kind == "agent" && m.content.contains("nubi-real-check-ok")),
         "expected final verified reply confirming stdout"
     );
 }
@@ -369,9 +475,22 @@ async fn scenario_4_learn_preference_and_recover_in_new_session() {
     let (llm_url, llm_srv) = start_server(Router::new().route(
         "/chat/completions",
         post(move |Json(req): Json<Value>| {
-            let serialized = serde_json::to_string(&req["messages"]).unwrap();
-            cap_srv.lock().unwrap().push(serialized);
-            async move { text_reply("Anotado! Vou seguir sua preferência.") }
+            let intention_json = json!({
+                "work": false,
+                "domain": "general",
+                "objective": "Conversa sobre preferência",
+                "requirements": []
+            });
+            let plan_json = json!({ "steps": [] });
+            let cap_srv = cap_srv.clone();
+            async move {
+                if let Some(reply) = maybe_coordinator_or_extractor(&req, &intention_json, &plan_json) {
+                    return reply;
+                }
+                let serialized = serde_json::to_string(&req["messages"]).unwrap();
+                cap_srv.lock().unwrap().push(serialized);
+                text_reply("Anotado! Vou seguir sua preferência.")
+            }
         }),
     ))
     .await;
@@ -379,7 +498,6 @@ async fn scenario_4_learn_preference_and_recover_in_new_session() {
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = tmp.path().to_path_buf();
 
-    // Session 1: teach preference in natural language
     {
         let core1 = NubiCore::initialize(data_dir.clone()).unwrap();
         configure_lm_studio(&core1, &llm_url);
@@ -394,7 +512,6 @@ async fn scenario_4_learn_preference_and_recover_in_new_session() {
             .unwrap();
     }
 
-    // Session 2: reopen SQLite & NubiCore from scratch
     {
         let core2 = NubiCore::initialize(data_dir).unwrap();
         configure_lm_studio(&core2, &llm_url);
@@ -424,7 +541,18 @@ async fn scenario_5_create_and_run_routine() {
     init_env();
     let (llm_url, llm_srv) = start_server(Router::new().route(
         "/chat/completions",
-        post(|Json(_req): Json<Value>| async move {
+        post(|Json(req): Json<Value>| async move {
+            let intention_json = json!({
+                "work": false,
+                "domain": "routines",
+                "objective": "Resumo matinal",
+                "requirements": []
+            });
+            if let Some(reply) =
+                maybe_coordinator_or_extractor(&req, &intention_json, &json!({ "steps": [] }))
+            {
+                return reply;
+            }
             text_reply("Resumo diário executado com sucesso.")
         }),
     ))
@@ -474,6 +602,8 @@ async fn scenario_6_recover_paused_task_without_repeating_verified_receipt() {
     init_env();
     let step1_calls = Arc::new(Mutex::new(0usize));
     let step1_calls_srv = step1_calls.clone();
+    let interpret_calls = Arc::new(Mutex::new(0usize));
+    let interpret_calls_srv = interpret_calls.clone();
     let paused_gate_entered = Arc::new(Notify::new());
     let paused_gate_entered_srv = paused_gate_entered.clone();
     let step_idx = Arc::new(Mutex::new(0usize));
@@ -482,22 +612,40 @@ async fn scenario_6_recover_paused_task_without_repeating_verified_receipt() {
     let (llm_url, llm_srv) = start_server(Router::new().route(
         "/chat/completions",
         post(move |Json(req): Json<Value>| {
+            let intention_json = json!({
+                "work": true,
+                "domain": "files",
+                "objective": "Criar step1.txt e step2.txt",
+                "requirements": [
+                    { "id": "f1", "code": "write_file", "detail": "step1.txt" },
+                    { "id": "f2", "code": "write_file", "detail": "step2.txt" }
+                ]
+            });
+            let plan_json = json!({
+                "steps": [
+                    { "action": "write_file", "purpose": "Criar step1.txt", "satisfies": ["f1"] },
+                    { "action": "write_file", "purpose": "Criar step2.txt", "satisfies": ["f2"] }
+                ]
+            });
+            let sys = first_system(&req).to_string();
             let prompt_txt = serde_json::to_string(&req["messages"]).unwrap();
-            let is_extractor = prompt_txt.contains("You extract structured memory");
-            let i = if is_extractor {
-                usize::MAX
-            } else {
-                let mut g = step_idx_srv.lock().unwrap();
-                let cur = *g;
-                *g += 1;
-                cur
-            };
             let s1 = step1_calls_srv.clone();
+            let ic = interpret_calls_srv.clone();
             let notify = paused_gate_entered_srv.clone();
+            let step_idx_srv = step_idx_srv.clone();
             async move {
-                if is_extractor {
-                    return text_reply(r#"{"facts":[]}"#);
+                if sys.starts_with("You interpret a request") {
+                    *ic.lock().unwrap() += 1;
                 }
+                if let Some(reply) = maybe_coordinator_or_extractor(&req, &intention_json, &plan_json) {
+                    return reply;
+                }
+                let i = {
+                    let mut g = step_idx_srv.lock().unwrap();
+                    let cur = *g;
+                    *g += 1;
+                    cur
+                };
                 match i {
                     0 => {
                         *s1.lock().unwrap() += 1;
@@ -508,7 +656,6 @@ async fn scenario_6_recover_paused_task_without_repeating_verified_receipt() {
                         }))
                     }
                     1 => {
-                        // Signal test to pause while this request is in flight.
                         notify.notify_one();
                         tokio::time::sleep(Duration::from_millis(800)).await;
                         action_reply(json!({
@@ -518,7 +665,6 @@ async fn scenario_6_recover_paused_task_without_repeating_verified_receipt() {
                         }))
                     }
                     _ => {
-                        // After resume, receipt for step1.txt must already be present in context.
                         if prompt_txt.contains("write_file step1.txt")
                             && !prompt_txt.contains("write_file step2.txt")
                         {
@@ -574,7 +720,6 @@ async fn scenario_6_recover_paused_task_without_repeating_verified_receipt() {
         "expected paused checkpoint: {checkpoints:?}"
     );
 
-    // Resume by roomId
     let _ = dispatch_rpc_command(&core, "resume_goal", json!({ "roomId": room.id }))
         .await
         .unwrap();
@@ -587,6 +732,11 @@ async fn scenario_6_recover_paused_task_without_repeating_verified_receipt() {
         *step1_calls.lock().unwrap(),
         1,
         "step1.txt must not be repeated on resume"
+    );
+    assert_eq!(
+        *interpret_calls.lock().unwrap(),
+        1,
+        "checkpoint must reuse interpreted Intention on resume without redundant LLM calls"
     );
 }
 
@@ -601,17 +751,39 @@ async fn scenario_7_detect_failure_and_try_alternative_strategy() {
     let (llm_url, llm_srv) = start_server(Router::new().route(
         "/chat/completions",
         post(move |Json(req): Json<Value>| {
-            let i = {
-                let mut g = step_idx_srv.lock().unwrap();
-                let cur = *g;
-                *g += 1;
-                cur
-            };
-            let body_txt = serde_json::to_string(&req["messages"]).unwrap();
-            if body_txt.contains("Tool failed") || body_txt.contains("No such file") || body_txt.contains("not found") {
-                *saw_failure_srv.lock().unwrap() = true;
-            }
+            let intention_json = json!({
+                "work": true,
+                "domain": "files",
+                "objective": "Ler nao_existe.txt ou criar alternativa.txt",
+                "requirements": [
+                    { "id": "f1", "code": "write_file", "detail": "alternativa.txt" }
+                ]
+            });
+            let plan_json = json!({
+                "steps": [
+                    { "action": "read_file", "purpose": "Tentar ler arquivo", "satisfies": [] },
+                    { "action": "write_file", "purpose": "Criar alternativa", "satisfies": ["f1"] }
+                ]
+            });
+            let step_idx_srv = step_idx_srv.clone();
+            let saw_failure_srv = saw_failure_srv.clone();
             async move {
+                if let Some(reply) = maybe_coordinator_or_extractor(&req, &intention_json, &plan_json) {
+                    return reply;
+                }
+                let i = {
+                    let mut g = step_idx_srv.lock().unwrap();
+                    let cur = *g;
+                    *g += 1;
+                    cur
+                };
+                let body_txt = serde_json::to_string(&req["messages"]).unwrap();
+                if body_txt.contains("Tool failed")
+                    || body_txt.contains("No such file")
+                    || body_txt.contains("not found")
+                {
+                    *saw_failure_srv.lock().unwrap() = true;
+                }
                 match i {
                     0 => action_reply(json!({ "action": "read_file", "path": "nao_existe.txt" })),
                     1 => action_reply(json!({
@@ -655,13 +827,30 @@ async fn scenario_7_detect_failure_and_try_alternative_strategy() {
 #[tokio::test]
 async fn scenario_8_block_unexecuted_completion_claim() {
     init_env();
-    let call_count = Arc::new(Mutex::new(0usize));
-    let call_count_srv = call_count.clone();
+    let exec_calls = Arc::new(Mutex::new(0usize));
+    let exec_calls_srv = exec_calls.clone();
     let (llm_url, llm_srv) = start_server(Router::new().route(
         "/chat/completions",
-        post(move |Json(_req): Json<Value>| {
-            *call_count_srv.lock().unwrap() += 1;
+        post(move |Json(req): Json<Value>| {
+            let intention_json = json!({
+                "work": true,
+                "domain": "files",
+                "objective": "Salvar relatorio.md",
+                "requirements": [
+                    { "id": "f1", "code": "write_file", "detail": "relatorio.md" }
+                ]
+            });
+            let plan_json = json!({
+                "steps": [
+                    { "action": "write_file", "purpose": "Salvar relatorio.md", "satisfies": ["f1"] }
+                ]
+            });
+            let exec_calls_srv = exec_calls_srv.clone();
             async move {
+                if let Some(reply) = maybe_coordinator_or_extractor(&req, &intention_json, &plan_json) {
+                    return reply;
+                }
+                *exec_calls_srv.lock().unwrap() += 1;
                 text_reply("Pronto! Pesquisei as APIs gratuitas e salvei o arquivo relatorio.md no seu workspace.")
             }
         }),
@@ -686,7 +875,7 @@ async fn scenario_8_block_unexecuted_completion_claim() {
     let ws = Path::new(&agent.workspace_path);
     assert!(!ws.join("relatorio.md").exists(), "file was never created");
     assert!(
-        *call_count.lock().unwrap() > 1,
+        *exec_calls.lock().unwrap() > 1,
         "evidence gate must reject unverified first completion claim and demand execution"
     );
     let agent_text = msgs
@@ -712,10 +901,25 @@ async fn scenario_9_extensive_memory_context_stays_bounded() {
     let (llm_url, llm_srv) = start_server(Router::new().route(
         "/chat/completions",
         post(move |Json(req): Json<Value>| {
-            let serialized = serde_json::to_string(&req["messages"]).unwrap();
-            *size_srv.lock().unwrap() = serialized.chars().count();
-            *prompt_srv.lock().unwrap() = serialized;
-            async move { text_reply("Padrão recuperado com contexto controlado.") }
+            let intention_json = json!({
+                "work": false,
+                "domain": "general",
+                "objective": "Consultar padrão visual salvo",
+                "requirements": []
+            });
+            let size_srv = size_srv.clone();
+            let prompt_srv = prompt_srv.clone();
+            async move {
+                if let Some(reply) =
+                    maybe_coordinator_or_extractor(&req, &intention_json, &json!({ "steps": [] }))
+                {
+                    return reply;
+                }
+                let serialized = serde_json::to_string(&req["messages"]).unwrap();
+                *size_srv.lock().unwrap() = serialized.chars().count();
+                *prompt_srv.lock().unwrap() = serialized;
+                text_reply("Padrão recuperado com contexto controlado.")
+            }
         }),
     ))
     .await;
@@ -726,9 +930,8 @@ async fn scenario_9_extensive_memory_context_stays_bounded() {
     let agent = create_test_agent(&core, "balanced", vec!["recall"]);
     let room = create_test_room(&core, &agent.id, "Memória extensa");
 
-    // Seed > 350,000 characters of unrelated historical noise across 120 memories.
     let filler = "histórico antigo de operação rotineira sem relação com o padrão visual. ";
-    let chunk = filler.repeat(45); // ~3,285 chars each
+    let chunk = filler.repeat(45);
     for i in 0..120 {
         core.db
             .store_memory(
@@ -740,7 +943,6 @@ async fn scenario_9_extensive_memory_context_stays_bounded() {
             )
             .unwrap();
     }
-    // Target needle
     core.db
         .store_memory(
             Some(&agent.id),
@@ -768,5 +970,95 @@ async fn scenario_9_extensive_memory_context_stays_bounded() {
     assert!(
         sent_prompt.contains("nunito-9283"),
         "bounded selective retrieval missed the target memory needle"
+    );
+}
+
+#[tokio::test]
+async fn scenario_10_reject_irrelevant_successful_tool_execution() {
+    init_env();
+    let step_idx = Arc::new(Mutex::new(0usize));
+    let step_idx_srv = step_idx.clone();
+    let (llm_url, llm_srv) = start_server(Router::new().route(
+        "/chat/completions",
+        post(move |Json(req): Json<Value>| {
+            let intention_json = json!({
+                "work": true,
+                "domain": "files",
+                "objective": "Salvar relatorio_final.md e executar echo alvo-correto",
+                "requirements": [
+                    { "id": "f1", "code": "write_file", "detail": "relatorio_final.md" },
+                    { "id": "c1", "code": "run_command", "detail": "echo alvo-correto" }
+                ]
+            });
+            let plan_json = json!({
+                "steps": [
+                    { "action": "write_file", "purpose": "Salvar relatorio_final.md", "satisfies": ["f1"] },
+                    { "action": "run_command", "purpose": "Executar echo alvo-correto", "satisfies": ["c1"] }
+                ]
+            });
+            let step_idx_srv = step_idx_srv.clone();
+            async move {
+                if let Some(reply) = maybe_coordinator_or_extractor(&req, &intention_json, &plan_json) {
+                    return reply;
+                }
+                let i = {
+                    let mut g = step_idx_srv.lock().unwrap();
+                    let cur = *g;
+                    *g += 1;
+                    cur
+                };
+                match i {
+                    0 => action_reply(json!({
+                        "action": "write_file",
+                        "path": "outro.md",
+                        "content": "arquivo irrelevante"
+                    })),
+                    1 => action_reply(json!({
+                        "action": "run_command",
+                        "command": "echo errado"
+                    })),
+                    _ => action_reply(json!({
+                        "action": "finish",
+                        "content": "Pronto! Salvei relatorio_final.md e executei o comando."
+                    })),
+                }
+            }
+        }),
+    ))
+    .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
+    configure_lm_studio(&core, &llm_url);
+    let agent = create_test_agent(&core, "autonomous", vec!["write_file", "terminal_exec"]);
+    let room = create_test_room(&core, &agent.id, "Evidência relevante obrigatória");
+
+    let msgs = core
+        .send_room_message(
+            &room.id,
+            "Salve relatorio_final.md e execute echo alvo-correto no terminal.",
+        )
+        .await
+        .unwrap();
+    llm_srv.abort();
+
+    let ws = Path::new(&agent.workspace_path);
+    assert!(
+        !ws.join("relatorio_final.md").exists(),
+        "requested file was never created"
+    );
+    assert!(
+        !msgs.iter().any(|m| m.sender_kind == "agent"),
+        "irrelevant successful tool executions must NOT authorize completion: {msgs:?}"
+    );
+    let sys_text = msgs
+        .iter()
+        .filter(|m| m.sender_kind == "system")
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        sys_text.contains("relatorio_final.md") || sys_text.contains("without new evidence"),
+        "expected refusal citing missing relevant evidence, got: {sys_text}"
     );
 }

@@ -81,6 +81,9 @@ jobs:
           NUBI_E2E_TOKEN: "nubi_e2e_test_secret_token"
           NUBI_DATA_DIR: ${{ runner.temp }}/nubi-e2e
         run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
           npx playwright install --with-deps chromium
           cargo build --manifest-path src-tauri/Cargo.toml --bin nubi-daemon
           ./src-tauri/target/debug/nubi-daemon > /tmp/nubi-daemon.log 2>&1 &

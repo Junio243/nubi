@@ -3,6 +3,10 @@
 
 pub mod automations;
 pub(crate) mod browser;
+pub use browser::{
+    shutdown_workers as shutdown_browser_workers,
+    shutdown_workers_sync as shutdown_browser_workers_sync,
+};
 mod connectors;
 mod actions;
 mod google;

@@ -18,6 +18,9 @@ use tokio::task::JoinSet;
 pub mod coordinator;
 pub(crate) mod evidence;
 mod goals;
+pub(crate) mod plan;
+#[cfg(test)]
+mod semantic_tests;
 pub(crate) use goals::browser_url_allowed;
 mod recurrence;
 pub mod session;
@@ -1426,9 +1429,14 @@ mod memory_tests {
                             .as_str()
                             .is_some_and(|text| !text.contains("Extract durable facts"))
                     })
-                    && request["messages"][0]["content"]
-                        .as_str()
-                        .is_some_and(|text| !text.contains("extract structured memory"))
+                    && request["messages"][0]["content"].as_str().is_some_and(|text| {
+                        // The coordinator's own interpret/plan calls are not
+                        // conversation turns; counting them here would measure the
+                        // wrong thing.
+                        !text.contains("extract structured memory")
+                            && !text.starts_with("You interpret a request")
+                            && !text.starts_with("You plan tool use")
+                    })
             })
             .cloned()
             .collect();

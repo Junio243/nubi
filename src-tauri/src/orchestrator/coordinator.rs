@@ -181,37 +181,33 @@ fn lexical_score(lower: &str, terms: &[(&str, f32)]) -> f32 {
         .sum()
 }
 
-/// Combines weighted bilingual intent cues with local-embedding cosine similarity
-/// so paraphrases and indirect requests still activate the right domain and helpers.
-fn analyze_intent_semantics(message: &str) -> IntentScores {
+/// Lightweight lexical-only fallback used solely for pre-turn provider hints or
+/// when the configured AI interpreter cannot be reached. Primary interpretation
+/// and planning run through `plan::intention_prompt` + `plan::planning_prompt`.
+fn analyze_intent_fallback(message: &str) -> IntentScores {
     let lower = message.to_lowercase();
-    let query_vec = crate::semantic::local_embedding(&lower);
-    let sim = |prototype: &str| {
-        let p_vec = crate::semantic::local_embedding(prototype);
-        crate::semantic::cosine(&query_vec, &p_vec).max(0.0)
-    };
 
     let mut research = lexical_score(
         &lower,
         &[
-            ("pesquis", 0.55), ("busca", 0.45), ("compar", 0.4), ("preço", 0.4),
-            ("preco", 0.4), ("notícia", 0.4), ("noticia", 0.4), ("search", 0.55),
-            ("research", 0.55), ("compare", 0.4), ("price", 0.4), ("news", 0.4),
+            ("pesquis", 0.55), ("busca", 0.45), ("compar", 0.45), ("preço", 0.45),
+            ("preco", 0.45), ("notícia", 0.45), ("noticia", 0.45), ("search", 0.55),
+            ("research", 0.55), ("compare", 0.45), ("price", 0.45), ("news", 0.45),
             ("site", 0.3), ("link", 0.25), ("fonte", 0.35), ("api gratuita", 0.45),
-            ("free api", 0.45), ("documentação", 0.35), ("documentation", 0.35),
+            ("free api", 0.45), ("documentação", 0.45), ("documentation", 0.45),
         ],
-    ) + 0.45 * sim("pesquisar buscar comparar fontes oficiais preços limites api web search research compare docs");
+    );
 
     let mut files = lexical_score(
         &lower,
         &[
             ("pdf", 0.55), ("arquivo", 0.5), ("pasta", 0.45), ("documento", 0.45),
             ("relatório", 0.45), ("relatorio", 0.45), ("salve", 0.45), ("salvar", 0.45),
-            ("planilha", 0.4), ("mova", 0.4), ("mover", 0.4), ("file", 0.5),
+            ("planilha", 0.45), ("mova", 0.45), ("mover", 0.45), ("file", 0.5),
             ("folder", 0.45), ("document", 0.45), ("report", 0.45), ("save", 0.45),
-            ("export", 0.4), ("move ", 0.4),
+            ("export", 0.45), ("move ", 0.45),
         ],
-    ) + 0.45 * sim("arquivo pasta documento pdf relatório salvar mover organizar arquivos folder file report save move");
+    );
 
     let mut routines = lexical_score(
         &lower,
@@ -220,21 +216,21 @@ fn analyze_intent_semantics(message: &str) -> IntentScores {
             ("agendar", 0.55), ("lembrete", 0.5), ("semanal", 0.45), ("every day", 0.65),
             ("daily", 0.55), ("schedule", 0.55), ("routine", 0.55), ("remind", 0.5),
             ("automação", 0.55), ("automacao", 0.55), ("automation", 0.55),
-            ("toda manhã", 0.55), ("every morning", 0.55), ("monitor", 0.4),
+            ("toda manhã", 0.55), ("every morning", 0.55), ("monitor", 0.45),
         ],
-    ) + 0.45 * sim("todos os dias rotina agendar lembrete automação semanal daily schedule routine remind monitor");
+    );
 
     let mut coding = lexical_score(
         &lower,
         &[
             ("código", 0.55), ("codigo", 0.55), ("script", 0.5), ("bug", 0.55),
-            ("erro", 0.35), ("terminal", 0.5), ("comando", 0.45), ("programa", 0.4),
-            ("app", 0.25), ("code", 0.55), ("debug", 0.55), ("run ", 0.35),
+            ("erro", 0.35), ("terminal", 0.5), ("comando", 0.45), ("programa", 0.45),
+            ("app", 0.25), ("code", 0.55), ("debug", 0.55), ("run ", 0.45),
             ("node ", 0.45), ("python", 0.5), ("cargo", 0.5), ("npm ", 0.45),
-            ("github", 0.45), ("branch", 0.45), ("pull request", 0.55), ("teste", 0.35),
-            ("test", 0.35),
+            ("github", 0.45), ("branch", 0.45), ("pull request", 0.55), ("teste", 0.45),
+            ("test", 0.45),
         ],
-    ) + 0.45 * sim("código script bug terminal comando python node rust testes github code debug command tests");
+    );
     if lower
         .split_whitespace()
         .any(|w| w.trim_matches(|c: char| !c.is_alphanumeric()) == "pr")
@@ -245,24 +241,23 @@ fn analyze_intent_semantics(message: &str) -> IntentScores {
     let mut writing = lexical_score(
         &lower,
         &[
-            ("escrev", 0.5), ("texto", 0.4), ("e-mail", 0.55), ("email", 0.55),
+            ("escrev", 0.5), ("texto", 0.45), ("e-mail", 0.55), ("email", 0.55),
             ("gmail", 0.5), ("mensagem", 0.45), ("post", 0.35), ("roteiro", 0.45),
-            ("resumo", 0.4), ("telegram", 0.45), ("discord", 0.45), ("write", 0.5),
-            ("draft", 0.55), ("summary", 0.4), ("message", 0.45), ("rascunho", 0.5),
+            ("resumo", 0.45), ("telegram", 0.45), ("discord", 0.45), ("write", 0.5),
+            ("draft", 0.55), ("summary", 0.45), ("message", 0.45), ("rascunho", 0.5),
         ],
-    ) + 0.45 * sim("escrever email rascunho mensagem resumo texto carta write draft email message summary");
+    );
 
     let mut planning = lexical_score(
         &lower,
         &[
             ("organiz", 0.5), ("planej", 0.55), ("semana", 0.35), ("dia", 0.15),
-            ("viagem", 0.45), ("estud", 0.4), ("meta", 0.45), ("prioridade", 0.5),
+            ("viagem", 0.45), ("estud", 0.45), ("meta", 0.45), ("prioridade", 0.5),
             ("plan", 0.45), ("organize", 0.5), ("week", 0.35), ("trip", 0.45),
-            ("study", 0.4),
+            ("study", 0.45),
         ],
-    ) + 0.45 * sim("organizar planejar prioridades semana viagem estudar meta plan organize priorities trip study");
+    );
 
-    // Suppress casual greetings from falsely firing domains via loose embedding overlap.
     if lower.split_whitespace().count() <= 5
         && ["oi ", "olá", "ola", "tudo bem", "bom dia", "boa tarde", "boa noite", "hello", "hi ", "hey"]
             .iter()
@@ -292,10 +287,220 @@ fn analyze_intent_semantics(message: &str) -> IntentScores {
     }
 }
 
-/// Maps an everyday PT-BR or EN request to capabilities, provider purpose,
-/// initial plan steps, and up to 2 specialist mini-helpers ("Nubinhos").
+fn default_steps_for_domain(domain: &str) -> Vec<PlanStep> {
+    let step = |id: &str, pt: &str, en: &str| PlanStep {
+        id: id.into(),
+        label_pt: pt.into(),
+        label_en: en.into(),
+        status: "pending".into(),
+        detail: String::new(),
+    };
+    match domain {
+        "research" => vec![
+            step("search", "Buscar fontes oficiais", "Search official sources"),
+            step("compare", "Conferir limites e detalhes", "Verify limits and details"),
+            step("report", "Salvar relatório", "Save report"),
+        ],
+        "coding" => vec![
+            step("inspect", "Ler arquivos do projeto", "Inspect project files"),
+            step("edit", "Implementar e executar", "Implement and run"),
+            step("verify", "Conferir testes e resultado", "Verify checks and output"),
+        ],
+        "files" | "writing" => vec![
+            step("draft", "Estruturar conteúdo", "Outline content"),
+            step("write", "Preparar arquivo ou texto", "Prepare file or draft"),
+            step("check", "Revisar e disponibilizar", "Review and deliver"),
+        ],
+        "routines" | "planning" => vec![
+            step("understand", "Entender objetivo e horário", "Understand goal and schedule"),
+            step("prepare", "Montar plano ou rotina", "Build plan or routine"),
+            step("confirm", "Confirmar ativação com você", "Confirm activation with you"),
+        ],
+        _ => vec![
+            step("listen", "Entender seu pedido", "Understand your request"),
+            step("coordinate", "Coordenar o melhor caminho", "Coordinate the best path"),
+            step("deliver", "Entregar resposta pronta", "Deliver finished answer"),
+        ],
+    }
+}
+
+fn headline_and_state(domain: &str, helpers: &[HelperSpec]) -> (String, String, &'static str) {
+    let (headline_pt, headline_en) = if helpers.len() > 1 {
+        let names = format!("{} e {}", helpers[0].name, helpers[1].name);
+        let names_en = format!("{} & {}", helpers[0].name, helpers[1].name);
+        (
+            format!("Coordenando {names} para você"),
+            format!("Coordinating {names_en} for you"),
+        )
+    } else {
+        match domain {
+            "research" => ("Pesquisando fontes confiáveis".into(), "Researching reliable sources".into()),
+            "files" => ("Preparando seus arquivos e documentos".into(), "Preparing your files and documents".into()),
+            "routines" => ("Organizando sua rotina automática".into(), "Setting up your routine".into()),
+            "coding" => ("Cuidando do código e da execução".into(), "Handling code and execution".into()),
+            "writing" => ("Escrevendo com carinho e clareza".into(), "Drafting with warmth and clarity".into()),
+            "planning" => ("Planejando os melhores passos".into(), "Planning your next steps".into()),
+            _ => ("Pensando com você".into(), "Thinking with you".into()),
+        }
+    };
+    let companion_state = if helpers.len() > 1 {
+        "collaborating"
+    } else {
+        match domain {
+            "research" => "researching",
+            "coding" => "coding",
+            "planning" | "routines" => "thinking",
+            _ => "idle",
+        }
+    };
+    (headline_pt, headline_en, companion_state)
+}
+
+/// Primary AI-driven coordinator plan builder backed by `plan::Intention` and
+/// optionally a validated `plan::Plan`.
+pub(crate) fn plan_from_intention(
+    intention: &super::plan::Intention,
+    ai_plan: Option<&super::plan::Plan>,
+) -> CoordinationPlan {
+    let mut capabilities = Vec::new();
+    let mut helpers = Vec::new();
+
+    match intention.domain.as_str() {
+        "research" => {
+            push_unique_cap(&mut capabilities, "web");
+            push_unique_helper(&mut helpers, helper_lumi());
+        }
+        "files" => {
+            push_unique_cap(&mut capabilities, "files");
+            push_unique_helper(&mut helpers, helper_pip());
+        }
+        "routines" => {
+            push_unique_cap(&mut capabilities, "routines");
+            push_unique_helper(&mut helpers, helper_orbit());
+        }
+        "coding" => {
+            push_unique_cap(&mut capabilities, "code");
+            push_unique_helper(&mut helpers, helper_byte());
+        }
+        "writing" => {
+            push_unique_cap(&mut capabilities, "writing");
+            push_unique_helper(&mut helpers, helper_mia());
+        }
+        "planning" => {
+            push_unique_cap(&mut capabilities, "planning");
+            push_unique_helper(&mut helpers, helper_nubi());
+        }
+        _ => {}
+    }
+
+    for req in &intention.requirements {
+        match req.kind {
+            super::plan::RequirementKind::WebSource
+            | super::plan::RequirementKind::BrowserAction => {
+                push_unique_cap(&mut capabilities, "web");
+                push_unique_helper(&mut helpers, helper_lumi());
+            }
+            super::plan::RequirementKind::FileWritten
+            | super::plan::RequirementKind::PdfCreated
+            | super::plan::RequirementKind::FileMoved
+            | super::plan::RequirementKind::DirCreated
+            | super::plan::RequirementKind::FileDeleted => {
+                push_unique_cap(&mut capabilities, "files");
+                push_unique_helper(&mut helpers, helper_pip());
+            }
+            super::plan::RequirementKind::CommandRan
+            | super::plan::RequirementKind::GitHubBranch
+            | super::plan::RequirementKind::GitHubPr
+            | super::plan::RequirementKind::GitHubIssue => {
+                push_unique_cap(&mut capabilities, "code");
+                push_unique_helper(&mut helpers, helper_byte());
+            }
+            super::plan::RequirementKind::ScheduleCreated
+            | super::plan::RequirementKind::WorkflowDrafted
+            | super::plan::RequirementKind::CalendarEvent => {
+                push_unique_cap(&mut capabilities, "routines");
+                push_unique_helper(&mut helpers, helper_orbit());
+            }
+            super::plan::RequirementKind::GmailDraft
+            | super::plan::RequirementKind::GmailReply
+            | super::plan::RequirementKind::GmailSend
+            | super::plan::RequirementKind::TelegramSend
+            | super::plan::RequirementKind::DiscordSend => {
+                push_unique_cap(&mut capabilities, "writing");
+                push_unique_helper(&mut helpers, helper_mia());
+            }
+            super::plan::RequirementKind::MemoryRecorded
+            | super::plan::RequirementKind::TeamCreated => {
+                push_unique_cap(&mut capabilities, "memory");
+                push_unique_helper(&mut helpers, helper_nubi());
+            }
+        }
+    }
+
+    if capabilities.is_empty() {
+        capabilities.push("chat".into());
+        capabilities.push("memory".into());
+        helpers.push(helper_nubi());
+    }
+
+    let final_domain = if VALID_DOMAIN_LIST.contains(&intention.domain.as_str()) {
+        intention.domain.as_str()
+    } else {
+        "general"
+    };
+    let purpose = if final_domain == "coding" || capabilities.iter().any(|c| c == "code") {
+        "coding_tools"
+    } else if final_domain == "writing" || capabilities.iter().any(|c| c == "writing") {
+        "creative"
+    } else {
+        "daily_fast"
+    };
+    let (headline_pt, headline_en, companion_state) = headline_and_state(final_domain, &helpers);
+
+    let steps = match ai_plan {
+        Some(plan) if !plan.steps.is_empty() => plan
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let label = if s.purpose.trim().is_empty() {
+                    s.action.clone()
+                } else {
+                    s.purpose.clone()
+                };
+                PlanStep {
+                    id: format!("step-{}", i + 1),
+                    label_pt: label.clone(),
+                    label_en: label,
+                    status: "pending".into(),
+                    detail: s.action.clone(),
+                }
+            })
+            .collect(),
+        _ => default_steps_for_domain(final_domain),
+    };
+
+    CoordinationPlan {
+        domain: final_domain.into(),
+        purpose: purpose.into(),
+        companion_state: companion_state.into(),
+        headline_pt,
+        headline_en,
+        capabilities,
+        helpers,
+        steps,
+    }
+}
+
+const VALID_DOMAIN_LIST: &[&str] = &[
+    "research", "files", "coding", "routines", "writing", "planning", "general",
+];
+
+/// Explicit lightweight fallback for pre-turn provider selection and UI display
+/// before the AI interpreter runs (or when no provider is reachable). Uses no
+/// hash embeddings.
 pub fn plan_request(message: &str) -> CoordinationPlan {
-    let scores = analyze_intent_semantics(message);
+    let scores = analyze_intent_fallback(message);
     const THRESHOLD: f32 = 0.42;
 
     let is_research = scores.research >= THRESHOLD;
@@ -355,70 +560,8 @@ pub fn plan_request(message: &str) -> CoordinationPlan {
         "daily_fast"
     };
 
-    let (headline_pt, headline_en) = if helpers.len() > 1 {
-        let names = format!("{} e {}", helpers[0].name, helpers[1].name);
-        let names_en = format!("{} & {}", helpers[0].name, helpers[1].name);
-        (
-            format!("Coordenando {names} para você"),
-            format!("Coordinating {names_en} for you"),
-        )
-    } else {
-        match final_domain {
-            "research" => ("Pesquisando fontes confiáveis".into(), "Researching reliable sources".into()),
-            "files" => ("Preparando seus arquivos e documentos".into(), "Preparing your files and documents".into()),
-            "routines" => ("Organizando sua rotina automática".into(), "Setting up your routine".into()),
-            "coding" => ("Cuidando do código e da execução".into(), "Handling code and execution".into()),
-            "writing" => ("Escrevendo com carinho e clareza".into(), "Drafting with warmth and clarity".into()),
-            "planning" => ("Planejando os melhores passos".into(), "Planning your next steps".into()),
-            _ => ("Pensando com você".into(), "Thinking with you".into()),
-        }
-    };
-
-    let companion_state = if helpers.len() > 1 {
-        "collaborating"
-    } else {
-        match final_domain {
-            "research" => "researching",
-            "coding" => "coding",
-            "planning" | "routines" => "thinking",
-            _ => "idle",
-        }
-    };
-
-    let step = |id: &str, pt: &str, en: &str| PlanStep {
-        id: id.into(),
-        label_pt: pt.into(),
-        label_en: en.into(),
-        status: "pending".into(),
-        detail: String::new(),
-    };
-    let steps = match final_domain {
-        "research" => vec![
-            step("search", "Buscar fontes oficiais", "Search official sources"),
-            step("compare", "Conferir limites e detalhes", "Verify limits and details"),
-            step("report", "Salvar relatório", "Save report"),
-        ],
-        "coding" => vec![
-            step("inspect", "Ler arquivos do projeto", "Inspect project files"),
-            step("edit", "Implementar e executar", "Implement and run"),
-            step("verify", "Conferir testes e resultado", "Verify checks and output"),
-        ],
-        "files" | "writing" => vec![
-            step("draft", "Estruturar conteúdo", "Outline content"),
-            step("write", "Preparar arquivo ou texto", "Prepare file or draft"),
-            step("check", "Revisar e disponibilizar", "Review and deliver"),
-        ],
-        "routines" | "planning" => vec![
-            step("understand", "Entender objetivo e horário", "Understand goal and schedule"),
-            step("prepare", "Montar plano ou rotina", "Build plan or routine"),
-            step("confirm", "Confirmar ativação com você", "Confirm activation with you"),
-        ],
-        _ => vec![
-            step("listen", "Entender seu pedido", "Understand your request"),
-            step("coordinate", "Coordenar o melhor caminho", "Coordinate the best path"),
-            step("deliver", "Entregar resposta pronta", "Deliver finished answer"),
-        ],
-    };
+    let (headline_pt, headline_en, companion_state) = headline_and_state(final_domain, &helpers);
+    let steps = default_steps_for_domain(final_domain);
 
     CoordinationPlan {
         domain: final_domain.into(),
@@ -582,6 +725,39 @@ impl NubiCore {
 mod tests {
     use super::*;
     use crate::models::UpdateProviderInput;
+
+    #[test]
+    fn plans_from_ai_intention_and_validated_steps() {
+        let intention = crate::orchestrator::plan::parse_intention(
+            r#"{"work":true,"domain":"research","objective":"Check docs and write summary","requirements":[
+                {"id":"w","code":"web_source","detail":"https://example.org/docs"},
+                {"id":"f","code":"write_file","detail":"summary.md"}]}"#,
+        )
+        .unwrap();
+        let ai_plan = crate::orchestrator::plan::Plan {
+            steps: vec![
+                crate::orchestrator::plan::PlannedStep {
+                    action: "intelligent_navigate".into(),
+                    purpose: "Read official docs".into(),
+                    satisfies: vec!["w".into()],
+                },
+                crate::orchestrator::plan::PlannedStep {
+                    action: "write_file".into(),
+                    purpose: "Save summary.md".into(),
+                    satisfies: vec!["f".into()],
+                },
+            ],
+        };
+        let coord = plan_from_intention(&intention, Some(&ai_plan));
+        assert_eq!(coord.domain, "research");
+        assert_eq!(coord.companion_state, "collaborating");
+        assert_eq!(coord.helpers.len(), 2);
+        assert_eq!(coord.helpers[0].name, "Lumi");
+        assert_eq!(coord.helpers[1].name, "Pip");
+        assert_eq!(coord.steps.len(), 2);
+        assert_eq!(coord.steps[0].label_pt, "Read official docs");
+        assert_eq!(coord.steps[0].detail, "intelligent_navigate");
+    }
 
     #[test]
     fn plans_bilingual_and_multi_capability_requests() {

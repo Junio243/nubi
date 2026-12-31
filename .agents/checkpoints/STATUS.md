@@ -1,22 +1,28 @@
 # Nubi Refactor Checkpoint — Alxia
 
 - **Branch**: `feat/alxia-nubi-core-and-studio-rebuild`
-- **Updated**: 2026-12-31
-- **Status**: Concluído e pronto para revisão via Pull Request (sem merge na `main`).
+- **Updated**: 2026-12-31 (revisão PR #34)
+- **Status**: Correções da revisão implementadas e validadas localmente; enviando para PR #34 e acompanhando CI (sem merge na `main`).
 
 ## Environment
 - OS: Ubuntu 24.04 Linux VM (remote container without Landlock LSM)
-- Toolchain: `rustc`/`cargo` 1.100.0, Node v22.23.5, npm 12.2.2, Playwright 1.66.1 (Chromium v1260), `xvfb-run`, `dpkg-deb`
-- Security audit: `npm audit --omit=dev --audit-level=high` -> **0 vulnerabilities**
-- External LLM CLIs/keys on VM: none installed (`ollama`, `codex`, `claude`, `gemini`, `opencode`, `cursor` absent) — wire protocol compatibility verified via local Axum conformance servers.
+- Toolchain: `rustc`/`cargo` 1.100.0, Node v22.23.5, npm 12.2.2, Playwright 1.66.1 (Chromium v1260), `cargo-audit` 0.23.0
+- Security audit: `cargo audit` -> **0 vulnerabilities** (`zbus` updated `6.9.0 -> 6.11.1`, `RUSTSEC-2026-0740` resolved; 2 allowed unmaintained warnings `chrono`/`fxhash`); `npm audit --omit=dev --audit-level=high` -> **0 vulnerabilities**
+- External LLM CLIs/keys on VM: none installed (`ollama`, `codex`, `claude`, `gemini`, `opencode`, `cursor` absent) — wire protocol & 4-phase coordinator verified via local Axum/Node HTTP conformance servers, NOT live external commercial providers.
 
 ## Phases
 - [x] Investigation, forensic audit, repo/license check (19 repos SPDX verified via `gh api`)
 - [x] Step 0: Environment bootstrap & branch creation
-- [x] Phase 1.1: Evidence verifier (`src-tauri/src/orchestrator/evidence.rs`) + completion gate on all exits
-- [x] Phase 1.2: Semantic coordinator, dynamic plans, confined workspace org tools (`create_dir`, `move_file`, `delete_file`, `plan_steps`), policy rules, multi-provider native tool calling (OpenAI, Anthropic, Gemini)
-- [x] Phase 1.3: Sync automatic memory extraction + SQLite persistence fix, hybrid BM25+cosine retrieval, hard context budgets (6k memory / 5k skills / 1.2k profile), FTS5 acronym/underscore preservation
-- [x] Phase 1.4: Pause/Cancel/Resume (`resume_room_or_id` w/ verified receipts), live browser screenshots/localhost routing, delegation fallback, `upload_workspace_file`
-- [x] Phase 2: 7 audited skills in `.agents/skills/` (incl. `nubi-design-system`) + parse test passing
-- [x] Phase 3: 7 studio bouclé plush WebP renders (`public/plush/*.webp`, 334.6 KB), `PlushSceneStage`, Nunito/Plus Jakarta Sans variable fonts, clean reference sidebar, `NubiHomePanel`, `NubiWorkspacePanel`, `SettingsHubPanel`, `StudioDrawer`, WCAG AA tokens, mobile responsiveness
-- [x] Phase 4: Verification complete — `real_scenarios.rs` **9/9**, `cargo test --lib` **122 passed** (5 container Landlock-only failures documented), Vitest **18/18 (73/73)**, `npm run lint` **0 errors**, `npm run build` **ok**, `browser-acceptance.cjs` **3/3**, Playwright E2E + Axe WCAG **11/11** (0 critical/serious violations light & dark, 0 console errors, 0 horizontal overflow), `Nubi_2.0.0_amd64.deb` **214.18 MiB**, `e2e/installed-linux.sh` **exit 0**, visual screenshot audit verified side-by-side against all 3 reference PNGs.
+- [x] Phase 1.1–1.4: Evidence verifier, memory budgets, FTS5 fixes, pause/cancel/resume, live browser, native multi-provider tool calling
+- [x] Phase 2: 7 audited skills in `.agents/skills/` (incl. `nubi-design-system`)
+- [x] Phase 3: 7 studio bouclé plush WebP renders, `PlushSceneStage`, rebuilt Home/Workspace/Settings/Drawer UI
+- [x] Phase 4 (initial PR #34): Verified locally and opened PR #34
+- [x] Phase 5 (PR #34 review remediation):
+  - Selective PR #33 `plan.rs` integration (4-phase AI interpreter/planner/executor/verifier) + `move_file`/`create_dir`/`delete_file` kinds; removed `local_embedding` hash scoring from `coordinator.rs`; persisted `Intention`/`planned_outline` in `Checkpoint`
+  - Strict subject/target relevance verification for files, URLs/domains/topics, commands, and moves; 0-byte writes rejected; `audit_completion_claims` checks every named file against disk AND receipts
+  - Fixed `RUSTSEC-2026-0740` (`zbus` `6.9.0 -> 6.11.1`)
+  - Fixed Ubuntu CI Playwright failure (AppArmor userns sysctl before E2E step, `worker.cjs` channel fallback + main-frame HTTP status + duplicate `extractCurrent` removal, `goals.rs` error status update on failed navigation)
+  - Fixed Windows Rust test timeout root cause (RAII `BrowserWorkerGuard` + `shutdown_workers_sync` + `reader_task.abort()` + `pending` flag in `browser.rs`, removed `NUBI_TERMINAL_NO_SANDBOX` from `real_scenarios.rs`, cross-platform `echo` in `scenario_3`)
+  - Local validation: `cargo audit` **0 vulns**, `orchestrator::` **62/62**, `integration_flow` **1/1**, `real_scenarios` **10/10**, `--lib` (no sandbox override) **154 pass / 7 Landlock-only fail**, `lint` **0 errors**, Vitest **18/18 (73/73)**, `build` **ok**, `npm audit` **0 vulns**, `browser-acceptance.cjs` **3/3**, Playwright E2E **11/11** (0 axe critical/serious, 0 console errors)
+- [ ] Push commits to PR #34 & monitor CI (`ubuntu-24.04`, `windows-latest`, `macos-latest`, `security`) to all green
+
