@@ -1,0 +1,63 @@
+name: Nubi Live QA (real provider)
+
+# The actual provider is never contacted from a push or pull_request event.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nubi-live-provider-qa
+  cancel-in-progress: false
+
+jobs:
+  live:
+    if: github.repository == 'Junio243/nubi' && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: nubi-live-qa
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nubi-playwright
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - name: Install application dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libxcb1-dev libxrandr-dev
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Build real daemon
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --bin nubi-daemon
+      - name: Enable Chromium user namespaces on ephemeral Ubuntu runner
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Run real-provider acceptance
+        env:
+          NUBI_QA_MODE: live
+          NUBI_LIVE_API_KEY: ${{ secrets.NUBI_LIVE_API_KEY }}
+          NUBI_LIVE_MODEL: ${{ vars.NUBI_LIVE_MODEL }}
+        run: node e2e/live-qa.mjs
+      - name: Upload sanitized evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nubi-live-qa-provider
+          path: |
+            test-results/live-qa/report.json
+            test-results/live-qa/report.md
+          if-no-files-found: warn
+          retention-days: 7

@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      live_qa:
+        description: 'Run real NVIDIA inference (requires protected nubi-live-qa environment)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -123,6 +128,30 @@ jobs:
           name: nubi-screens
           path: test-results/*.png
           retention-days: 7
+
+      - name: Nubi Live QA — offline, real daemon
+        if: matrix.os == 'ubuntu-24.04'
+        timeout-minutes: 10
+        env:
+          NUBI_QA_MODE: offline
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+          node e2e/live-qa.mjs
+
+      - name: Upload offline QA evidence
+        if: always() && matrix.os == 'ubuntu-24.04'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nubi-live-qa-offline
+          path: |
+            test-results/live-qa/report.json
+            test-results/live-qa/report.md
+          if-no-files-found: warn
+          retention-days: 7
+
+  live_qa:
+    if: github.event_name == 'workflow_dispatch' && inputs.live_qa == true && github.repository == 'Junio243/nubi'
+    uses: ./.github/workflows/live-qa.yml
 
   security:
     name: Security & Dependency Audit
