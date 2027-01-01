@@ -536,10 +536,25 @@ impl NubiCore {
             // Only invoke an LLM for background memory extraction when the turn itself
             // succeeded using the room's own explicitly resolved provider (never an
             // unrelated paid provider or after HTTP 402 / failure).
+            let lower_content = content.trim().to_lowercase();
+            let is_command_request = [
+                "execute o comando ",
+                "execute comando ",
+                "executar o comando ",
+                "rode o comando ",
+                "run the command ",
+                "run command ",
+            ]
+            .iter()
+            .any(|p| lower_content.starts_with(p));
             let is_fast_path = goals::local_note(content.trim()).is_some()
                 || goals::local_command(content.trim()).is_some()
                 || recurrence::parse(content.trim()).ok().flatten().is_some();
-            if succeeded_agent_msg.is_some() && !is_fast_path && content.trim().chars().count() >= 24 {
+            if succeeded_agent_msg.is_some()
+                && !is_fast_path
+                && !is_command_request
+                && content.trim().chars().count() >= 24
+            {
                 if let Some(agent_ref) = extraction_agent.as_ref() {
                     if let Ok((prov, _)) = self.resolve_agent_provider(agent_ref) {
                         if prov.enabled && prov.last_status == "ready" {

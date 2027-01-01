@@ -826,6 +826,8 @@ async fn llm_driven_echo_stays_far_below_8941_tokens_and_tracks_goal_usage() {
         .await
         .unwrap();
     assert!(!replies.is_empty());
+    // Wait briefly so any unintended background LLM extraction task would be observed.
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     let llm_calls = calls.load(Ordering::SeqCst);
     assert!(llm_calls <= 3, "expected <= 3 LLM calls, got {llm_calls}");
 
