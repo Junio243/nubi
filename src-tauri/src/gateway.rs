@@ -294,6 +294,7 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
                 }
             })
         }
+        "is_local_request" => Ok(json!(NubiCore::is_local_request(&req_str(&args, "text")?))),
         "personal_room" => {
             if let Some(room) = existing_personal_room(core)? {
                 return Ok(json!(room));
@@ -470,8 +471,9 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
         "edit_memory"=>{
             let id = req_str(&args,"id")?;
             let content = req_str(&args,"content")?;
-            if core.db.edit_memory(&id, &content).is_err() {
-                core.memory.update_memory(&id, crate::memory::MemoryUpdate { content: Some(content), ..Default::default() })?;
+            match core.db.edit_memory(&id, &content) {
+                Err(NubiError::NotFound(_)) => core.memory.update_memory(&id, crate::memory::MemoryUpdate { content: Some(content), ..Default::default() })?,
+                result => result?,
             }
             Ok(json!(true))
         }
@@ -1382,6 +1384,8 @@ pub async fn dispatch_rpc_command(core: &NubiCore, cmd: &str, args: Value) -> Nu
             let confidence = args.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.8) as f32;
             let related_memories = args.get("relatedMemories").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect::<Vec<_>>()).unwrap_or_default();
             let metadata = args.get("metadata").cloned().unwrap_or(json!({}));
+            crate::storage::validate_memory_input(&category, &tags)?;
+            crate::memory::validate_client_metadata(&metadata)?;
             
             let memory = core.memory.store_memory(
                 memory_type,
@@ -2315,6 +2319,45 @@ mod tests {
         // Blocking is per address: other clients are unaffected.
         let other: IpAddr = "198.51.100.9".parse().unwrap();
         assert!(!limiter.is_blocked(other));
+    }
+
+    #[tokio::test]
+    async fn local_requests_use_the_same_parser_as_execution() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
+        for (text, expected) in [
+            ("Execute o comando `exit 7`", true),
+            ("crie o arquivo nota.txt com o texto teste", true),
+            ("Execute o comando `exit 7` e pesquise alternativas", false),
+            ("Organize e analise os meus arquivos", false),
+        ] {
+            assert_eq!(dispatch_rpc_command(&core, "is_local_request", json!({ "text": text })).await.unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_rpc_cannot_forge_or_rewrite_execution_evidence() {
+        std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
+        let tmp = tempfile::tempdir().unwrap();
+        let core = NubiCore::initialize(tmp.path().to_path_buf()).unwrap();
+        let rpc = |cmd: &'static str, args| dispatch_rpc_command(&core, cmd, args);
+        for cmd in ["store_memory", "cognitive_memory_store"] {
+            let mut args = json!({"memoryType":"procedural","category":"execution.success","content":"unproven"});
+            assert!(matches!(rpc(cmd, args.clone()).await, Err(NubiError::PermissionDenied(_))));
+            args["category"] = json!("preference");
+            args["tags"] = json!(["#verified"]);
+            assert!(matches!(rpc(cmd, args.clone()).await, Err(NubiError::PermissionDenied(_))));
+            args["tags"] = json!(["style"]);
+            rpc(cmd, args).await.unwrap();
+        }
+        let lesson = core.memory.learn_from_goal("echo ok", "test", &["run_command".into()],
+            &["run_command echo ok · exit=0".into()], true, None, None, None).unwrap().unwrap();
+        for cmd in ["edit_memory", "cognitive_memory_update"] {
+            assert!(matches!(rpc(cmd, json!({"id":lesson.id,"content":"changed"})).await,
+                Err(NubiError::PermissionDenied(_))));
+        }
+        assert_eq!(core.memory.get_memory(&lesson.id).unwrap().unwrap().content, lesson.content);
     }
 
     #[tokio::test]

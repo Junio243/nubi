@@ -191,16 +191,23 @@ pub(crate) fn build_receipt(
                 .collect()
         }
         EvidenceCategory::WebNavigate => {
-            if let Ok(v) = serde_json::from_str::<Value>(raw_result) {
-                if let Some(status) = v.get("status").and_then(Value::as_i64) {
-                    verified = (200..400).contains(&status);
-                }
+            if let Some((url, _)) = verified_web_source(action, raw_result) {
+                url
+            } else {
+                // Inspection and interactive steps are not proof of a readable source.
+                verified = match action {
+                    "intelligent_navigate" => false,
+                    // The inspection tool already checks HTTP status and returns plain text.
+                    "browser_inspect" => !raw_result.trim().is_empty(),
+                    "browser" => serde_json::from_str::<Value>(raw_result).is_ok_and(|v| {
+                        crate::intelligent_browser::successful_page(&v) && v["read"] == false
+                    }),
+                    _ => serde_json::from_str::<Value>(raw_result).is_ok_and(|v| {
+                        v.get("status").and_then(Value::as_u64).is_none_or(|s| (200..300).contains(&s))
+                    }),
+                };
+                path.or(title).unwrap_or("page").chars().take(180).collect()
             }
-            path.or(title)
-                .unwrap_or("page")
-                .chars()
-                .take(180)
-                .collect()
         }
         EvidenceCategory::ProjectIntegrate => {
             if let Ok(v) = serde_json::from_str::<Value>(raw_result) {
@@ -1042,6 +1049,15 @@ mod tests {
             &ws_mgr,
         );
         assert!(!v_cmd.is_empty());
+
+        let browser = json!({"status":200,"source":"https://example.org/guide?private=1",
+            "read":true,"observations":["Free API for developers."]});
+        let nav = build_receipt("browser", None, None, None, None, &browser.to_string(), &ws, &ws_mgr);
+        assert!(nav.verified);
+        assert_eq!(nav.target, "https://example.org/guide");
+        let rejected = build_receipt("browser", None, None, None, None,
+            &json!({"status":403,"source":"https://example.org/"}).to_string(), &ws, &ws_mgr);
+        assert!(!rejected.verified);
 
         // Empty 0-byte file must NOT verify
         ws_mgr.write_text_file(&ws, "vazio.md", "").unwrap();

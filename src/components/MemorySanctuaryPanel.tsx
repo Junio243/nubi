@@ -325,6 +325,7 @@ export const MemorySanctuaryPanel: React.FC<MemorySanctuaryPanelProps> = ({
                     : mem.category}
                 </span>
                 <div className="nubi2-card-actions">
+                  {!/^(execution\.(success|failure)|procedural\.execution)$/i.test(mem.category.trim()) && (
                   <button
                     type="button"
                     className="btn btn-sm btn-icon btn-plain"
@@ -333,6 +334,7 @@ export const MemorySanctuaryPanel: React.FC<MemorySanctuaryPanelProps> = ({
                   >
                     <Edit3 size={14} />
                   </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-sm btn-icon btn-plain"

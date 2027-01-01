@@ -9,6 +9,17 @@ use std::path::Path;
 use std::sync::Mutex;
 use uuid::Uuid;
 
+pub(crate) fn validate_memory_input(category: &str, tags: &[String]) -> NubiResult<()> {
+    let reserved = |s: &str| {
+        let label = s.trim().trim_start_matches('#').to_ascii_lowercase();
+        matches!(label.as_str(), "execution.success" | "execution.failure" | "procedural.execution" | "verified")
+    };
+    if reserved(category) || tags.iter().any(|tag| reserved(tag)) {
+        return Err(NubiError::PermissionDenied("Execution evidence is managed by Nubi".into()));
+    }
+    Ok(())
+}
+
 pub fn reject_secret(s:&str)->NubiResult<()> {
     let lower=s.to_lowercase();
     if ["bearer ","ghp_","github_pat_","sk-proj-","-----begin private key","password=","password:","senha:","senha é ","senha=","api_key=","token=","token:","token é ","password is "].iter().any(|k|lower.contains(k)){
@@ -1486,6 +1497,7 @@ impl Database {
         tags: Vec<String>,
         importance: i32,
     ) -> NubiResult<MemoryEntry> {
+        validate_memory_input(category, &tags)?;
         reject_secret(content)?;
         if content.trim().is_empty() {
             return Err(NubiError::Validation("Memory content cannot be empty".into()));
@@ -1675,7 +1687,10 @@ impl Database {
         if content.trim().is_empty(){return Err(NubiError::Validation("Empty memory".into()))}
         let mut conn=self.conn.lock().unwrap();
         let tx=conn.transaction()?;
-        if tx.execute("UPDATE memories SET content=?2 WHERE id=?1",params![id,content])?!=1{return Err(NubiError::NotFound("Memory".into()))}
+        let category: String = tx.query_row("SELECT category FROM memories WHERE id=?1", [id], |r| r.get(0))
+            .optional()?.ok_or_else(|| NubiError::NotFound("Memory".into()))?;
+        validate_memory_input(&category, &[])?;
+        tx.execute("UPDATE memories SET content=?2 WHERE id=?1",params![id,content])?;
         tx.execute("UPDATE memories_fts SET content=?2 WHERE memory_id=?1",params![id,content])?;
         tx.commit()?;
         Ok(())

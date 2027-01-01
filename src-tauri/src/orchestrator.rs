@@ -330,6 +330,12 @@ enum ScheduledTaskKind {
 }
 
 impl NubiCore {
+    pub(crate) fn is_local_request(text: &str) -> bool {
+        goals::local_note(text).is_some()
+            || goals::local_command(text).is_some()
+            || recurrence::parse(text).ok().flatten().is_some()
+    }
+
     pub fn initialize(app_data_dir: PathBuf) -> NubiResult<Self> {
         std::fs::create_dir_all(&app_data_dir)?;
         let workspaces = WorkspaceManager::new(&app_data_dir)?;
@@ -547,9 +553,7 @@ impl NubiCore {
             ]
             .iter()
             .any(|p| lower_content.starts_with(p));
-            let is_fast_path = goals::local_note(content.trim()).is_some()
-                || goals::local_command(content.trim()).is_some()
-                || recurrence::parse(content.trim()).ok().flatten().is_some();
+            let is_fast_path = Self::is_local_request(content.trim());
             if succeeded_agent_msg.is_some()
                 && !is_fast_path
                 && !is_command_request

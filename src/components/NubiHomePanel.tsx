@@ -358,7 +358,10 @@ export const NubiHomePanel: React.FC<NubiHomePanelProps> = ({
   const submitPrompt = async (rawText: string) => {
     const clean = rawText.trim();
     if (!clean || sending) return;
-    if (!hasReadyProvider && !isLocalRoutineIntent(clean)) {
+    setSending(true);
+    if (!hasReadyProvider && !isLocalRoutineIntent(clean) &&
+        (attachments.length > 0 || await nubiRpc<boolean>("is_local_request", { text: clean }).catch(() => false) !== true)) {
+      setSending(false);
       setHighlightConnect(true);
       setSendError(
         pt
@@ -378,7 +381,6 @@ export const NubiHomePanel: React.FC<NubiHomePanelProps> = ({
             )
             .join("\n")}`
         : "";
-    setSending(true);
     setSendError("");
     try {
       await onSubmitGoal(`${clean}${attachNote}`);

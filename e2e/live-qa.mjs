@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Real-daemon acceptance. No mocked model responses and no automatic external inference.
 import { sandboxUnavailable } from './sandbox-status.mjs';
+import { isRead } from './read-policy.mjs';
 import { spawn } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile, appendFile } from 'node:fs/promises';
@@ -151,6 +152,7 @@ async function goalRun(prompt, {policy = () => false, ui = false, timeout = 6500
       const messages = (await rpc('list_messages', {roomId: room.id})).filter(m => !messagesBefore.has(m.id));
       const user = messages.some(m => m.senderKind === 'user' && m.content === prompt);
       if (!ui && finished) return true;
+      if (ui && user && ['failed', 'review', 'paused', 'cancelled'].includes(goal?.status)) return true;
       if (ui && user && messages.some(m => m.senderKind === 'agent') &&
         (!goal || ['done', 'failed', 'review', 'paused', 'cancelled'].includes(goal.status))) return true;
       return false;
@@ -237,11 +239,12 @@ async function main() {
       await page.getByRole('button',{name:'Connect Securely'}).click();
       check((await connected).url()===gateway.replace(/^http/,'ws')+'/ws','UI_GATEWAY_MISMATCH');
       await page.getByTestId('sanctuary-welcome').waitFor();
+      if (mode === 'live') await page.locator('.nubi2-home-connect-wrap').waitFor({state:'hidden'});
       return {connected:true, homeVisible:true};
     });
   } else skip('Real React UI connects to isolated daemon','BACKEND_ONLY');
   await scenario('Authorized local file goal, actual bytes and receipt', async () => {
-    const r = await goalRun(`crie o arquivo ${file} com o texto ${marker}`, {policy:q=>fileApproval(q,file,t=>t===marker)});
+    const r = await goalRun(`crie o arquivo ${file} com o texto ${marker}`, {ui:!noUI,policy:q=>fileApproval(q,file,t=>t===marker)});
     check(completed(r),'LOCAL_FILE_GOAL_NOT_COMPLETED');
     const body = await disk(file, marker);
     const ev = receipt(r,'file_write',file);
@@ -311,7 +314,7 @@ async function main() {
       if (!page&&!noUI) throw new Blocked('UI_UNAVAILABLE');
       const prompt=`Abra ${source} com a ferramenta de navegação. Leia a página e salve em ${researchFile} o título, o URL e uma frase explicando a finalidade do domínio. Conclua somente após ler a fonte e verificar o arquivo.`;
       const relevant=t=>/Example Domain/i.test(t)&&t.includes(source)&&/(?:documentation|documenta|illustrative|ilustra|exemplos? (?:de|em|para|na|no))/i.test(t);
-      const r=await goalRun(prompt,{ui:!!page,timeout:240000,policy:q=>(q.scope==='goal.intelligent_navigate'||q.scope==='goal.browser_inspect')&&q.target===source||fileApproval(q,researchFile,relevant)});
+      const r=await goalRun(prompt,{ui:!!page,timeout:240000,policy:q=>isRead(q,source)||fileApproval(q,researchFile,relevant)});
       check(completed(r),'RESEARCH_NOT_COMPLETED');
       check(tokens(r)>0,'RESEARCH_NO_MODEL_TOKENS');
       const body=await disk(researchFile);

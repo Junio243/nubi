@@ -1,5 +1,14 @@
 # Nubi Refactor Checkpoint — Alxia
 
+## 2027-01-01 · PR #34 · Windows x64
+
+- A execução 53078002856 falhou no RustSec e na classificação do sandbox. O commit cf567af passou na [CI 53177989793](https://github.com/Junio243/nubi/actions/runs/53177989793) e no [empacotamento 53177984649](https://github.com/Junio243/nubi/actions/runs/53177984649). O relatório Linux confirma exit 7 sem sucesso verificado.
+- A rodada seguinte protege memórias de execução, usa os mesmos reconhecedores locais no Início e no executor e vincula o recibo de leitura à URL observada. Verificar os checks do HEAD antes de distribuir qualquer candidato. Sem merge ou release.
+- Ambiente de teste local em Windows com perfis temporários. A preferência em português com tabela Markdown foi salva e recuperada após reiniciar o daemon, com NVIDIA Nemotron e o mesmo histórico. O teste não isola a influência do histórico.
+- Reproduzir via `node --test e2e/sandbox-status.test.mjs e2e/read-policy.test.mjs`, `cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets` e `node e2e/live-qa.mjs` após compilar o daemon e instalar o Chromium. Inferência externa é opt-in. Ver DEVELOPMENT_PROGRESS.md.
+
+## Histórico anterior
+
 - **Branch**: `feat/alxia-nubi-core-and-studio-rebuild`
 - **Updated**: 2026-12-31 (rodada 2: memória confiável, colaboração DAG, provedores 4 estados, eficiência, conclusão e Início unificado)
 - **Status**: Rodada 2 implementada e validada localmente; enviando para PR #34, acompanhando CI e disparando instalador candidato Windows x64 (sem merge na `main` nem publicação de release).

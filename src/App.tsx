@@ -415,10 +415,10 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const ensurePersonalRoom = useCallback(async (): Promise<ChatRoom> => {
+  const ensurePersonalRoom = useCallback(async (allowPending = false): Promise<ChatRoom> => {
     if (personalRef.current?.id) return personalRef.current;
     if (personalRoomPromiseRef.current) return personalRoomPromiseRef.current;
-    const req = nubiRpc<ChatRoom>("personal_room").then((room) => {
+    const req = nubiRpc<ChatRoom>("personal_room", allowPending ? { allowPending } : {}).then((room) => {
       if (room && room.id) {
         setPersonal(room);
         personalRef.current = room;
@@ -737,7 +737,7 @@ export const App: React.FC = () => {
     let receiptConfirmed = false;
     let unsubReceipt: (() => void) | null = null;
     try {
-      const room = await ensurePersonalRoom();
+      const room = await ensurePersonalRoom(sendNow && !hasReadyProvider);
       await refreshCoreState();
       if (text && !sendNow) {
         setFirstMessage({ room: room.id, text });

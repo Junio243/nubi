@@ -287,9 +287,7 @@ impl NubiCore {
         let mut effective_agent = self.ensure_personal_capabilities(agent, room_id);
         let is_local_fast_path = depth == 0
             && !teammates.is_empty()
-            && (super::goals::local_note(trigger_query).is_some()
-                || super::goals::local_command(trigger_query).is_some()
-                || super::recurrence::parse(trigger_query).ok().flatten().is_some());
+            && Self::is_local_request(trigger_query);
         let (provider, effective_model) =
             match self.resolve_turn_provider(&effective_agent, &plan) {
                 Ok(resolved) => resolved,

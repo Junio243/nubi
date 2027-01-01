@@ -1,5 +1,14 @@
 # Nubi — diário de engenharia
 
+## 01/01/2027 · PR #34 · sandbox, memória e testes reais
+
+- Em 53078002856 a mensagem de erro de `exit 7` incluía o modo ativo `linux-landlock`. O QA confundia a ocorrência de Landlock com indisponibilidade. A classificação agora examina a recusa do daemon e mantém as verificações do código de saída, do objetivo e da ausência de sucesso aprendido. Atualizados zbus e zbus_macros para 6.12.0 e zbus_utils para 6.3.0. Auditoria sem vulnerabilidades, com avisos de manutenção de chrono e fxhash.
+- [CI de cf567af](https://github.com/Junio243/nubi/actions/runs/53177989793) aprovada nos três sistemas. O QA offline no Linux registrou zero tokens, um arquivo com hash conferido após reinício, recusa sem gravação, saídas 0 e 7 e uma rotina de duas etapas.
+- No Windows, ambos os RPCs de gravação aceitaram uma memória de sucesso inventada antes da correção. Agora categorias e marcações de execução são reservadas, e as lições não podem ser reescritas pelos RPCs de edição. As preferências permanecem editáveis. Seis testes do gateway passaram.
+- O Início barrava comandos e notas locais sem modelo. A nova consulta ao parser do executor liberou o envio. Chrome com daemon e SQLite reais confirmou por cliques a aprovação e recusa de escrita, a execução de echo e a falha de exit 7. Após reiniciar, a sala e o arquivo persistiram. O cliente registrou falhas de conexão enquanto o daemon estava parado.
+- NVIDIA `nvidia/nemotron-3-ultra-550b-a55b` respondeu pelo transporte HTTP real. O primeiro teste de conexão registrou 42 + 69 tokens. A resposta correta a 7 × 8 consumiu 6.367 tokens no objetivo. Armazenar uma preferência explícita e consultá-la após reiniciar consumiu 12.082 e 6.699 tokens. A mesma sala manteve histórico. O valor monetário calculado pelo aplicativo é estimado.
+- A leitura de example.com foi negada pelo QA por usar `goal.browser`. O teste passou a autorizar somente leitura do endereço exato, sem passos extras. Um teste Rust reproduziu o recibo genérico `page` em lugar da URL lida. O painel passa a usar a observação do worker e o recibo usa a fonte validada sem parâmetros. Conferir a execução externa antes de atribuir autonomia de pesquisa ao produto.
+
 ## 31/12/2026 · rodada 2: memória confiável, colaboração real, honestidade de provedores, eficiência, conclusão e Início unificado (PR #34)
 
 Branch: `feat/alxia-nubi-core-and-studio-rebuild` (PR #34, preservando `667ba90` e sem merge na `main` nem publicação de release).

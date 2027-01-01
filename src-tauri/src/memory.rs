@@ -1129,6 +1129,11 @@ impl CognitiveMemoryManager {
 
     /// Update a memory
     pub fn update_memory(&self, id: &str, updates: MemoryUpdate) -> NubiResult<()> {
+        let existing = self.get_memory(id)?.ok_or_else(|| NubiError::NotFound("Memory".into()))?;
+        crate::storage::validate_memory_input(&existing.category, updates.tags.as_deref().unwrap_or_default())?;
+        if let Some(metadata) = &updates.metadata {
+            validate_client_metadata(metadata)?;
+        }
         crate::storage::reject_secret(&updates.content.as_deref().unwrap_or(""))?;
         
         self.db.with_conn(|conn| {
@@ -2325,6 +2330,13 @@ pub struct MemoryUpdate {
     pub supersedes: Option<String>,
     pub related_memories: Option<Vec<String>>,
     pub metadata: Option<Value>,
+}
+
+pub(crate) fn validate_client_metadata(metadata: &Value) -> NubiResult<()> {
+    if ["verified", "success", "evidence", "review"].iter().any(|key| metadata.get(*key).is_some()) {
+        return Err(NubiError::PermissionDenied("Execution and review metadata is managed by Nubi".into()));
+    }
+    Ok(())
 }
 
 /// Initialize the cognitive memory tables in the database

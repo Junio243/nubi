@@ -2200,7 +2200,9 @@ Autonomy: {}. Only the tools below are granted right now:
                         "url": result["source"].as_str().unwrap_or(&target_url),
                         "title": result["title"].as_str().or(d.plan.as_deref()).unwrap_or(&target_url),
                         "tabs": if target_url.is_empty() { json!([]) } else { json!([{ "title": result["title"].as_str().unwrap_or(&target_url), "url": result["source"].as_str().unwrap_or(&target_url) }]) },
-                        "summary": result["text"].as_str().or_else(|| result["content"].as_str()).unwrap_or("").chars().take(1200).collect::<String>(),
+                        "summary": result["observations"].as_array().and_then(|items| items.last())
+                            .and_then(Value::as_str).or_else(|| result["text"].as_str())
+                            .or_else(|| result["content"].as_str()).unwrap_or("").chars().take(1200).collect::<String>(),
                         "results": [],
                         "tables": [],
                         "headings": [],
