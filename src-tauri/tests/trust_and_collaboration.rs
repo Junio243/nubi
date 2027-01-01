@@ -28,7 +28,6 @@ use std::sync::{
 
 fn init_env() {
     std::env::set_var("NUBI_DISABLE_OS_KEYCHAIN", "1");
-    std::env::set_var("NUBI_TERMINAL_NO_SANDBOX", "1");
 }
 
 async fn spawn_mock_http(app: Router) -> (String, tokio::task::JoinHandle<()>) {
@@ -750,7 +749,14 @@ async fn simple_echo_uses_zero_tokens_via_fast_path() {
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0, "direct echo must use 0 LLM calls");
-    assert!(replies.iter().any(|m| m.content.contains("hello-nubi")));
+    assert!(
+        replies.iter().any(|m| m.sender_kind == "agent" && m.content.contains("hello-nubi")),
+        "expected an agent reply containing hello-nubi, got: {replies:#?}"
+    );
+    assert!(
+        !replies.iter().any(|m| m.sender_kind == "system"),
+        "unexpected system error reply during fast-path echo: {replies:#?}"
+    );
     let usage = core.db.get_token_usage_summary().unwrap();
     assert_eq!(usage.total_tokens, 0);
     srv.abort();
@@ -825,13 +831,23 @@ async fn llm_driven_echo_stays_far_below_8941_tokens_and_tracks_goal_usage() {
         .send_room_message(&room.id, "Execute o comando echo nubi-eff-ok e confirme o resultado.")
         .await
         .unwrap();
-    assert!(!replies.is_empty());
+    assert!(
+        replies.iter().any(|m| m.sender_kind == "agent"),
+        "expected an agent reply for llm-driven echo, got: {replies:#?}"
+    );
+    assert!(
+        !replies.iter().any(|m| m.sender_kind == "system"),
+        "unexpected system error reply during llm-driven echo: {replies:#?}"
+    );
     // Wait briefly so any unintended background LLM extraction task would be observed.
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     let llm_calls = calls.load(Ordering::SeqCst);
-    assert!(llm_calls <= 3, "expected <= 3 LLM calls, got {llm_calls}");
-
     let sys_prompts = seen_sys.lock().unwrap().clone();
+    assert!(
+        llm_calls <= 3,
+        "expected <= 3 LLM calls, got {llm_calls}; replies={replies:#?}; seen_sys={sys_prompts:#?}"
+    );
+
     let exec_prompt = sys_prompts.iter().find(|s| s.contains("nubi-action")).unwrap();
     assert!(!exec_prompt.contains("create_pdf"), "ungranted tool leaked into prompt");
 

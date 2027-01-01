@@ -36,6 +36,7 @@ Branch: `feat/alxia-nubi-core-and-studio-rebuild` (PR #34, preservando `667ba90`
 - `node --test e2e/browser-acceptance.cjs`: **3/3 passaram**.
 - Playwright E2E (`CI=1`, `nubi-daemon` limpo em `1429`, `NUBI_TERMINAL_NO_SANDBOX=1`): **13/13 passaram** (12 na execução principal + novo teste `round-2 structural UX` em `4,1s` após ajuste de `advanced-toggle`), incluindo auditorias `@axe-core/playwright` claro/escuro e overflow responsivo.
 - Capturas visuais inspecionadas: `home-mission-hub-1440.png` e `providers-checks-1440.png`.
+- Correção Windows CI (run `53059529603`): adicionado campo explícito `unsandboxed` em `SandboxSetup` (`sandbox.rs`) para substituir re-leituras de `NUBI_TERMINAL_NO_SANDBOX` e permitir `attach`/`attach_pid` quando explicitamente em modo `unsandboxed` (mantendo erro estrito quando confinado). Em `trust_and_collaboration.rs`, removido `NUBI_TERMINAL_NO_SANDBOX=1` de `init_env()` (CI usa Landlock/Seatbelt/Job Object reais) e reforçadas as asserções de resposta do agente nos testes de `echo`. Revalidado localmente: `cargo check --all-targets` (0 erros), `sandbox::tests` (2/2) e suítes integradas (27/27).
 
 ### Limitações honestas
 - Sem chaves/CLIs externas reais de LLM (`ollama`, `codex`, `claude`, `gemini`, `github-copilot` autenticado) nesta VM; fluxos de protocolo, catálogo, HTTP 402/403/429 e `gh` falso foram validados com servidores HTTP locais e script CLI simulado.

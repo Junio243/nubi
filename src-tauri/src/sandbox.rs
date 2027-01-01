@@ -35,6 +35,7 @@ pub(crate) const MAX_STREAM_BYTES: u64 = 1024 * 1024;
 pub(crate) struct SandboxSetup {
     /// Human-readable confinement name, recorded in the audit trail.
     pub mode: &'static str,
+    unsandboxed: bool,
     workspace: PathBuf,
     private_tmp: Option<PathBuf>,
     #[cfg(target_os = "macos")]
@@ -99,6 +100,7 @@ pub(crate) fn prepare(workspace: &Path) -> NubiResult<SandboxSetup> {
     let (workspace, private_tmp) = (workspace.to_path_buf(), make_private_tmp()?);
     let mut setup = SandboxSetup {
         mode: "sanitized-env",
+        unsandboxed: false,
         workspace,
         private_tmp: Some(private_tmp),
         #[cfg(target_os = "macos")]
@@ -108,6 +110,7 @@ pub(crate) fn prepare(workspace: &Path) -> NubiResult<SandboxSetup> {
     };
 
     if sandbox_disabled_by_env() {
+        setup.unsandboxed = true;
         setup.mode = "unsandboxed (NUBI_TERMINAL_NO_SANDBOX=1)";
         return Ok(setup);
     }
@@ -153,7 +156,7 @@ pub(crate) fn configure(cmd: &mut tokio::process::Command, setup: &SandboxSetup)
     }
 
     #[cfg(target_os = "linux")]
-    if !sandbox_disabled_by_env() {
+    if !setup.unsandboxed {
         let workspace = setup.workspace.clone();
         let tmp = setup.private_tmp.clone().unwrap_or_default();
         unsafe {
@@ -167,7 +170,7 @@ pub(crate) fn configure(cmd: &mut tokio::process::Command, setup: &SandboxSetup)
 /// `Some((program, args))` means: spawn `program args… <shell> <shell args…>`.
 pub(crate) fn seatbelt_argv(setup: &SandboxSetup) -> Option<(String, Vec<String>)> {
     #[cfg(target_os = "macos")]
-    if !sandbox_disabled_by_env() {
+    if !setup.unsandboxed {
         return Some((
             "/usr/bin/sandbox-exec".to_string(),
             vec![
@@ -184,6 +187,9 @@ pub(crate) fn seatbelt_argv(setup: &SandboxSetup) -> Option<(String, Vec<String>
 pub(crate) fn attach(setup: &mut SandboxSetup, child: &tokio::process::Child) -> NubiResult<()> {
     #[cfg(target_os = "windows")]
     {
+        if setup.unsandboxed {
+            return Ok(());
+        }
         let assigned = match (setup.job_handle, child.raw_handle()) {
             (Some(job), Some(handle)) => unsafe { windows::assign_process(job, handle as isize) },
             _ => false,
@@ -206,6 +212,9 @@ pub(crate) fn attach(setup: &mut SandboxSetup, child: &tokio::process::Child) ->
 pub(crate) fn attach_pid(setup: &SandboxSetup, pid: u32) -> NubiResult<()> {
     #[cfg(target_os = "windows")]
     {
+        if setup.unsandboxed {
+            return Ok(());
+        }
         let assigned = match setup.job_handle {
             Some(job) => unsafe {
                 let handle = windows::open_process(pid);
@@ -235,7 +244,7 @@ pub(crate) fn attach_pid(setup: &SandboxSetup, pid: u32) -> NubiResult<()> {
 pub(crate) fn apply_child_confinement(setup: &SandboxSetup) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     {
-        if !sandbox_disabled_by_env() {
+        if !setup.unsandboxed {
             let tmp = setup
                 .private_tmp
                 .clone()
@@ -618,12 +627,18 @@ mod tests {
         if !landlock_supported() {
             // Kernel without Landlock: prepare() must refuse, never degrade silently.
             assert!(prepare(dir.path()).is_err());
+            std::env::set_var("NUBI_TERMINAL_NO_SANDBOX", "1");
+            let setup = prepare(dir.path()).unwrap();
+            assert!(setup.unsandboxed);
+            assert!(setup.mode.contains("NUBI_TERMINAL_NO_SANDBOX"));
+            assert!(attach_pid(&setup, std::process::id()).is_ok());
             restore_env(prev_no_sandbox);
             std::env::remove_var("NUBI_TEST_SECRET_LEAK");
             return;
         }
 
         let setup = prepare(dir.path()).expect("sandbox prepare");
+        assert!(!setup.unsandboxed);
         #[cfg(target_os = "macos")]
         assert_eq!(setup.workspace, std::fs::canonicalize(dir.path()).unwrap());
         if cfg!(target_os = "linux") {
@@ -654,7 +669,9 @@ mod tests {
 
         std::env::set_var("NUBI_TERMINAL_NO_SANDBOX", "1");
         let setup = prepare(dir.path()).unwrap();
+        assert!(setup.unsandboxed);
         assert!(setup.mode.contains("NUBI_TERMINAL_NO_SANDBOX"));
+        assert!(attach_pid(&setup, std::process::id()).is_ok());
         restore_env(prev_no_sandbox);
         std::env::remove_var("NUBI_TEST_SECRET_LEAK");
     }
