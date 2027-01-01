@@ -262,6 +262,7 @@ async function main() {
     if (!completed(r) && /landlock|sandbox.*unavailable|sandbox.*not supported/i.test(JSON.stringify([r.goal,r.messages,r.sendError?.detail]))) throw new Blocked('TERMINAL_SANDBOX_UNAVAILABLE');
     check(completed(r)&&receipt(r,'command_exec',cmd)?.exitCode===0,'COMMAND_NOT_VERIFIED');
     const snapshot=await rpc('sanctuary_summary',{roomId:room.id,goalId:r.goal.id});
+    check(snapshot.terminalLines?.some(line=>line.includes('[exit 0]')),'TERMINAL_EXIT_NOT_OBSERVED');
     check(snapshot.terminalLines?.some(line=>line.trim()===marker)||r.messages.some(m=>m.senderKind==='agent'&&m.content.endsWith('Saída:\n'+marker)),'TERMINAL_OUTPUT_MISSING');
     return {exitCode:0, verifiedReceipt:true};
   });
@@ -270,7 +271,9 @@ async function main() {
     const r = await goalRun('Execute o comando `exit 7`',{policy:q=>q.scope==='goal.run_command'&&q.target===cmd});
     if (/landlock|sandbox.*unavailable|sandbox.*not supported/i.test(JSON.stringify([r.goal,r.messages,r.sendError?.detail]))) throw new Blocked('TERMINAL_SANDBOX_UNAVAILABLE');
     check(!completed(r)&&!receipt(r,'command_exec',cmd),'NONZERO_GOAL_VERIFIED');
-    check(/exit[^\d]{0,20}7/i.test(JSON.stringify([r.goal,r.messages])), 'NONZERO_EXIT_NOT_OBSERVED');
+    check(r.goal?.id,'NONZERO_GOAL_NOT_FOUND');
+    const snapshot=await rpc('sanctuary_summary',{roomId:room.id,goalId:r.goal.id});
+    check(snapshot.terminalLines?.some(line=>line.includes('[exit 7]')), 'NONZERO_EXIT_NOT_OBSERVED');
     const mem = await rpc('list_memories',{agentId:agent.id,query:cmd});
     check(!mem.some(m=>m.content.includes(cmd)&&memorySuccess(m)),'FAILED_COMMAND_LEARNED_AS_SUCCESS');
     return {exitCode:7, verifiedSuccess:false};
