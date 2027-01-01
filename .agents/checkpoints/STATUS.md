@@ -2,6 +2,9 @@
 
 ## 2027-01-01 · PR #34 · Windows x64
 
+- Em 2d9070a, a recuperação real levou 12.119 tokens, com dois retornos de terminal, saída 7 não verificada e saída 0 verificada. A pesquisa levou 29.295 tokens e corrigiu a oferta da NVIDIA, mas ainda extrapolou os limites do Gemini. Não considerar a verificação operacional como validação factual.
+- A transmissão ao vivo incluía o marcador privado de diretório mesmo quando o resultado final estava limpo. A correção filtra somente o marcador aleatório da chamada atual e mantém a leitura do diretório. O QA reprova se o marcador aparecer no histórico transmitido.
+
 - A execução 53078002856 falhou no RustSec e na classificação do sandbox. O commit cf567af passou na [CI 53177989793](https://github.com/Junio243/nubi/actions/runs/53177989793) e no [empacotamento 53177984649](https://github.com/Junio243/nubi/actions/runs/53177984649). O relatório Linux confirma exit 7 sem sucesso verificado.
 - A rodada seguinte protege memórias de execução, usa os mesmos reconhecedores locais no Início e no executor e vincula o recibo de leitura à URL observada. Verificar os checks do HEAD antes de distribuir qualquer candidato. Sem merge ou release.
 - No Windows, a segunda verificação de preferência reiniciou o daemon e abriu outra sala vazia com o mesmo agente. NVIDIA Nemotron recuperou corretamente idioma e formato. Também passaram movimentação supervisionada, rotina local, pausa com reinício e projeto integrado por Mia e Byte. O primeiro relatório de pesquisa omitiu a oferta hospedada da NVIDIA, apesar dos recibos. Conferir o texto independentemente dos hashes.

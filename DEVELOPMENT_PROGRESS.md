@@ -1,5 +1,11 @@
 # Nubi — diário de engenharia
 
+### 01/01/2027 · evidências de 2d9070a
+
+O fluxo com NVIDIA Nemotron no Chrome terminou com 38.495 tokens de entrada e 2.919 de saída na contabilização do aplicativo. A recuperação devolveu a falha pedida e depois a saída esperada em duas chamadas aprovadas. A pesquisa abriu [NVIDIA NIM](https://docs.api.nvidia.com/nim/docs/run-anywhere) e [Gemini](https://aistudio.google.com/docs/pricing), gerou um arquivo de SHA-256 `46e6c7f27e0f4cc6e73a9a4bc81f4fd2c3ea8c7a50c4fb4026975b6023d6c5a5` e o releu. A gratuidade para prototipagem foi recuperada, mas a conclusão de tokens ilimitados não tem respaldo. A revisão factual independente continua necessária.
+
+O retorno final da sessão de terminal já separava o diretório de trabalho. A UI recebia os fragmentos brutos antes dessa separação. O teste de aceitação reproduziu `INTERNAL_CWD_MARKER_EXPOSED`. O filtro no canal stdout retém só o possível prefixo do marcador privado entre leituras e não interfere com stderr. O teste adicional cobre todas as divisões do marcador e texto UTF-8 anterior a ele.
+
 ### 01/01/2027 · segunda validação do agente
 
 - Windows, Chrome, SQLite e daemon isolados. Uma preferência declarada sem pedir memorização gerou um recibo de memória. Após reiniciar o processo e abrir outra conversa direta inicialmente vazia, o mesmo agente recuperou português, relatórios curtos e tabelas Markdown. Foram 12.013 e 7.070 tokens por objetivo.

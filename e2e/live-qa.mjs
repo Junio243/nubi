@@ -273,6 +273,7 @@ async function main() {
     check(completed(r)&&receipt(r,'command_exec',cmd)?.exitCode===0,'COMMAND_NOT_VERIFIED');
     const snapshot=await rpc('sanctuary_summary',{roomId:room.id,goalId:r.goal.id});
     check(snapshot.terminalLines?.some(line=>line.includes('[exit 0]')),'TERMINAL_EXIT_NOT_OBSERVED');
+    check(!snapshot.terminalLines.join('').includes('__NUBI_PWD_'),'INTERNAL_CWD_MARKER_EXPOSED');
     check(snapshot.terminalLines?.some(line=>line.trim()===marker)||r.messages.some(m=>m.senderKind==='agent'&&m.content.endsWith('Saída:\n'+marker)),'TERMINAL_OUTPUT_MISSING');
     return {exitCode:0, verifiedReceipt:true};
   });
