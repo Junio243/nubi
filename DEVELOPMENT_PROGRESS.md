@@ -1,5 +1,13 @@
 # Nubi — diário de engenharia
 
+### 01/01/2027 · segunda validação do agente
+
+- Windows, Chrome, SQLite e daemon isolados. Uma preferência declarada sem pedir memorização gerou um recibo de memória. Após reiniciar o processo e abrir outra conversa direta inicialmente vazia, o mesmo agente recuperou português, relatórios curtos e tabelas Markdown. Foram 12.013 e 7.070 tokens por objetivo.
+- O movimento de amostra.txt para Textos/amostra.txt consumiu 11.273 tokens. O teste conferiu duas aprovações, conteúdo do destino e ausência da origem. Uma automação criada e executada pela UI gerou controle.md após aprovação via RPC. Um pedido pausado pela UI persistiu após reinício e foi retomado via RPC com o mesmo ID, nova aprovação e um único recibo verificado.
+- Em 32fbf3c, com perfil isolado e política equilibrada, os especialistas internos Mia e Byte produziram index.html e estilo.css. O coordenador registrou três agentes, duas delegações, integração de dois arquivos e uma referência verificada. O objetivo registrou 15.043 tokens. O total do perfil também inclui subchamadas e outras tarefas.
+- A pesquisa com URLs fornecidas leu NVIDIA e Gemini, gravou e releu apis.md, com 34.892 tokens. A revisão humana do conteúdo detectou uma conclusão incorreta sobre gratuidade. O executor corta observações em 4.000 caracteres. O novo extrator prioriza o conteúdo da página, preserva contexto de preços e sinaliza omissões. Conferir separadamente as afirmações no relatório de cada execução. As duas primeiras sessões com navegador terminaram com arquivo temporário bloqueado durante a limpeza, após gravarem os relatórios. O QA agora repete a limpeza com espera limitada.
+- O teste de recuperação reproduziu um falso negativo na exigência de sucesso de um comando cujo propósito era provocar falha. Para exercícios de recuperação com dois comandos explícitos entre crases, a verificação exige o código não zero solicitado por `exit N` e a execução posterior do segundo comando exato com saída 0. A falha permanece não verificada. As demais exigências continuam obrigatórias.
+
 ## 01/01/2027 · PR #34 · sandbox, memória e testes reais
 
 - Em 53078002856 a mensagem de erro de `exit 7` incluía o modo ativo `linux-landlock`. O QA confundia a ocorrência de Landlock com indisponibilidade. A classificação agora examina a recusa do daemon e mantém as verificações do código de saída, do objetivo e da ausência de sucesso aprendido. Atualizados zbus e zbus_macros para 6.12.0 e zbus_utils para 6.3.0. Auditoria sem vulnerabilidades, com avisos de manutenção de chrono e fxhash.

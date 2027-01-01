@@ -59,6 +59,10 @@ jobs:
           npm test
           npm run build
 
+      - name: Check GitHub CLI installation before timed Windows provider tests
+        if: runner.os == 'Windows'
+        run: gh --version
+
       - name: Rust unit & integration tests
         working-directory: src-tauri
         timeout-minutes: 20

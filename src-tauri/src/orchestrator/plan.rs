@@ -841,6 +841,43 @@ impl Verification {
     }
 }
 
+pub(crate) fn verify_goal(requirements: &[Requirement], c: &super::session::Checkpoint) -> Verification {
+    // A deliberate shell exit in a recovery exercise is an observation, never a
+    // successful command. Require both literal commands in order in this goal.
+    let Some((probe, code, retry)) = recovery_pair(&c.goal) else {
+        return verify(requirements, &c.receipts);
+    };
+    let mut commands = c.verified_receipts.iter().filter(|r|
+        r.category == super::evidence::EvidenceCategory::CommandExec && r.action == "run_command");
+    let observed = commands.any(|r| !r.verified && r.target == probe && r.exit_code == Some(code));
+    let recovered = observed && commands.any(|r| r.verified && r.target == retry && r.exit_code == Some(0));
+    let mut verdict = verify(&requirements.iter().filter(|r| {
+        !(r.kind == RequirementKind::CommandRan && r.detail.as_deref() == Some(probe))
+    }).cloned().collect::<Vec<_>>(), &c.receipts);
+    if !recovered {
+        verdict.missing.push(format!("observe {probe} before a successful {retry}"));
+    }
+    verdict
+}
+
+fn recovery_pair(goal: &str) -> Option<(&str, i64, &str)> {
+    let mut parts = goal.split('`');
+    let intro = parts.next()?;
+    let probe = parts.next()?.trim();
+    let transition = parts.next()?;
+    let retry = parts.next()?.trim();
+    let tail = parts.next()?;
+    let context = fold_diacritics(&format!("{intro} {transition} {tail}").to_lowercase());
+    if parts.next().is_some() || retry.is_empty() || retry.chars().count() > 180
+        || !["recuperacao", "recupere", "recovery", "recover from"].iter().any(|word| context.contains(word))
+        || !["falha", "erro", "fail", "nonzero", "non-zero"].iter().any(|word| context.contains(word))
+    {
+        return None;
+    }
+    let code = probe.strip_prefix("exit ")?.parse::<u8>().ok()?;
+    (code > 0 && probe == format!("exit {code}")).then_some((probe, code.into(), retry))
+}
+
 pub(crate) fn verify(requirements: &[Requirement], receipts: &[String]) -> Verification {
     let missing = requirements
         .iter()
@@ -1400,6 +1437,34 @@ mod tests {
             &["web_source https://docs.example.org/api · API".into()]
         )
         .is_complete());
+    }
+
+    #[test]
+    fn recovery_requires_the_observed_failure_then_the_exact_success() {
+        let req = |id, cmd: &str| Requirement::new(id, RequirementKind::CommandRan, Some(cmd.into()));
+        let requirements = [req("a","exit 7"), req("b","echo recovered")];
+        let mut c = super::super::session::Checkpoint {
+            goal: "Teste recuperação de erro. Rode `exit 7` e após a falha rode `echo recovered`.".into(),
+            receipts: vec!["run_command echo recovered · exit=0".into()],
+            ..Default::default()
+        };
+        let make = |command: &str, code| super::super::evidence::VerifiedReceipt {
+            action:"run_command".into(), category:super::super::evidence::EvidenceCategory::CommandExec,
+            target:command.into(), exit_code:Some(code), verified:code==0,
+            summary:String::new(), verified_at:String::new(), artifact_hash:None
+        };
+        c.verified_receipts.push(make("echo recovered",0));
+        assert!(!verify_goal(&requirements, &c).is_complete());
+        c.verified_receipts.push(make("exit 7",7));
+        assert!(!verify_goal(&requirements, &c).is_complete());
+        c.verified_receipts.reverse();
+        assert!(verify_goal(&requirements, &c).is_complete());
+        assert!(!c.verified_receipts[0].verified);
+        c.verified_receipts[0].exit_code = Some(8);
+        assert!(!verify_goal(&requirements, &c).is_complete());
+        c.verified_receipts[0].exit_code = Some(7);
+        c.goal = "Rode `exit 7` e `echo recovered` com sucesso".into();
+        assert!(!verify_goal(&requirements, &c).is_complete());
     }
 
     #[test]

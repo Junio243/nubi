@@ -156,6 +156,56 @@ fn required(v: &Option<String>) -> NubiResult<&str> {
         .ok_or_else(|| NubiError::Validation("Missing tool argument".into()))
 }
 
+/// Prioritize actual page text over navigation metadata and image bytes.
+fn tool_observation(action: &str, raw: &str) -> String {
+    if action == "intelligent_navigate" {
+        if let Ok(page) = serde_json::from_str::<Value>(raw) {
+            let text = page["mainContent"].as_str().or_else(|| page["main_text"].as_str()).unwrap_or("");
+            let url = page["finalUrl"].as_str().or_else(|| page["url"].as_str()).unwrap_or("");
+            let mut result = format!("URL: {}\nTitle: {}\n", url.chars().take(320).collect::<String>(),
+                page["title"].as_str().unwrap_or("").chars().take(160).collect::<String>());
+            let words: Vec<_> = text.split_whitespace().take(12000).collect();
+            if text.chars().count() <= 3400 {
+                result.push_str(text);
+            } else {
+                result.push_str(&text.chars().take(1550).collect::<String>());
+                // Keep surrounding context, including restrictions and negations.
+                let mut next = 0;
+                for (i, word) in words.iter().enumerate() {
+                    if i < next { continue; }
+                    let key = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+                    if matches!(key.as_str(), "pricing" | "free" | "gratuito" | "grátis" | "limits" | "preços") {
+                        let start = i.saturating_sub(18).max(next);
+                        next = (i + 45).min(words.len());
+                        result.push_str("\n[…] ");
+                        result.push_str(&words[start..next].join(" "));
+                        if result.chars().count() >= 3150 { break; }
+                    }
+                }
+                result.push_str("\n[…] ");
+                result.push_str(&words[words.len().saturating_sub(100)..].join(" "));
+            }
+            return result.chars().take(4000).collect();
+        }
+    }
+    raw.chars().take(4000).collect()
+}
+
+#[test]
+fn navigation_observation_preserves_pricing_after_long_navigation() {
+    let raw = json!({
+        "headings": ["navigation ".repeat(500)],
+        "main_text": format!("{} Free access for prototypes only.", "Overview ".repeat(510)),
+        "finalUrl": "https://example.com/pricing",
+        "screenshotBase64": "unused_image"
+    }).to_string();
+    let observation = tool_observation("intelligent_navigate", &raw);
+    assert!(observation.contains("Free access for prototypes only."));
+    assert!(observation.contains("https://example.com/pricing"));
+    assert!(!observation.contains("unused_image"));
+    assert!(observation.chars().count() <= 4000);
+}
+
 /// Human readable, evidence-backed answer for a command that really ran.
 fn command_report(command: &str, receipt: &str) -> String {
     let parsed: Value = serde_json::from_str(receipt).unwrap_or(Value::Null);
@@ -993,7 +1043,7 @@ Autonomy: {}. Only the tools below are granted right now:
             .any(|r| r.kind == super::plan::RequirementKind::CommandRan);
         if needs_web {
             if let Some(system) = turns.iter_mut().find(|turn| turn.role == "system") {
-                system.content.push_str("\nThe user requested web research. Use intelligent_search with public keywords only, then intelligent_navigate to read relevant primary sources. If an exact source URL is known, open it directly. Search snippets, errors, and previous turns are not evidence. Cite only URLs actually read.");
+                system.content.push_str("\nThe user requested web research. Use intelligent_search with public keywords only, then intelligent_navigate to read relevant primary sources. If an exact source URL is known, open it directly. Search snippets, errors, and previous turns are not evidence. Cite only URLs actually read. Page observations may be excerpts. Never infer that an offer or restriction does not exist from missing text. For each material claim include a short supporting passage from the observed source or mark it unconfirmed.");
             }
         }
         if needs_command {
@@ -1036,7 +1086,7 @@ Autonomy: {}. Only the tools below are granted right now:
         let mut result_hashes: std::collections::HashSet<String> = std::collections::HashSet::new();
         for round in 0..rounds {
             let mut round_novel = false;
-            let missing_before = super::plan::verify(&requirements, &c.receipts)
+            let missing_before = super::plan::verify_goal(&requirements, c)
                 .missing
                 .len();
             compact(&mut turns, c);
@@ -1050,7 +1100,7 @@ Autonomy: {}. Only the tools below are granted right now:
                 || stalls >= 3
                 || consecutive_tool_failures >= 4
             {
-                let verdict = super::plan::verify(&requirements, &c.receipts);
+                let verdict = super::plan::verify_goal(&requirements, c);
                 if !verdict.is_complete() {
                     return Err(NubiError::Validation(format!(
                         "Stopped before the objective was proven. {}",
@@ -1132,7 +1182,7 @@ Autonomy: {}. Only the tools below are granted right now:
             }
             let (visible, actions, bad) = split_action_blocks(&out.content);
             if bad == 0 && actions.is_empty() && !visible.trim().is_empty() {
-                let verdict = super::plan::verify(&requirements, &c.receipts);
+                let verdict = super::plan::verify_goal(&requirements, c);
                 let claim_violations = super::evidence::audit_completion_claims(
                     &visible,
                     &c.verified_receipts,
@@ -1203,7 +1253,7 @@ Autonomy: {}. Only the tools below are granted right now:
                         return Err(NubiError::Cancelled);
                     }
                     if d.action == "finish" {
-                        let verdict = super::plan::verify(&requirements, &c.receipts);
+                        let verdict = super::plan::verify_goal(&requirements, c);
                         let candidate = required(&d.content)?.to_owned();
                         let claim_violations = super::evidence::audit_completion_claims(
                             &candidate,
@@ -1254,7 +1304,7 @@ Autonomy: {}. Only the tools below are granted right now:
                         break;
                     }
                     if round + 1 == rounds || c.calls >= limits.tools {
-                        let verdict = super::plan::verify(&requirements, &c.receipts);
+                        let verdict = super::plan::verify_goal(&requirements, c);
                         if !verdict.is_complete() {
                             return Err(NubiError::Validation(format!(
                                 "Stopped before the objective was proven. {}",
@@ -1277,7 +1327,7 @@ Autonomy: {}. Only the tools below are granted right now:
                     key["plan"] = Value::Null;
                     let fingerprint = format!("{:x}", Sha256::digest(key.to_string().as_bytes()));
                     if !c.seen.insert(fingerprint.clone()) {
-                        let verdict = super::plan::verify(&requirements, &c.receipts);
+                        let verdict = super::plan::verify_goal(&requirements, c);
                         if verdict.is_complete() && evidence && consecutive_tool_failures == 0 {
                             dup_when_complete += 1;
                             if dup_when_complete >= 2 {
@@ -1356,6 +1406,15 @@ Autonomy: {}. Only the tools below are granted right now:
                     }
                     match result {
                         Ok(v) if d.action == "run_command" && !command_succeeded(&v) => {
+                            // Preserve failed attempts for ordered recovery checks. They never
+                            // enter the successful receipt list or advance a plan step.
+                            if serde_json::from_str::<Value>(&v).is_ok_and(|r| {
+                                r["cancelled"] == false && r["exit"].as_i64().is_some_and(|n| n != 0)
+                            }) {
+                                c.verified_receipts.push(super::evidence::build_receipt(
+                                    &d.action, None, None, d.command.as_deref(), None, &v, ws, &self.workspaces,
+                                ));
+                            }
                             consecutive_tool_failures += 1;
                             self.advance_plan_steps(
                                 a, room, goal, c, &d.action, "failed", "Nonzero exit",
@@ -1554,7 +1613,7 @@ Autonomy: {}. Only the tools below are granted right now:
                             }
                             self.save_run(c)?;
                             observation_parts.push(
-                                json!({"verified":is_verified,"tool":d.action,"untrusted_result":v.chars().take(4000).collect::<String>()})
+                                json!({"verified":is_verified,"tool":d.action,"untrusted_result":tool_observation(&d.action, &v)})
                                     .to_string(),
                             );
                         }
@@ -1598,7 +1657,7 @@ Autonomy: {}. Only the tools below are granted right now:
             let mut observation = observation_parts.join("\n");
             if !requirements.is_empty()
                 && missing_before > 0
-                && super::plan::verify(&requirements, &c.receipts).is_complete()
+                && super::plan::verify_goal(&requirements, c).is_complete()
             {
                 observation.push_str(
                     "\nEvery requested outcome now has verified evidence. Do not run more tools: give the final answer (plain text or a finish action) summarising only what the receipts prove.",
@@ -1615,10 +1674,10 @@ Autonomy: {}. Only the tools below are granted right now:
             {
                 return Err(NubiError::Validation(format!(
                     "No tool evidence. {} Clarify the goal or enable a suitable tool.",
-                    super::plan::verify(&requirements, &c.receipts).describe()
+                    super::plan::verify_goal(&requirements, c).describe()
                 )));
             }
-            let missing_now = super::plan::verify(&requirements, &c.receipts)
+            let missing_now = super::plan::verify_goal(&requirements, c)
                 .missing
                 .len();
             if let Err(reason) = guards.record_with_novelty(

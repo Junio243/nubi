@@ -189,6 +189,11 @@ async function main() {
   const origin = `http://127.0.0.1:${uiPort}`;
   // No GitHub or provider credentials inherited by children; key enters only via authenticated RPC.
   const env = {PATH: process.env.PATH, HOME: home, TMPDIR: profile, LANG: 'C.UTF-8',
+    ...(process.platform === 'win32' ? {
+      SystemRoot: process.env.SystemRoot, TEMP: profile, TMP: profile, USERPROFILE: process.env.USERPROFILE,
+      ProgramFiles: process.env.ProgramFiles, 'ProgramFiles(x86)': process.env['ProgramFiles(x86)'],
+      LOCALAPPDATA: process.env.LOCALAPPDATA, APPDATA: process.env.APPDATA,
+    } : {}),
     ...(process.env.LD_LIBRARY_PATH ? {LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH} : {}),
     ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? {PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH} : {})};
   daemonEnv = {...env, NUBI_DATA_DIR: join(profile, 'data'), NUBI_PORT: String(daemonPort), NUBI_REMOTE_TOKEN: token,
@@ -230,7 +235,8 @@ async function main() {
       await waitFor(async()=> {try {return (await fetch(origin,{signal:AbortSignal.timeout(1000)})).ok;}catch{return false;}});
       const {chromium} = await import('@playwright/test');
       // Browser driver only; Nubi's agent browser has its own independent sandbox.
-      browser = await chromium.launch({chromiumSandbox:true, env});
+      browser = await chromium.launch({chromiumSandbox:true, env,
+        ...(process.env.NUBI_QA_CHROME === '1' ? {channel:'chrome'} : {})});
       page = await browser.newPage({locale:'en-US'});
       await page.goto(origin);
       await page.locator('#gateway-url').fill(gateway);
@@ -347,7 +353,7 @@ catch(e) { await scenario('Runner setup or execution',async()=>{throw e;}); }
 finally {
   await browser?.close().catch(()=>{});
   for(const p of children.reverse()) await stop(p).catch(()=>{});
-  if(profile) await rm(profile,{recursive:true,force:true});
+  if(profile) await rm(profile,{recursive:true,force:true,maxRetries:8,retryDelay:250});
   await report();
   if(process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,await readFile(join(reportDir,'report.md')));
   if(cases.some(c=>c.status==='failed'||c.status==='blocked')) process.exitCode=1;

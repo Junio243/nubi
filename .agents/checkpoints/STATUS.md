@@ -4,7 +4,8 @@
 
 - A execução 53078002856 falhou no RustSec e na classificação do sandbox. O commit cf567af passou na [CI 53177989793](https://github.com/Junio243/nubi/actions/runs/53177989793) e no [empacotamento 53177984649](https://github.com/Junio243/nubi/actions/runs/53177984649). O relatório Linux confirma exit 7 sem sucesso verificado.
 - A rodada seguinte protege memórias de execução, usa os mesmos reconhecedores locais no Início e no executor e vincula o recibo de leitura à URL observada. Verificar os checks do HEAD antes de distribuir qualquer candidato. Sem merge ou release.
-- Ambiente de teste local em Windows com perfis temporários. A preferência em português com tabela Markdown foi salva e recuperada após reiniciar o daemon, com NVIDIA Nemotron e o mesmo histórico. O teste não isola a influência do histórico.
+- No Windows, a segunda verificação de preferência reiniciou o daemon e abriu outra sala vazia com o mesmo agente. NVIDIA Nemotron recuperou corretamente idioma e formato. Também passaram movimentação supervisionada, rotina local, pausa com reinício e projeto integrado por Mia e Byte. O primeiro relatório de pesquisa omitiu a oferta hospedada da NVIDIA, apesar dos recibos. Conferir o texto independentemente dos hashes.
+- Em 32fbf3c a CI de push 53180079927 passou, mas a de PR 53180083649 excedeu o tempo de inicialização de gh no Windows. O workflow agora testa a instalação antes da suíte, mantendo o timeout e todas as asserções. Revalidar o candidato do HEAD. No Windows com Chrome instalado, usar `$env:NUBI_QA_CHROME='1'` para o QA local.
 - Reproduzir via `node --test e2e/sandbox-status.test.mjs e2e/read-policy.test.mjs`, `cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets` e `node e2e/live-qa.mjs` após compilar o daemon e instalar o Chromium. Inferência externa é opt-in. Ver DEVELOPMENT_PROGRESS.md.
 
 ## Histórico anterior
