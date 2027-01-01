@@ -18,9 +18,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: nubi-live-qa
-    env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/nubi-playwright
     steps:
+      - name: Configure isolated browser cache
+        run: echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/nubi-playwright" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
