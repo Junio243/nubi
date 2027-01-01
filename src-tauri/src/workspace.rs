@@ -173,6 +173,91 @@ impl WorkspaceManager {
         Ok(path.to_string_lossy().to_string())
     }
 
+    pub fn write_bytes_file(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        bytes: &[u8],
+    ) -> NubiResult<String> {
+        const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
+        if bytes.len() > MAX_UPLOAD_BYTES {
+            return Err(NubiError::Validation(
+                "File exceeds 8 MB upload limit".into(),
+            ));
+        }
+        let path = self.resolve_confined_path(workspace_root, relative_path)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, bytes)?;
+        Ok(path.to_string_lossy().to_string())
+    }
+
+    pub fn create_dir(&self, workspace_root: &Path, relative_path: &str) -> NubiResult<String> {
+        if relative_path.trim().is_empty() || relative_path.trim() == "." {
+            return Err(NubiError::Validation(
+                "Directory path cannot be empty".into(),
+            ));
+        }
+        let path = self.resolve_confined_path(workspace_root, relative_path)?;
+        fs::create_dir_all(&path)?;
+        if !path.is_dir() {
+            return Err(NubiError::Validation(format!(
+                "Directory could not be verified: {relative_path}"
+            )));
+        }
+        Ok(path.to_string_lossy().to_string())
+    }
+
+    pub fn move_entry(
+        &self,
+        workspace_root: &Path,
+        from_relative: &str,
+        to_relative: &str,
+    ) -> NubiResult<String> {
+        if from_relative.trim().is_empty()
+            || from_relative.trim() == "."
+            || to_relative.trim().is_empty()
+            || to_relative.trim() == "."
+        {
+            return Err(NubiError::Security(
+                "Cannot move workspace root".into(),
+            ));
+        }
+        let src = self.resolve_confined_path(workspace_root, from_relative)?;
+        let dst = self.resolve_confined_path(workspace_root, to_relative)?;
+        if !src.exists() {
+            return Err(NubiError::NotFound(format!(
+                "Source not found: {from_relative}"
+            )));
+        }
+        if src == dst {
+            return Ok(dst.to_string_lossy().to_string());
+        }
+        if src.is_dir() && dst.starts_with(&src) {
+            return Err(NubiError::Security(
+                "Cannot move a directory inside itself".into(),
+            ));
+        }
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if let Err(err) = fs::rename(&src, &dst) {
+            if src.is_file() {
+                fs::copy(&src, &dst)?;
+                fs::remove_file(&src)?;
+            } else {
+                return Err(err.into());
+            }
+        }
+        if !dst.exists() || src.exists() {
+            return Err(NubiError::Validation(format!(
+                "Move could not be verified: {from_relative} -> {to_relative}"
+            )));
+        }
+        Ok(dst.to_string_lossy().to_string())
+    }
+
     pub fn delete_entry(&self, workspace_root: &Path, relative_path: &str) -> NubiResult<()> {
         if relative_path.trim().is_empty() || relative_path.trim() == "." {
             return Err(NubiError::Security(
@@ -211,5 +296,22 @@ mod tests {
         assert!(escape.is_err());
         let abs_escape = mgr.write_text_file(&ws, "../outside.txt", "bad");
         assert!(abs_escape.is_err());
+
+        // Directory creation, confined move, and upload bytes
+        mgr.create_dir(&ws, "docs/archive").unwrap();
+        mgr.move_entry(&ws, "src/hello.ts", "docs/archive/hello.ts")
+            .unwrap();
+        assert!(mgr.read_text_file(&ws, "src/hello.ts").is_err());
+        assert_eq!(
+            mgr.read_text_file(&ws, "docs/archive/hello.ts").unwrap(),
+            "export const ok = true;"
+        );
+        assert!(mgr.move_entry(&ws, "docs/archive/hello.ts", "../escape.ts").is_err());
+        mgr.write_bytes_file(&ws, "uploads/note.bin", b"nubi-bytes")
+            .unwrap();
+        assert_eq!(
+            mgr.read_text_file(&ws, "uploads/note.bin").unwrap(),
+            "nubi-bytes"
+        );
     }
 }

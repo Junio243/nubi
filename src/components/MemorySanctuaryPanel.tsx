@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Brain, Check, Edit3, Plus, Search, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, Brain, Check, Edit3, Plus, Search, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
 import { nubiRpc } from "../api/bridge";
-import type { MemoryEntry, Notify } from "../types/nubi";
+import type { MemoryEntry, MemoryReviewItem, Notify } from "../types/nubi";
 import { t, type Locale } from "../i18n/translations";
 
 interface MemorySanctuaryPanelProps {
@@ -22,6 +22,7 @@ export const MemorySanctuaryPanel: React.FC<MemorySanctuaryPanelProps> = ({
   const pt = locale === "pt-BR";
   const tr = t(locale).nubi2.memory;
   const [memories, setMemories] = useState<MemoryEntry[]>(fallbackMemories);
+  const [reviews, setReviews] = useState<MemoryReviewItem[]>([]);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<MemoryFilter>("all");
   const [newContent, setNewContent] = useState("");
@@ -37,14 +38,16 @@ export const MemorySanctuaryPanel: React.FC<MemorySanctuaryPanelProps> = ({
 
   const loadMemories = useCallback(async () => {
     try {
-      const [list, off] = await Promise.all([
+      const [list, off, pendingReviews] = await Promise.all([
         nubiRpc<MemoryEntry[]>("list_memories", { query: query.trim() || null }),
         nubiRpc<boolean>("memory_privacy").catch(() => false),
+        nubiRpc<MemoryReviewItem[]>("list_memory_reviews").catch(() => [] as MemoryReviewItem[]),
       ]);
       if (Array.isArray(list)) {
         setMemories(list.length > 0 || query.trim() ? list : fallbackMemories);
       }
       setPrivacyPaused(off === true);
+      setReviews(Array.isArray(pendingReviews) ? pendingReviews : []);
     } catch (err) {
       if (fallbackMemories.length > 0) {
         setMemories(fallbackMemories);
@@ -135,6 +138,50 @@ export const MemorySanctuaryPanel: React.FC<MemorySanctuaryPanelProps> = ({
     }
   };
 
+  const handleAudit = async () => {
+    setBusy(true);
+    try {
+      const res = await nubiRpc<{ flagged: number }>("audit_memories");
+      await loadMemories();
+      onNotify(
+        pt
+          ? res.flagged > 0
+            ? `${res.flagged} memória(s) suspeita(s) colocada(s) em revisão.`
+            : "Nenhuma memória suspeita encontrada."
+          : res.flagged > 0
+            ? `${res.flagged} suspect memory item(s) moved to review.`
+            : "No suspect memories found.",
+        res.flagged > 0 ? "info" : "success",
+      );
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResolveReview = async (id: string, keep: boolean) => {
+    setBusy(true);
+    try {
+      await nubiRpc("resolve_memory_review", { id, keep });
+      await loadMemories();
+      onNotify(
+        pt
+          ? keep
+            ? "Memória confirmada e reativada na recuperação."
+            : "Memória descartada da recuperação (mantida para auditoria)."
+          : keep
+            ? "Memory confirmed and re-enabled for retrieval."
+            : "Memory dismissed from retrieval (preserved for audit).",
+        "info",
+      );
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="nubi2-page" data-testid="memory-sanctuary-panel">
       <header className="nubi2-page-head">
@@ -157,6 +204,16 @@ export const MemorySanctuaryPanel: React.FC<MemorySanctuaryPanelProps> = ({
           <button
             type="button"
             className="btn btn-soft btn-sm"
+            data-testid="btn-audit-memories"
+            disabled={busy}
+            onClick={() => void handleAudit()}
+          >
+            <ShieldCheck size={14} aria-hidden="true" />
+            {pt ? "Auditar memórias" : "Audit memories"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-soft btn-sm"
             disabled={busy}
             onClick={() => void handleConsolidate()}
           >
@@ -165,6 +222,54 @@ export const MemorySanctuaryPanel: React.FC<MemorySanctuaryPanelProps> = ({
           </button>
         </div>
       </header>
+
+      {reviews.length > 0 && (
+        <div
+          className="nubi2-memory-review-card"
+          data-testid="memory-review-panel"
+          role="region"
+          aria-label={pt ? "Memórias em revisão" : "Memories under review"}
+        >
+          <div className="nubi2-memory-review-head">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <strong>
+              {pt
+                ? `${reviews.length} memória(s) em revisão (fora da recuperação até validação)`
+                : `${reviews.length} memory item(s) under review (excluded from retrieval until reviewed)`}
+            </strong>
+          </div>
+          <div className="nubi2-memory-review-list">
+            {reviews.map((item) => (
+              <div key={item.id} className="nubi2-memory-review-item" data-testid={`memory-review-item-${item.id}`}>
+                <div className="nubi2-memory-review-copy">
+                  <p>{item.content}</p>
+                  {item.reason && <small>{item.reason}</small>}
+                </div>
+                <div className="nubi2-memory-review-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-soft"
+                    data-testid={`btn-review-confirm-${item.id}`}
+                    disabled={busy}
+                    onClick={() => void handleResolveReview(item.id, true)}
+                  >
+                    {pt ? "Confirmar" : "Confirm"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-plain"
+                    data-testid={`btn-review-dismiss-${item.id}`}
+                    disabled={busy}
+                    onClick={() => void handleResolveReview(item.id, false)}
+                  >
+                    {pt ? "Descartar da recuperação" : "Dismiss from retrieval"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <form className="nubi2-teach-bar" onSubmit={handleAdd}>
         <input
@@ -220,6 +325,7 @@ export const MemorySanctuaryPanel: React.FC<MemorySanctuaryPanelProps> = ({
                     : mem.category}
                 </span>
                 <div className="nubi2-card-actions">
+                  {!/^(execution\.(success|failure)|procedural\.execution)$/i.test(mem.category.trim()) && (
                   <button
                     type="button"
                     className="btn btn-sm btn-icon btn-plain"
@@ -228,6 +334,7 @@ export const MemorySanctuaryPanel: React.FC<MemorySanctuaryPanelProps> = ({
                   >
                     <Edit3 size={14} />
                   </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-sm btn-icon btn-plain"

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { CalendarClock, Pause, Play, Plus, SlidersHorizontal, Trash2, Zap } from "lucide-react";
-import { nubiRpc } from "../api/bridge";
-import type { Notify, ScheduledJob } from "../types/nubi";
+import { CalendarClock, Pause, Play, Plus, SlidersHorizontal, Trash2, Workflow, Zap } from "lucide-react";
+import { nubiRpc, subscribeNubiEvents } from "../api/bridge";
+import type { AutomationWorkflow, Notify, ScheduledJob } from "../types/nubi";
 import { t, type Locale } from "../i18n/translations";
 
 interface RoutinesSanctuaryPanelProps {
@@ -9,7 +9,8 @@ interface RoutinesSanctuaryPanelProps {
   agentId?: string | null;
   roomId?: string | null;
   fallbackSchedules?: ScheduledJob[];
-  onOpenFullAutomations: () => void;
+  onOpenFullAutomations: (target?: { tab?: "builder" | "classic"; workflowId?: string | null }) => void;
+  onRefreshCore?: () => Promise<void>;
   onNotify: Notify;
 }
 
@@ -26,27 +27,29 @@ export const RoutinesSanctuaryPanel: React.FC<RoutinesSanctuaryPanelProps> = ({
   roomId,
   fallbackSchedules = [],
   onOpenFullAutomations,
+  onRefreshCore,
   onNotify,
 }) => {
   const pt = locale === "pt-BR";
   const tr = t(locale).nubi2.routines;
   const [jobs, setJobs] = useState<ScheduledJob[]>(fallbackSchedules);
+  const [workflows, setWorkflows] = useState<AutomationWorkflow[]>([]);
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [intervalSeconds, setIntervalSeconds] = useState(86400);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (fallbackSchedules.length > 0) {
-      setJobs((prev) => (prev.length === 0 ? fallbackSchedules : prev));
-    }
-  }, [fallbackSchedules]);
-
   const loadJobs = useCallback(async () => {
     try {
-      const list = await nubiRpc<ScheduledJob[]>("list_schedules");
+      const [list, wfs] = await Promise.all([
+        nubiRpc<ScheduledJob[]>("list_schedules"),
+        nubiRpc<AutomationWorkflow[]>("list_workflows").catch(() => [] as AutomationWorkflow[]),
+      ]);
       if (Array.isArray(list)) {
-        setJobs(list.length > 0 ? list : fallbackSchedules);
+        setJobs(list);
+      }
+      if (Array.isArray(wfs)) {
+        setWorkflows(wfs);
       }
     } catch (err) {
       if (fallbackSchedules.length > 0) {
@@ -59,6 +62,18 @@ export const RoutinesSanctuaryPanel: React.FC<RoutinesSanctuaryPanelProps> = ({
 
   useEffect(() => {
     void loadJobs();
+  }, [loadJobs]);
+
+  useEffect(() => {
+    return subscribeNubiEvents((ev) => {
+      if (
+        ev.topic === "schedule.updated" ||
+        ev.topic === "schedule.executed" ||
+        ev.topic === "workflow.updated"
+      ) {
+        void loadJobs();
+      }
+    });
   }, [loadJobs]);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -82,6 +97,7 @@ export const RoutinesSanctuaryPanel: React.FC<RoutinesSanctuaryPanelProps> = ({
       setName("");
       setPrompt("");
       await loadJobs();
+      await onRefreshCore?.();
       onNotify(pt ? "Rotina criada!" : "Routine created!", "success");
     } catch (err) {
       onNotify(String(err), "error");
@@ -94,6 +110,7 @@ export const RoutinesSanctuaryPanel: React.FC<RoutinesSanctuaryPanelProps> = ({
     try {
       await nubiRpc("toggle_schedule", { id: job.id, enabled: !job.enabled });
       await loadJobs();
+      await onRefreshCore?.();
     } catch (err) {
       onNotify(String(err), "error");
     }
@@ -103,6 +120,7 @@ export const RoutinesSanctuaryPanel: React.FC<RoutinesSanctuaryPanelProps> = ({
     try {
       await nubiRpc("delete_schedule", { id });
       await loadJobs();
+      await onRefreshCore?.();
     } catch (err) {
       onNotify(String(err), "error");
     }
@@ -113,11 +131,46 @@ export const RoutinesSanctuaryPanel: React.FC<RoutinesSanctuaryPanelProps> = ({
     try {
       await nubiRpc("run_schedule_now", { id });
       await loadJobs();
+      await onRefreshCore?.();
       onNotify(pt ? "Rotina executada!" : "Routine ran!", "success");
     } catch (err) {
       onNotify(String(err), "error");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleToggleWorkflow = async (wf: AutomationWorkflow) => {
+    try {
+      await nubiRpc("toggle_workflow", { id: wf.id, enabled: !wf.enabled });
+      await loadJobs();
+      await onRefreshCore?.();
+    } catch (err) {
+      onNotify(String(err), "error");
+    }
+  };
+
+  const handleRunWorkflow = async (wf: AutomationWorkflow) => {
+    setBusy(true);
+    try {
+      await nubiRpc("run_workflow_now", { id: wf.id });
+      await loadJobs();
+      await onRefreshCore?.();
+      onNotify(pt ? "Fluxo executado!" : "Workflow ran!", "success");
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteWorkflow = async (id: string) => {
+    try {
+      await nubiRpc("delete_workflow", { id });
+      await loadJobs();
+      await onRefreshCore?.();
+    } catch (err) {
+      onNotify(String(err), "error");
     }
   };
 
@@ -131,7 +184,11 @@ export const RoutinesSanctuaryPanel: React.FC<RoutinesSanctuaryPanelProps> = ({
           </h2>
           <p>{tr.subtitle}</p>
         </div>
-        <button type="button" className="btn btn-soft btn-sm" onClick={onOpenFullAutomations}>
+        <button
+          type="button"
+          className="btn btn-soft btn-sm"
+          onClick={() => onOpenFullAutomations({ tab: jobs.length > 0 && workflows.length === 0 ? "classic" : "builder" })}
+        >
           <SlidersHorizontal size={14} aria-hidden="true" />
           {tr.openFullBtn}
         </button>
@@ -172,52 +229,139 @@ export const RoutinesSanctuaryPanel: React.FC<RoutinesSanctuaryPanelProps> = ({
         </div>
       </form>
 
-      {jobs.length === 0 ? (
+      {jobs.length === 0 && workflows.length === 0 ? (
         <div className="nubi2-empty-card">{tr.empty}</div>
       ) : (
-        <div className="nubi2-routine-grid">
-          {jobs.map((job) => (
-            <article key={job.id} className={`nubi2-routine-card ${job.enabled ? "" : "is-paused"}`}>
-              <div className="nubi2-routine-card-head">
-                <div>
-                  <strong>{job.name}</strong>
-                  <span className="nubi2-routine-meta">
-                    {tr.every(job.intervalSeconds)} · {job.enabled ? tr.active : tr.paused}
-                  </span>
-                </div>
-                <span className={`nubi2-status-dot ${job.enabled ? "is-live" : ""}`} aria-hidden="true" />
-              </div>
-              <p className="nubi2-routine-prompt">{job.prompt}</p>
-              {job.lastResult && <div className="nubi2-routine-last">{job.lastResult.slice(0, 140)}</div>}
-              <div className="nubi2-card-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm btn-soft"
-                  disabled={busy}
-                  onClick={() => void handleRunNow(job.id)}
-                >
-                  <Zap size={13} aria-hidden="true" />
-                  {pt ? "Executar" : "Run"}
-                </button>
+        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+          {jobs.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ fontSize: "0.9rem" }}>
+                  {pt ? `Rotinas agendadas (${jobs.length})` : `Scheduled routines (${jobs.length})`}
+                </strong>
                 <button
                   type="button"
                   className="btn btn-sm btn-plain"
-                  aria-label={job.enabled ? (pt ? "Pausar" : "Pause") : (pt ? "Retomar" : "Resume")}
-                  onClick={() => void handleToggle(job)}
+                  onClick={() => onOpenFullAutomations({ tab: "classic" })}
                 >
-                  {job.enabled ? <Pause size={14} /> : <Play size={14} />}
+                  {pt ? "Ver no editor completo" : "Open in full editor"}
                 </button>
+              </div>
+              <div className="nubi2-routine-grid">
+                {jobs.map((job) => (
+                  <article key={job.id} className={`nubi2-routine-card ${job.enabled ? "" : "is-paused"}`}>
+                    <div className="nubi2-routine-card-head">
+                      <div>
+                        <strong>{job.name}</strong>
+                        <span className="nubi2-routine-meta">
+                          {tr.every(job.intervalSeconds)} · {job.enabled ? tr.active : tr.paused}
+                        </span>
+                      </div>
+                      <span className={`nubi2-status-dot ${job.enabled ? "is-live" : ""}`} aria-hidden="true" />
+                    </div>
+                    <p className="nubi2-routine-prompt">{job.prompt}</p>
+                    {job.lastResult && <div className="nubi2-routine-last">{job.lastResult.slice(0, 140)}</div>}
+                    <div className="nubi2-card-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-soft"
+                        disabled={busy}
+                        onClick={() => void handleRunNow(job.id)}
+                      >
+                        <Zap size={13} aria-hidden="true" />
+                        {pt ? "Executar" : "Run"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-plain"
+                        aria-label={job.enabled ? (pt ? "Pausar" : "Pause") : (pt ? "Retomar" : "Resume")}
+                        onClick={() => void handleToggle(job)}
+                      >
+                        {job.enabled ? <Pause size={14} /> : <Play size={14} />}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-plain"
+                        aria-label={pt ? "Excluir" : "Delete"}
+                        onClick={() => void handleDelete(job.id)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {workflows.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }} data-testid="routines-workflows-section">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong style={{ fontSize: "0.9rem", display: "flex", alignItems: "center", gap: 6 }}>
+                  <Workflow size={15} aria-hidden="true" />
+                  {pt ? `Fluxos visuais (${workflows.length})` : `Visual workflows (${workflows.length})`}
+                </strong>
                 <button
                   type="button"
                   className="btn btn-sm btn-plain"
-                  aria-label={pt ? "Excluir" : "Delete"}
-                  onClick={() => void handleDelete(job.id)}
+                  onClick={() => onOpenFullAutomations({ tab: "builder" })}
                 >
-                  <Trash2 size={14} />
+                  {pt ? "Abrir construtor" : "Open builder"}
                 </button>
               </div>
-            </article>
-          ))}
+              <div className="nubi2-routine-grid">
+                {workflows.map((wf) => (
+                  <article key={wf.id} className={`nubi2-routine-card ${wf.enabled ? "" : "is-paused"}`}>
+                    <div className="nubi2-routine-card-head">
+                      <div>
+                        <strong>{wf.name}</strong>
+                        <span className="nubi2-routine-meta">
+                          {wf.steps.length} {pt ? "etapa(s)" : "step(s)"} · {wf.enabled ? tr.active : tr.paused}
+                        </span>
+                      </div>
+                      <span className={`nubi2-status-dot ${wf.enabled ? "is-live" : ""}`} aria-hidden="true" />
+                    </div>
+                    <p className="nubi2-routine-prompt">{wf.description || wf.goal}</p>
+                    <div className="nubi2-card-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-soft"
+                        disabled={busy}
+                        onClick={() => void handleRunWorkflow(wf)}
+                      >
+                        <Zap size={13} aria-hidden="true" />
+                        {pt ? "Executar" : "Run"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-plain"
+                        onClick={() => onOpenFullAutomations({ tab: "builder", workflowId: wf.id })}
+                      >
+                        <SlidersHorizontal size={13} aria-hidden="true" />
+                        {pt ? "Editar" : "Edit"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-plain"
+                        aria-label={wf.enabled ? (pt ? "Pausar" : "Pause") : (pt ? "Retomar" : "Resume")}
+                        onClick={() => void handleToggleWorkflow(wf)}
+                      >
+                        {wf.enabled ? <Pause size={14} /> : <Play size={14} />}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-plain"
+                        aria-label={pt ? "Excluir" : "Delete"}
+                        onClick={() => void handleDeleteWorkflow(wf.id)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>

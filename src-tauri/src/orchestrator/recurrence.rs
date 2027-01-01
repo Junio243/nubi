@@ -70,13 +70,20 @@ pub(super) fn parse(goal: &str) -> NubiResult<Option<Action>> {
     for prefix in [
         "todos os dias às ",
         "todo dia às ",
+        "toda manhã às ",
+        "toda manha as ",
+        "crie uma rotina diária às ",
+        "crie uma rotina diaria as ",
         "every day at ",
+        "every morning at ",
         "daily at ",
+        "create a daily routine at ",
     ] {
         if !q.starts_with(prefix) {
             continue;
         }
-        let (clock, text) = goal[prefix.len()..]
+        let rest = goal[prefix.len()..].trim();
+        let (clock, text) = rest
             .split_once(' ')
             .ok_or_else(|| NubiError::Validation("Use 08:00 and a task".into()))?;
         let clock = clock.trim_end_matches([',', '.']).replace('h', ":");
@@ -94,10 +101,51 @@ pub(super) fn parse(goal: &str) -> NubiResult<Option<Action>> {
         if text.to_lowercase().starts_with("pm ") || text.to_lowercase().starts_with("am ") {
             return Err(NubiError::Validation("Use 24h time".into()));
         }
+        let cleaned = text
+            .trim()
+            .strip_prefix("para ")
+            .or_else(|| text.trim().strip_prefix("to "))
+            .unwrap_or(text.trim())
+            .trim();
+        if cleaned.is_empty() {
+            return Err(NubiError::Validation("Use 08:00 and a task".into()));
+        }
         let label = format!("{:02}:{:02}", time.hour(), time.minute());
         return Ok(Some(serde_json::from_value(
-            json!({"action":"create_schedule","title":text.trim(),"instructions":text.trim(),"arguments":{"interval_seconds":86400,"local_time":label}}),
+            json!({"action":"create_schedule","title":cleaned,"instructions":cleaned,"arguments":{"interval_seconds":86400,"local_time":label}}),
         )?));
+    }
+    for (prefix, unit_secs, units) in [
+        ("a cada ", 60i64, &["minuto", "minutos", "min"][..]),
+        ("a cada ", 3600i64, &["hora", "horas", "h"][..]),
+        ("every ", 60i64, &["minute", "minutes", "min"][..]),
+        ("every ", 3600i64, &["hour", "hours", "hr"][..]),
+    ] {
+        if let Some(after) = q.strip_prefix(prefix) {
+            let mut parts = after.split_whitespace();
+            if let (Some(num_raw), Some(unit_raw)) = (parts.next(), parts.next()) {
+                let unit = unit_raw.trim_matches(|c: char| !c.is_alphabetic());
+                if units.contains(&unit) {
+                    if let Ok(n) = num_raw.parse::<i64>() {
+                        let secs = n.saturating_mul(unit_secs);
+                        if (60..=31_536_000).contains(&secs) {
+                            let consumed = prefix.len() + num_raw.len() + 1 + unit_raw.len();
+                            let task = goal
+                                .get(consumed..)
+                                .unwrap_or("")
+                                .trim()
+                                .trim_start_matches([',', ':', '-', ' '])
+                                .trim();
+                            if !task.is_empty() {
+                                return Ok(Some(serde_json::from_value(
+                                    json!({"action":"create_schedule","title":task,"instructions":task,"arguments":{"interval_seconds":secs}}),
+                                )?));
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(None)
 }

@@ -3,6 +3,7 @@ import { Notify, ProviderConfig, ProviderHealthReport, ProviderTurnTest } from "
 import { Locale, t } from "../i18n/translations";
 import { nubiRpc } from "../api/bridge";
 import { SmartSetupBanner } from "./SmartSetupBanner";
+import { formatUserError } from "./chatFeedback";
 import {
   AlertCircle,
   CheckCircle2,
@@ -39,7 +40,9 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
 }) => {
   const tr = t(locale);
   const [reports, setReports] = useState<Record<string, ProviderHealthReport>>({});
+  const [cachedModels, setCachedModels] = useState<Record<string, string[]>>({});
   const [probingId, setProbingId] = useState<string | null>(null);
+  const [refreshingCatalogId, setRefreshingCatalogId] = useState<string | null>(null);
   const [tests, setTests] = useState<Record<string, TestState>>({});
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
   const [secretInput, setSecretInput] = useState("");
@@ -67,11 +70,50 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
     try {
       const report = await nubiRpc<ProviderHealthReport>("probe_provider", { id });
       setReports((prev) => ({ ...prev, [id]: report }));
+      if (report?.availableModels?.length) {
+        setCachedModels((prev) => ({ ...prev, [id]: report.availableModels }));
+      }
       await onRefresh();
     } catch (err) {
       if (!quiet) onNotify(String(err), "error");
     } finally {
       setProbingId(null);
+    }
+  };
+
+  const handleRefreshCatalog = async (id: string) => {
+    setRefreshingCatalogId(id);
+    try {
+      const res = await nubiRpc<{
+        models?: string[];
+        report?: ProviderHealthReport;
+        summary?: string;
+        catalogSupported?: boolean;
+      }>("refresh_provider_models", { id });
+      if (res?.report) {
+        setReports((prev) => ({ ...prev, [id]: res.report! }));
+      }
+      const list = Array.isArray(res?.models)
+        ? res.models
+        : Array.isArray(res?.report?.availableModels)
+          ? res.report.availableModels
+          : [];
+      setCachedModels((prev) => ({ ...prev, [id]: list }));
+      await onRefresh();
+      onNotify(
+        locale === "pt-BR"
+          ? list.length > 0
+            ? `${list.length} modelo(s) atualizado(s).`
+            : res?.summary || "Catálogo sem modelos disponíveis."
+          : list.length > 0
+            ? `${list.length} model(s) refreshed.`
+            : res?.summary || "Catalog returned no available models.",
+        list.length > 0 ? "success" : "info",
+      );
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setRefreshingCatalogId(null);
     }
   };
 
@@ -105,6 +147,13 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
     setEditing({ ...prov });
     setSecretInput("");
     setIdleInput(String(prov.idleTimeoutSecs));
+    void nubiRpc<{ models?: string[] }>("get_provider_models", { id: prov.id })
+      .then((res) => {
+        if (res && Array.isArray(res.models) && res.models.length > 0) {
+          setCachedModels((prev) => ({ ...prev, [prov.id]: res.models! }));
+        }
+      })
+      .catch(() => null);
     // The model field suggests what the provider actually offers.
     if (!reports[prov.id]) handleProbe(prov.id, true);
   };
@@ -159,7 +208,13 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
   };
 
   const statusClass = (status: string) =>
-    status === "ready" ? "badge-mint" : status === "needs_auth" ? "badge-amber" : "badge-lavender";
+    status === "ready"
+      ? "badge-mint"
+      : status === "billing_required" || status === "blocked" || status === "error" || status === "model_unavailable"
+        ? "badge-rose"
+        : status === "needs_auth" || status === "installed" || status === "authenticated"
+          ? "badge-amber"
+          : "badge-lavender";
 
   const categoryLabel = (prov: ProviderConfig) =>
     prov.category === "local_runtime"
@@ -187,7 +242,10 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
     const { result } = state;
     // A test the user stopped is not a failure of the provider: say so, and calmly.
     const stopped = !result.ok && result.stopped === true;
-    const reason = (result.error ?? "").replace(/^Provider error:\s*/, "");
+    const rawReason = (result.error ?? "").replace(/^Provider error:\s*/, "");
+    const reason = result.ok || stopped
+      ? rawReason
+      : formatUserError(rawReason, locale === "pt-BR", result.errorCode);
     const seconds = `${(result.latencyMs / 1000).toFixed(1)}s`;
     return (
       <div
@@ -306,12 +364,53 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
                   data-testid={`provider-probe-${prov.id}`}
                 >
                   <div style={{ fontWeight: 650, display: "flex", alignItems: "center", gap: 6 }}>
-                    {rep.reachable && rep.authReady ? (
+                    {rep.status === "ready" || (rep.reachable && rep.authReady) ? (
                       <CheckCircle2 size={14} color="var(--accent-mint)" aria-hidden="true" />
                     ) : (
                       <AlertCircle size={14} color="var(--accent-amber)" aria-hidden="true" />
                     )}
                     <span>{rep.protocol}</span>
+                  </div>
+                  <div
+                    className="nubi2-provider-checks"
+                    data-testid={`provider-checks-${prov.id}`}
+                  >
+                    {(
+                      [
+                        {
+                          key: "installed",
+                          label: locale === "pt-BR" ? "Instalação" : "Installed",
+                          ok: rep.installed ?? (rep.reachable || Boolean(rep.binaryFound)),
+                        },
+                        {
+                          key: "auth",
+                          label: locale === "pt-BR" ? "Autenticação" : "Auth",
+                          ok: rep.authenticated ?? rep.authReady,
+                        },
+                        {
+                          key: "model",
+                          label: locale === "pt-BR" ? "Modelo" : "Model",
+                          ok: rep.modelAvailable ?? (rep.reachable && rep.authReady),
+                        },
+                        {
+                          key: "inference",
+                          label: locale === "pt-BR" ? "Inferência" : "Inference",
+                          ok: rep.inferenceVerified ?? false,
+                        },
+                      ] as const
+                    ).map((chk) => (
+                      <span
+                        key={chk.key}
+                        className={`nubi2-provider-check ${chk.ok ? "is-ok" : "is-warn"}`}
+                      >
+                        {chk.ok ? (
+                          <CheckCircle2 size={11} aria-hidden="true" />
+                        ) : (
+                          <AlertCircle size={11} aria-hidden="true" />
+                        )}
+                        {chk.label}
+                      </span>
+                    ))}
                   </div>
                   <div style={{ color: "var(--text-secondary)", marginTop: 4 }}>{rep.summary}</div>
                   {rep.availableModels.length > 0 && (
@@ -334,6 +433,22 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
                   <RefreshCw size={13} className={probingId === prov.id ? "spin-soft" : undefined} />
                   {probingId === prov.id ? "…" : tr.actions.testConnection}
                 </button>
+                {(prov.category !== "cli_agent" || rep?.catalogSupported === true) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={refreshingCatalogId === prov.id}
+                    data-testid={`btn-refresh-models-${prov.id}`}
+                    onClick={() => void handleRefreshCatalog(prov.id)}
+                    title={locale === "pt-BR" ? "Atualizar modelos" : "Refresh models"}
+                  >
+                    <RefreshCw
+                      size={13}
+                      className={refreshingCatalogId === prov.id ? "spin-soft" : undefined}
+                    />
+                    {locale === "pt-BR" ? "Atualizar modelos" : "Refresh models"}
+                  </button>
+                )}
                 {running ? (
                   <button className="btn btn-sm btn-danger" onClick={handleStopTest} data-testid={`btn-stop-test-${prov.id}`}>
                     <Square size={13} />
@@ -375,7 +490,30 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
         })}
       </div>
 
-      {editing && (
+      {editing && (() => {
+        const modelOptions = Array.from(
+          new Set([
+            ...(reports[editing.id]?.availableModels ?? []),
+            ...(cachedModels[editing.id] ?? []),
+          ]),
+        );
+        const trimmedModel = editing.defaultModel.trim();
+        const modelMatchesCatalog =
+          modelOptions.length === 0 ||
+          !trimmedModel ||
+          modelOptions.some((m) => {
+            const norm = (s: string) => s.trim().toLowerCase();
+            const want = norm(trimmedModel);
+            const have = norm(m);
+            return (
+              have === want ||
+              (editing.id === "ollama" &&
+                (have === `${want}:latest` || want === `${have}:latest`))
+            );
+          });
+        const supportsCatalog =
+          editing.category !== "cli_agent" || reports[editing.id]?.catalogSupported === true;
+        return (
         <div className="modal-backdrop" onClick={() => setEditing(null)}>
           <div
             className="modal-panel"
@@ -434,9 +572,27 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
                   />
                 </div>
                 <div className="form-group">
-                  <label className="form-label" htmlFor="provider-model">
-                    {tr.providers.defaultModel}
-                  </label>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                    <label className="form-label" htmlFor="provider-model" style={{ marginBottom: 0 }}>
+                      {tr.providers.defaultModel}
+                    </label>
+                    {supportsCatalog && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                        disabled={refreshingCatalogId === editing.id}
+                        data-testid="btn-modal-refresh-models"
+                        onClick={() => void handleRefreshCatalog(editing.id)}
+                      >
+                        <RefreshCw
+                          size={11}
+                          className={refreshingCatalogId === editing.id ? "spin-soft" : undefined}
+                        />
+                        {locale === "pt-BR" ? "Atualizar" : "Refresh"}
+                      </button>
+                    )}
+                  </div>
                   <input
                     id="provider-model"
                     className="input"
@@ -444,12 +600,23 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
                     value={editing.defaultModel}
                     onChange={(e) => setEditing({ ...editing, defaultModel: e.target.value })}
                   />
-                  {/* What the provider itself lists when "Verify" knows it. */}
+                  {/* What the provider itself lists when "Verify" or "Refresh models" knows it. */}
                   <datalist id="provider-model-options">
-                    {(reports[editing.id]?.availableModels ?? []).map((model) => (
+                    {modelOptions.map((model) => (
                       <option key={model} value={model} />
                     ))}
                   </datalist>
+                  {!modelMatchesCatalog && (
+                    <span
+                      className="form-hint"
+                      data-testid="provider-model-warning"
+                      style={{ color: "var(--accent-rose-text, #a62642)" }}
+                    >
+                      {locale === "pt-BR"
+                        ? "Este modelo não apareceu no catálogo atualizado. Escolha um modelo disponível."
+                        : "This model was not found in the refreshed catalog. Pick an available model."}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -497,7 +664,8 @@ export const ProvidersPanel: React.FC<ProvidersPanelProps> = ({
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef } from "react";
-import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { Bell, ChevronDown, ChevronUp, Languages, Moon, Sun, X } from "lucide-react";
 import { NubiMascot } from "./NubiMascot";
 import type { SystemSnapshot } from "../types/nubi";
+import type { Locale } from "../i18n/translations";
 
 export interface DrawerNavItem {
   id: string;
@@ -24,6 +25,12 @@ interface StudioDrawerProps {
   teamProgressLabel?: string;
   onOpenCreator?: () => void;
   sysSnap?: SystemSnapshot | null;
+  locale?: Locale;
+  theme?: "light" | "dark";
+  unreadCount?: number;
+  onToggleLocale?: () => void;
+  onToggleTheme?: () => void;
+  onToggleNotifications?: () => void;
 }
 
 export const StudioDrawer: React.FC<StudioDrawerProps> = ({
@@ -40,6 +47,12 @@ export const StudioDrawer: React.FC<StudioDrawerProps> = ({
   teamProgressLabel,
   onOpenCreator,
   sysSnap,
+  locale,
+  theme,
+  unreadCount = 0,
+  onToggleLocale,
+  onToggleTheme,
+  onToggleNotifications,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
 
@@ -162,6 +175,53 @@ export const StudioDrawer: React.FC<StudioDrawerProps> = ({
             </div>
           )}
         </nav>
+
+        {(onToggleLocale || onToggleTheme || onToggleNotifications) && (
+          <div className="studio-drawer-utils">
+            {onToggleLocale && (
+              <button
+                type="button"
+                className="nubi2-util-btn"
+                data-testid="btn-toggle-locale"
+                onClick={onToggleLocale}
+                title={pt ? "Alternar idioma (PT-BR / EN)" : "Switch Language (PT-BR / EN)"}
+                aria-label={pt ? "Alternar idioma" : "Switch language"}
+              >
+                <Languages size={13} aria-hidden="true" />
+                <span>{(locale ?? (pt ? "pt-BR" : "en")) === "pt-BR" ? "PT" : "EN"}</span>
+              </button>
+            )}
+            {onToggleTheme && (
+              <button
+                type="button"
+                className="nubi2-util-btn"
+                data-testid="btn-toggle-theme"
+                onClick={onToggleTheme}
+                title={theme === "dark" ? (pt ? "Tema claro" : "Light theme") : pt ? "Tema escuro" : "Dark theme"}
+                aria-label={theme === "dark" ? (pt ? "Ativar tema claro" : "Enable light theme") : pt ? "Ativar tema escuro" : "Enable dark theme"}
+              >
+                {theme === "dark" ? <Sun size={13} aria-hidden="true" /> : <Moon size={13} aria-hidden="true" />}
+                <span>{theme === "dark" ? (pt ? "Claro" : "Light") : pt ? "Escuro" : "Dark"}</span>
+              </button>
+            )}
+            {onToggleNotifications && (
+              <button
+                type="button"
+                className="nubi2-util-btn"
+                data-testid="btn-toggle-notifications"
+                onClick={() => {
+                  onToggleNotifications();
+                  onClose();
+                }}
+                aria-label={pt ? "Notificações" : "Notifications"}
+                title={pt ? "Notificações" : "Notifications"}
+              >
+                <Bell size={13} aria-hidden="true" />
+                {unreadCount > 0 && <span>{unreadCount}</span>}
+              </button>
+            )}
+          </div>
+        )}
 
         {sysSnap && (
           <div className="studio-drawer-foot">

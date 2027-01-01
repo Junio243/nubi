@@ -6,27 +6,27 @@
  */
 
 :root {
-  --n2-bg: #fdfbf9;
-  --n2-sidebar: #faf7fe;
-  --n2-sidebar-border: #efe8f8;
+  --n2-bg: #faf5ef;
+  --n2-sidebar: #fcf8f3;
+  --n2-sidebar-border: #eadff2;
   --n2-surface: #ffffff;
-  --n2-surface-soft: #f6f1fc;
-  --n2-ink: #2b1443;
-  --n2-ink-muted: #6e5d82;
-  --n2-ink-subtle: #9686aa;
-  --n2-active-bg: #ede8ff;
-  --n2-active-ink: #6e4ee8;
+  --n2-surface-soft: #f5effb;
+  --n2-ink: #2a1237;
+  --n2-ink-muted: #5f4b70;
+  --n2-ink-subtle: #6e5980;
+  --n2-active-bg: #ead9ff;
+  --n2-active-ink: #3b1d5e;
   --n2-primary: #7c3aed;
   --n2-primary-hover: #6d28d9;
-  --n2-line: #e9dff5;
-  --n2-shadow-soft: 0 4px 20px -8px rgba(74, 42, 118, 0.14), 0 1px 4px rgba(43, 20, 67, 0.05);
-  --n2-shadow-float: 0 10px 32px -12px rgba(74, 42, 118, 0.22), 0 2px 8px rgba(43, 20, 67, 0.06);
-  --n2-row-highlight: #fff5d6;
-  --n2-row-highlight-ink: #4a3508;
-  --n2-live-green: #22c55e;
+  --n2-line: #e8ddf2;
+  --n2-shadow-soft: 0 4px 20px -8px rgba(74, 42, 118, 0.14), 0 1px 4px rgba(42, 18, 55, 0.05);
+  --n2-shadow-float: 0 10px 32px -12px rgba(74, 42, 118, 0.22), 0 2px 8px rgba(42, 18, 55, 0.06);
+  --n2-row-highlight: #fef5c8;
+  --n2-row-highlight-ink: #3f2b05;
+  --n2-live-green: #16a34a;
   --n2-term-bg: #241935;
   --n2-term-ink: #efe8ff;
-  --n2-fade-stop: #fdfbf9;
+  --n2-fade-stop: #faf5ef;
 }
 
 [data-theme="dark"] {
@@ -37,11 +37,11 @@
   --n2-surface-soft: #2e2644;
   --n2-ink: #f4eefc;
   --n2-ink-muted: #c2b2db;
-  --n2-ink-subtle: #9381b0;
+  --n2-ink-subtle: #aa98c7;
   --n2-active-bg: #34294f;
-  --n2-active-ink: #cbb8ff;
-  --n2-primary: #8b68f7;
-  --n2-primary-hover: #9f81ff;
+  --n2-active-ink: #d6c6ff;
+  --n2-primary: #7c3aed;
+  --n2-primary-hover: #6d28d9;
   --n2-line: #3a3052;
   --n2-shadow-soft: 0 6px 24px -10px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35);
   --n2-shadow-float: 0 14px 36px -12px rgba(0, 0, 0, 0.65);
@@ -52,6 +52,31 @@
   --n2-fade-stop: #191524;
 }
 
+/* ------------------------------------------------------------------ Accessibility Skip Link */
+
+.skip-link {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  z-index: 9999;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--n2-primary);
+  color: #ffffff;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: var(--n2-shadow-float);
+  transform: translateY(-160%);
+  transition: transform 140ms ease;
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+  outline: 3px solid var(--n2-ink);
+  outline-offset: 2px;
+}
+
 /* ------------------------------------------------------------------ Shell & Slim Left Sidebar */
 
 .app-shell.nubi2-shell {
@@ -59,21 +84,22 @@
   flex-direction: row;
   height: 100dvh;
   width: 100vw;
+  max-width: 100vw;
   overflow: hidden;
   background: var(--n2-bg);
   color: var(--n2-ink);
 }
 
 .nubi2-sidebar {
-  width: 196px;
-  min-width: 196px;
+  width: 204px;
+  min-width: 204px;
   height: 100%;
   background: var(--n2-sidebar);
   border-right: 1px solid var(--n2-sidebar-border);
   display: flex;
   flex-direction: column;
-  padding: 16px 12px 14px;
-  gap: 12px;
+  padding: 18px 14px 16px;
+  gap: 14px;
   z-index: 20;
   overflow-y: auto;
 }
@@ -82,14 +108,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 2px 4px 6px;
+  gap: 8px;
+  padding: 2px 2px 8px;
 }
 
 .nubi2-brand-btn {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   border: 0;
   background: transparent;
   padding: 2px;
@@ -99,31 +125,46 @@
   min-width: 0;
 }
 
+.nubi2-brand-cloud {
+  width: 34px;
+  height: 34px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #efe5ff 0%, #dfc9ff 100%);
+  box-shadow: 0 4px 12px -6px rgba(124, 58, 237, 0.35);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .nubi2-brand-cloud {
+  background: linear-gradient(145deg, #3c2e60 0%, #503b82 100%);
+}
+
 .nubi2-brand-copy {
   display: flex;
   flex-direction: column;
-  line-height: 1.05;
+  line-height: 1.08;
   min-width: 0;
 }
 
 .nubi2-brand-name {
   font-family: var(--font-display);
-  font-size: 1.08rem;
+  font-size: 1.12rem;
   font-weight: 800;
   letter-spacing: -0.025em;
   color: var(--n2-ink);
 }
 
 .nubi2-brand-by {
-  font-size: 0.66rem;
+  font-size: 0.68rem;
   font-weight: 600;
   color: var(--n2-ink-subtle);
   letter-spacing: 0.01em;
 }
 
 .nubi2-menu-btn {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 10px;
   border: 1px solid var(--n2-line);
   background: var(--n2-surface);
@@ -143,7 +184,7 @@
 .nubi2-nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .nubi2-nav-item {
@@ -155,9 +196,9 @@
   border: 0;
   background: transparent;
   color: var(--n2-ink-muted);
-  padding: 9px 11px;
-  border-radius: 12px;
-  font-size: 0.88rem;
+  padding: 10px 12px;
+  border-radius: 14px;
+  font-size: 0.9rem;
   font-weight: 600;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
@@ -171,6 +212,18 @@
 .nubi2-nav-item.is-active {
   background: var(--n2-active-bg);
   color: var(--n2-active-ink);
+  font-weight: 700;
+}
+
+.nubi2-nav-item[data-testid="nav-workspace-view"].is-active {
+  background: var(--n2-primary);
+  color: #ffffff;
+  box-shadow: 0 8px 20px -10px rgba(124, 58, 237, 0.65);
+}
+
+.nubi2-nav-item[data-testid="nav-workspace-view"].is-active .nubi2-nav-badge {
+  background: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
 }
 
 .nubi2-nav-left {
@@ -181,13 +234,13 @@
 }
 
 .nubi2-nav-badge {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
   border-radius: 999px;
   background: var(--n2-primary);
-  color: #fff;
-  font-size: 0.68rem;
+  color: #ffffff;
+  font-size: 0.7rem;
   font-weight: 700;
   display: grid;
   place-items: center;
@@ -197,14 +250,23 @@
   margin-top: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   padding-top: 8px;
 }
 
 .nubi2-rail-divider {
   height: 1px;
   background: var(--n2-sidebar-border);
-  margin: 2px 4px;
+  margin: 2px 4px 4px;
+}
+
+.studio-drawer-utils {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--n2-line);
 }
 
 .nubi2-util-row {
@@ -1936,6 +1998,234 @@
   place-items: center;
 }
 
+/* ------------------------------------------------------------------ Plush & Reference Additions */
+
+.nubi2-home-hero {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.nubi2-resume-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-active-ink);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--n2-shadow-soft);
+  max-width: 100%;
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.nubi2-resume-pill:hover {
+  background: var(--n2-active-bg);
+  transform: translateY(-1px);
+}
+
+.nubi2-resume-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--n2-primary);
+  flex-shrink: 0;
+}
+
+.nubi2-file-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.nubi2-quick-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 6px 12px;
+}
+
+.nubi2-ws-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.nubi2-ws-inline-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--n2-surface-soft);
+  border: 1px solid var(--n2-line);
+  color: var(--n2-ink-muted);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.nubi2-ws-pill-btn.is-subtle {
+  background: transparent;
+  box-shadow: none;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-ws-pill-btn.is-subtle:hover {
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink);
+}
+
+.nubi2-ws-companion-card {
+  height: auto;
+  min-height: 0;
+}
+
+.nubi2-ws-companion-card .plush-stage.is-workspace {
+  width: 100%;
+  border-radius: 0;
+}
+
+.nubi2-status-dot.is-working,
+.nubi2-status-dot.is-researching {
+  background: var(--n2-primary);
+}
+
+.nubi2-status-dot.is-celebrating {
+  background: var(--n2-live-green);
+}
+
+.nubi2-status-dot.is-resting,
+.nubi2-status-dot.is-home {
+  background: #a78bfa;
+}
+
+.nubi2-tl-item.is-failed {
+  color: #b91c1c;
+}
+
+[data-theme="dark"] .nubi2-tl-item.is-failed {
+  color: #fca5a5;
+}
+
+.nubi2-tl-item.is-failed .nubi2-tl-node {
+  background: #ef4444;
+  border-color: #ef4444;
+}
+
+.nubi2-evidence-card {
+  border-radius: 16px;
+  border: 1px solid rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.08);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nubi2-evidence-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #166534;
+  font-size: 0.82rem;
+}
+
+[data-theme="dark"] .nubi2-evidence-head {
+  color: #86efac;
+}
+
+.nubi2-evidence-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.75rem;
+}
+
+.nubi2-evidence-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  color: var(--n2-ink);
+}
+
+.nubi2-evidence-list small {
+  color: var(--n2-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nubi2-browser-lights {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px 9px 2px;
+  flex-shrink: 0;
+}
+
+.nubi2-browser-lights .light {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+}
+
+.nubi2-browser-lights .light.is-rose { background: #fca5a5; }
+.nubi2-browser-lights .light.is-amber { background: #fcd34d; }
+.nubi2-browser-lights .light.is-mint { background: #86efac; }
+
+.nubi2-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface-soft);
+  color: var(--n2-active-ink);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nubi2-mode-toggle:hover {
+  background: var(--n2-active-bg);
+}
+
+.nubi2-reader-headings {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--n2-ink);
+  font-size: 0.88rem;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nubi2-showcase-stage .plush-stage.is-workspace {
+  border-radius: 0;
+}
+
+.nubi2-notif-item {
+  font-size: 0.84rem;
+}
+
 /* ------------------------------------------------------------------ Responsive & Reduced Motion */
 
 @media (max-width: 1100px) {
@@ -1958,16 +2248,26 @@
     height: auto;
     flex-direction: row;
     align-items: center;
-    padding: 8px 12px;
+    padding: 8px 10px;
+    gap: 8px;
     border-right: 0;
     border-bottom: 1px solid var(--n2-sidebar-border);
     overflow-x: auto;
     overflow-y: visible;
   }
 
+  .nubi2-brand-row {
+    padding: 0;
+    flex-shrink: 0;
+  }
+
+  .nubi2-brand-by {
+    display: none;
+  }
+
   .nubi2-nav {
     flex-direction: row;
-    gap: 2px;
+    gap: 4px;
     flex: 1 1 0;
     min-width: 0;
     overflow-x: auto;
@@ -1975,8 +2275,9 @@
 
   .nubi2-nav-item {
     width: auto;
-    padding: 7px 10px;
+    padding: 8px 10px;
     white-space: nowrap;
+    min-height: 40px;
   }
 
   .nubi2-sidebar-foot {
@@ -1984,6 +2285,7 @@
     padding-top: 0;
     flex-direction: row;
     align-items: center;
+    flex-shrink: 0;
   }
 
   .nubi2-rail-divider,
@@ -1997,21 +2299,75 @@
     overflow-y: auto;
   }
 
+  .nubi2-ws-header {
+    flex-wrap: wrap;
+  }
+
   .nubi2-files-split {
     grid-template-columns: 1fr;
   }
 }
 
+@media (max-width: 560px) {
+  .nubi2-quick-actions {
+    gap: 8px 10px;
+  }
+
+  .nubi2-quick-divider {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .nubi2-sidebar {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+
+  .nubi2-sidebar-foot {
+    display: none;
+  }
+
+  .nubi2-menu-btn,
+  .nubi2-nav-item,
+  .nubi2-attach-btn,
+  .nubi2-send-btn,
+  .nubi2-quick-action-btn,
+  .nubi2-ws-pill-btn,
+  .nubi2-vp-tab,
+  .nubi2-expand-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .nubi2-home-center {
+    padding: 0 14px 20px;
+    margin-top: -10px;
+  }
+
+  .nubi2-workspace {
+    padding: 12px 12px 12px;
+    gap: 10px;
+  }
+
+  .nubi2-page {
+    padding: 16px 14px 24px;
+  }
+
+  .nubi2-brand-name {
+    display: none;
+  }
+}
+
 @media (max-height: 640px) {
-  .nubi2-home-stage-wrap {
-    height: clamp(190px, 40vh, 250px);
-    min-height: 180px;
+  .plush-stage.is-home .plush-stage-frame {
+    max-height: clamp(240px, 50vh, 320px);
   }
 
   .nubi2-home-center {
     gap: 10px;
     padding-bottom: 14px;
-    margin-top: -12px;
+    margin-top: -10px;
   }
 
   .nubi2-home-headline {
@@ -2023,7 +2379,462 @@
   .nubi2-customize-btn,
   .nubi2-send-btn,
   .nubi2-nav-item,
-  .nubi2-state-btn {
+  .nubi2-state-btn,
+  .nubi2-resume-pill,
+  .skip-link {
     transition: none;
   }
 }
+
+/* ------------------------------------------------------------------ Memory Review Queue */
+
+.nubi2-memory-review-card {
+  border: 1px solid rgba(180, 118, 22, 0.35);
+  background: rgba(254, 245, 200, 0.55);
+  border-radius: 16px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+  color: var(--n2-ink);
+}
+
+[data-theme="dark"] .nubi2-memory-review-card {
+  background: rgba(242, 188, 87, 0.12);
+  border-color: rgba(242, 188, 87, 0.38);
+}
+
+.nubi2-memory-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nubi2-memory-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nubi2-memory-review-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--n2-surface);
+  border: 1px solid var(--n2-line);
+  min-width: 0;
+}
+
+.nubi2-memory-review-copy {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+
+.nubi2-memory-review-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* ------------------------------------------------------------------ Provider 4-State Capability Pills */
+
+.nubi2-provider-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.nubi2-provider-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+.nubi2-provider-check.is-ok {
+  background: rgba(22, 163, 74, 0.14);
+  color: #166534;
+  border-color: rgba(22, 163, 74, 0.28);
+}
+
+.nubi2-provider-check.is-warn {
+  background: rgba(180, 83, 9, 0.12);
+  color: #92400e;
+  border-color: rgba(180, 83, 9, 0.28);
+}
+
+[data-theme="dark"] .nubi2-provider-check.is-ok {
+  background: rgba(74, 222, 128, 0.16);
+  color: #86efac;
+  border-color: rgba(74, 222, 128, 0.34);
+}
+
+[data-theme="dark"] .nubi2-provider-check.is-warn {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.34);
+}
+
+/* ------------------------------------------------------------------ Home Conversations Bar & Room Tab Delete */
+
+.nubi2-home-conv-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.nubi2-conv-pill-wrap,
+.room-tab-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.nubi2-conv-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-ink-muted);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 220px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nubi2-conv-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nubi2-conv-pill.is-active {
+  background: var(--n2-active-bg);
+  color: var(--n2-active-ink);
+  border-color: rgba(124, 58, 237, 0.35);
+  font-weight: 700;
+}
+
+.nubi2-conv-del-btn,
+.room-tab-del {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--n2-line);
+  background: var(--n2-surface);
+  color: var(--n2-ink-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nubi2-conv-del-btn.is-confirm,
+.room-tab-del.is-confirm {
+  background: #be123c;
+  color: #ffffff;
+  border-color: #be123c;
+}
+
+.nubi2-conv-new-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px dashed rgba(124, 58, 237, 0.45);
+  background: var(--n2-surface-soft);
+  color: var(--n2-active-ink);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* ------------------------------------------------------------------ Home Mission Hub & Per-Goal Usage Pill */
+
+.nubi2-home-mission-hub {
+  width: 100%;
+  max-width: 780px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+  text-align: left;
+  min-width: 0;
+}
+
+.nubi2-mission-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.nubi2-mission-card {
+  background: var(--n2-surface);
+  border: 1px solid var(--n2-line);
+  border-radius: 16px;
+  padding: 13px 15px;
+  box-shadow: var(--n2-shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nubi2-mission-card.is-error {
+  border-color: rgba(190, 18, 60, 0.38);
+  background: rgba(255, 228, 230, 0.52);
+}
+
+.nubi2-mission-card.is-approval {
+  border-color: rgba(180, 83, 9, 0.38);
+  background: rgba(254, 243, 199, 0.45);
+}
+
+[data-theme="dark"] .nubi2-mission-card.is-error {
+  background: rgba(190, 18, 60, 0.16);
+  border-color: rgba(251, 113, 133, 0.4);
+}
+
+[data-theme="dark"] .nubi2-mission-card.is-approval {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.38);
+}
+
+.nubi2-mission-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nubi2-mission-err-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--n2-ink);
+}
+
+.nubi2-mission-goal-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--n2-ink);
+}
+
+.nubi2-mission-meta-line {
+  font-size: 0.76rem;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-mission-copy {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--n2-ink);
+}
+
+.nubi2-mission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.nubi2-agent-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nubi2-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--n2-surface-soft);
+  color: var(--n2-ink);
+  font-size: 0.78rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.nubi2-agent-role {
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-home-approval-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nubi2-home-approval-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--n2-surface);
+  border: 1px solid var(--n2-line);
+}
+
+.nubi2-home-approval-meta {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 0.8rem;
+}
+
+.nubi2-home-approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nubi2-home-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nubi2-home-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: var(--n2-ink-muted);
+}
+
+.nubi2-home-step.is-done {
+  color: var(--n2-ink);
+}
+
+.nubi2-home-step-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--n2-surface-soft);
+  color: var(--n2-active-ink);
+  flex-shrink: 0;
+}
+
+.nubi2-home-step.is-done .nubi2-home-step-icon {
+  background: rgba(22, 163, 74, 0.16);
+  color: #166534;
+}
+
+.nubi2-home-step.is-failed .nubi2-home-step-icon {
+  background: rgba(190, 18, 60, 0.16);
+  color: #9f1239;
+}
+
+[data-theme="dark"] .nubi2-home-step.is-done .nubi2-home-step-icon {
+  color: #86efac;
+}
+
+[data-theme="dark"] .nubi2-home-step.is-failed .nubi2-home-step-icon {
+  color: #fecdd3;
+}
+
+.nubi2-home-file-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nubi2-recent-goals-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--n2-line);
+  padding-top: 8px;
+}
+
+.nubi2-recent-goal-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.76rem;
+  min-width: 0;
+}
+
+.nubi2-recent-goal-title {
+  color: var(--n2-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.nubi2-goal-usage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--n2-surface-soft);
+  color: var(--n2-active-ink);
+  border: 1px solid var(--n2-line);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.nubi2-goal-usage-pill.is-compact {
+  padding: 2px 7px;
+  font-size: 0.7rem;
+}
+
+@media (max-width: 640px) {
+  .nubi2-home-mission-hub {
+    max-width: 100%;
+  }
+
+  .nubi2-mission-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .nubi2-conv-pill {
+    max-width: 170px;
+  }
+}
+

@@ -698,6 +698,28 @@ impl CognitiveMemoryManager {
             crate::storage::reject_secret(s)?;
         }
 
+        let trimmed_content = content.trim();
+        let summary = match summary {
+            Some(s) if !s.trim().is_empty() => Some(s),
+            _ if trimmed_content.chars().count() > 360 => {
+                let first_line = trimmed_content
+                    .split(['\n', '.'])
+                    .next()
+                    .unwrap_or(trimmed_content)
+                    .trim();
+                let base = if first_line.chars().count() >= 24 {
+                    first_line
+                } else {
+                    trimmed_content
+                };
+                Some(base.chars().take(260).collect::<String>())
+            }
+            _ => None,
+        };
+        if let Some(s) = &summary {
+            crate::storage::reject_secret(s)?;
+        }
+
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let tags_json = serde_json::to_string(&tags)?;
@@ -720,7 +742,7 @@ impl CognitiveMemoryManager {
                     &id,
                     memory_type.as_str(),
                     category,
-                    content.trim(),
+                    trimmed_content,
                     summary,
                     &tags_json,
                     importance.clamp(1, 10),
@@ -747,7 +769,7 @@ impl CognitiveMemoryManager {
             id,
             memory_type,
             category: category.to_string(),
-            content: content.trim().to_string(),
+            content: trimmed_content.to_string(),
             summary,
             tags,
             importance: importance.clamp(1, 10),
@@ -777,7 +799,35 @@ impl CognitiveMemoryManager {
         tags: Option<&[String]>,
         min_importance: Option<i32>,
         limit: usize,
+        use_embeddings: bool,
+    ) -> NubiResult<Vec<MemorySearchResult>> {
+        self.query_memories_with(
+            query,
+            memory_type,
+            agent_id,
+            category_prefix,
+            tags,
+            min_importance,
+            limit,
+            use_embeddings,
+            false,
+        )
+    }
+
+    /// Same as [`Self::query_memories`]; `include_withheld` also returns lessons that are
+    /// under review (used for deduplication so flagged rows are never re-created).
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_memories_with(
+        &self,
+        query: Option<&str>,
+        memory_type: Option<MemoryType>,
+        agent_id: Option<&str>,
+        category_prefix: Option<&str>,
+        tags: Option<&[String]>,
+        min_importance: Option<i32>,
+        limit: usize,
         _use_embeddings: bool,
+        include_withheld: bool,
     ) -> NubiResult<Vec<MemorySearchResult>> {
         let config = self.config.read().unwrap();
         if !config.enabled {
@@ -789,16 +839,7 @@ impl CognitiveMemoryManager {
 
         // Build FTS5 query if text search requested
         if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
-            let tokens: Vec<String> = q
-                .split_whitespace()
-                .map(|w| {
-                    w.chars()
-                        .filter(|c| c.is_alphanumeric() || *c == '_')
-                        .collect::<String>()
-                })
-                .filter(|w| !w.is_empty())
-                .map(|w| format!("\"{w}\"*"))
-                .collect();
+            let tokens = fts_meaningful_tokens(q);
 
             if !tokens.is_empty() {
                 let fts_expr = tokens.join(" OR ");
@@ -1000,6 +1041,11 @@ impl CognitiveMemoryManager {
             })?;
         }
 
+        // Lessons waiting for (or denied) human review never steer future behaviour.
+        if !include_withheld {
+            results.retain(|r| !is_withheld_from_retrieval(&r.memory));
+        }
+
         // Sort by relevance and limit
         results.sort_by(|a, b| b.relevance_score.partial_cmp(&a.relevance_score).unwrap_or(std::cmp::Ordering::Equal));
         results.truncate(limit);
@@ -1083,6 +1129,11 @@ impl CognitiveMemoryManager {
 
     /// Update a memory
     pub fn update_memory(&self, id: &str, updates: MemoryUpdate) -> NubiResult<()> {
+        let existing = self.get_memory(id)?.ok_or_else(|| NubiError::NotFound("Memory".into()))?;
+        crate::storage::validate_memory_input(&existing.category, updates.tags.as_deref().unwrap_or_default())?;
+        if let Some(metadata) = &updates.metadata {
+            validate_client_metadata(metadata)?;
+        }
         crate::storage::reject_secret(&updates.content.as_deref().unwrap_or(""))?;
         
         self.db.with_conn(|conn| {
@@ -1187,7 +1238,7 @@ impl CognitiveMemoryManager {
         let sentences: Vec<&str> = conversation_text
             .split(['.', '!', '?', '\n'])
             .map(|s| s.trim())
-            .filter(|s| s.len() > 20 && s.len() < 500)
+            .filter(|s| s.chars().count() >= 12 && s.chars().count() < 500)
             .collect();
 
         for sentence in sentences {
@@ -1240,38 +1291,55 @@ impl CognitiveMemoryManager {
         })
     }
 
-    /// Memories the agent should see for this turn: query matches plus recent learned lessons.
+    /// Memories the agent should see for this turn: selectively ranked via hybrid
+    /// BM25 + local-embedding cosine + importance score with hard per-item caps.
     pub fn memories_for_prompt(
         &self,
         query: &str,
         agent_id: Option<&str>,
         limit: usize,
     ) -> NubiResult<Vec<CognitiveMemory>> {
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        let mut push = |out: &mut Vec<CognitiveMemory>, mut memory: CognitiveMemory| {
-            if memory.supersedes.is_some() {
-                return;
-            }
-            if seen.insert(memory.id.clone()) {
-                // Work on a prompt-only copy. Older versions saved complete web
-                // responses and even nested recall results after this delimiter.
-                if matches!(memory.category.as_str(), "execution.success" | "execution.failure") {
-                    if let Some(end) = memory.content.find(" | Outcome: ") {
-                        memory.content.truncate(end);
-                    }
-                }
-                memory.content = memory.content.chars().take(1200).collect();
-                // recall serializes the entire row. Do not echo old error logs,
-                // task metadata or additional copies of text back to the model.
-                memory.metadata = Value::Null;
-                memory.summary = None;
-                out.push(memory);
-            }
-        };
-        for result in self.query_memories(Some(query), None, agent_id, None, None, Some(3), limit, false)? {
-            push(&mut out, result.memory);
+        if limit == 0 || query.trim().is_empty() {
+            return Ok(Vec::new());
         }
+        let query_vec = crate::semantic::local_embedding(query);
+        let mut seen = std::collections::HashSet::new();
+        let mut scored: Vec<(f32, CognitiveMemory)> = Vec::new();
+
+        let normalize_copy = |mut memory: CognitiveMemory| -> CognitiveMemory {
+            let mut text = memory
+                .summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&memory.content)
+                .to_string();
+            if matches!(memory.category.as_str(), "execution.success" | "execution.failure") {
+                if let Some(end) = text.find(" | Outcome: ") {
+                    text.truncate(end);
+                }
+            }
+            memory.content = text.chars().take(360).collect();
+            memory.metadata = Value::Null;
+            memory.summary = None;
+            memory
+        };
+
+        // 1. FTS5 candidates scored with hybrid BM25 + cosine + importance.
+        for result in self.query_memories(Some(query), None, agent_id, None, None, Some(3), limit * 3, false)? {
+            if result.memory.supersedes.is_some() || !seen.insert(result.memory.id.clone()) {
+                continue;
+            }
+            let mem_vec = crate::semantic::local_embedding(&result.memory.content);
+            let cos = crate::semantic::cosine(&query_vec, &mem_vec).max(0.0);
+            let bm25 = result.relevance_score.clamp(0.0, 1.0);
+            let imp = (result.memory.importance as f32 / 10.0).clamp(0.0, 1.0);
+            let hybrid = 0.55 * bm25 + 0.35 * cos + 0.10 * imp;
+            if hybrid >= 0.22 {
+                scored.push((hybrid, normalize_copy(result.memory)));
+            }
+        }
+
+        // 2. Include verified procedural execution lessons ONLY when semantically relevant.
         for result in self.query_memories(
             None,
             Some(MemoryType::Procedural),
@@ -1279,28 +1347,32 @@ impl CognitiveMemoryManager {
             Some("execution"),
             None,
             Some(4),
-            8,
+            12,
             false,
         )? {
+            if result.memory.supersedes.is_some() || !seen.insert(result.memory.id.clone()) {
+                continue;
+            }
             let verified = result
                 .memory
                 .tags
                 .iter()
-                .any(|tag| tag == "verified" || tag == "reusable");
-            if verified {
-                push(&mut out, result.memory);
+                .any(|tag| tag == "verified" || tag == "reusable")
+                && result.memory.metadata.get("verified").and_then(Value::as_bool) != Some(false)
+                && contradicts_success(&result.memory.content).is_none();
+            if !verified {
+                continue;
+            }
+            let mem_vec = crate::semantic::local_embedding(&result.memory.content);
+            let cos = crate::semantic::cosine(&query_vec, &mem_vec).max(0.0);
+            if cos >= 0.25 {
+                let imp = (result.memory.importance as f32 / 10.0).clamp(0.0, 1.0);
+                scored.push((0.80 * cos + 0.20 * imp, normalize_copy(result.memory)));
             }
         }
-        if out.len() < limit {
-            for result in self.query_memories(None, None, agent_id, None, None, Some(5), limit, false)? {
-                push(&mut out, result.memory);
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-        out.truncate(limit);
-        Ok(out)
+
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(scored.into_iter().take(limit).map(|(_, m)| m).collect())
     }
 
     /// Collapse duplicate FTS rows left by earlier builds that inserted twice.
@@ -1317,6 +1389,45 @@ impl CognitiveMemoryManager {
         })
     }
 
+    fn persist_extracted(
+        &self,
+        memory_type: MemoryType,
+        category: &str,
+        content: &str,
+        tags: Vec<String>,
+        importance: i32,
+        confidence: f32,
+        agent_id: Option<&str>,
+        room_id: Option<&str>,
+        conversation_id: Option<&str>,
+        sentence: &str,
+    ) -> NubiResult<Option<CognitiveMemory>> {
+        if content.chars().count() > 240 {
+            return Ok(None);
+        }
+        if self.has_similar_memory(content, agent_id)? {
+            return Ok(None);
+        }
+        let stored = self.store_memory(
+            memory_type,
+            category,
+            content,
+            tags,
+            importance,
+            MemorySource::Automatic,
+            agent_id,
+            room_id,
+            conversation_id,
+            None,
+            confidence,
+            vec![],
+            json!({"extracted_from": sentence, "extractor": "heuristic"}),
+        )?;
+        let vector = crate::semantic::local_embedding(&stored.content);
+        let _ = self.attach_embedding(&stored.id, &vector, "local-fallback");
+        Ok(Some(stored))
+    }
+
     async fn try_extract_preference(
         &self,
         sentence: &str,
@@ -1324,36 +1435,19 @@ impl CognitiveMemoryManager {
         room_id: Option<&str>,
         conversation_id: Option<&str>,
     ) -> NubiResult<Option<CognitiveMemory>> {
-        let content = format!("Preference observed: {}", sentence);
-        if content.len() > 240 {
-            return Ok(None);
-        }
-        if self.has_similar_memory(&content, agent_id)? {
-            return Ok(None);
-        }
-        
-        Ok(Some(CognitiveMemory {
-            id: Uuid::new_v4().to_string(),
-            memory_type: MemoryType::Semantic,
-            category: "preference".into(),
-            content,
-            summary: None,
-            tags: vec!["preference".to_string(), "auto-extracted".to_string()],
-            importance: 4,
-            source: MemorySource::Automatic,
-            agent_id: agent_id.map(ToString::to_string),
-            room_id: room_id.map(ToString::to_string),
-            conversation_id: conversation_id.map(ToString::to_string),
-            created_at: Utc::now().to_rfc3339(),
-            updated_at: Utc::now().to_rfc3339(),
-            last_accessed: None,
-            access_count: 0,
-            embedding_id: None,
-            confidence: 0.7,
-            supersedes: None,
-            related_memories: vec![],
-            metadata: json!({"extracted_from": sentence, "extractor": "heuristic"}),
-        }))
+        let content = format!("Preference observed: {}", sentence.trim());
+        self.persist_extracted(
+            MemoryType::Semantic,
+            "preference",
+            &content,
+            vec!["preference".to_string(), "auto-extracted".to_string()],
+            5,
+            0.75,
+            agent_id,
+            room_id,
+            conversation_id,
+            sentence,
+        )
     }
 
     async fn try_extract_user_fact(
@@ -1363,36 +1457,19 @@ impl CognitiveMemoryManager {
         room_id: Option<&str>,
         conversation_id: Option<&str>,
     ) -> NubiResult<Option<CognitiveMemory>> {
-        let content = format!("User fact: {}", sentence);
-        if content.len() > 240 {
-            return Ok(None);
-        }
-        if self.has_similar_memory(&content, agent_id)? {
-            return Ok(None);
-        }
-        
-        Ok(Some(CognitiveMemory {
-            id: Uuid::new_v4().to_string(),
-            memory_type: MemoryType::Episodic,
-            category: "user.fact".into(),
-            content,
-            summary: None,
-            tags: vec!["user-fact".to_string(), "auto-extracted".to_string()],
-            importance: 5,
-            source: MemorySource::Automatic,
-            agent_id: agent_id.map(ToString::to_string),
-            room_id: room_id.map(ToString::to_string),
-            conversation_id: conversation_id.map(ToString::to_string),
-            created_at: Utc::now().to_rfc3339(),
-            updated_at: Utc::now().to_rfc3339(),
-            last_accessed: None,
-            access_count: 0,
-            embedding_id: None,
-            confidence: 0.7,
-            supersedes: None,
-            related_memories: vec![],
-            metadata: json!({"extracted_from": sentence, "extractor": "heuristic"}),
-        }))
+        let content = format!("User fact: {}", sentence.trim());
+        self.persist_extracted(
+            MemoryType::Episodic,
+            "user.fact",
+            &content,
+            vec!["user-fact".to_string(), "auto-extracted".to_string()],
+            5,
+            0.7,
+            agent_id,
+            room_id,
+            conversation_id,
+            sentence,
+        )
     }
 
     async fn try_extract_decision(
@@ -1402,36 +1479,19 @@ impl CognitiveMemoryManager {
         room_id: Option<&str>,
         conversation_id: Option<&str>,
     ) -> NubiResult<Option<CognitiveMemory>> {
-        let content = format!("Decision: {}", sentence);
-        if content.len() > 240 {
-            return Ok(None);
-        }
-        if self.has_similar_memory(&content, agent_id)? {
-            return Ok(None);
-        }
-        
-        Ok(Some(CognitiveMemory {
-            id: Uuid::new_v4().to_string(),
-            memory_type: MemoryType::Semantic,
-            category: "decision".into(),
-            content,
-            summary: None,
-            tags: vec!["decision".to_string(), "auto-extracted".to_string()],
-            importance: 6,
-            source: MemorySource::Automatic,
-            agent_id: agent_id.map(ToString::to_string),
-            room_id: room_id.map(ToString::to_string),
-            conversation_id: conversation_id.map(ToString::to_string),
-            created_at: Utc::now().to_rfc3339(),
-            updated_at: Utc::now().to_rfc3339(),
-            last_accessed: None,
-            access_count: 0,
-            embedding_id: None,
-            confidence: 0.8,
-            supersedes: None,
-            related_memories: vec![],
-            metadata: json!({"extracted_from": sentence, "extractor": "heuristic"}),
-        }))
+        let content = format!("Decision: {}", sentence.trim());
+        self.persist_extracted(
+            MemoryType::Semantic,
+            "decision",
+            &content,
+            vec!["decision".to_string(), "auto-extracted".to_string()],
+            6,
+            0.8,
+            agent_id,
+            room_id,
+            conversation_id,
+            sentence,
+        )
     }
 
     /// Learn from task execution (success or failure)
@@ -1447,16 +1507,23 @@ impl CognitiveMemoryManager {
         // a web page, or save stdout, credentials or provider error bodies.
         crate::storage::reject_secret(task_description)?;
         let task_description: String = task_description.chars().take(320).collect();
-        let success = failure.is_none();
-        let error = failure.map(|e| match e {
-            NubiError::Network(_) => "network unavailable",
-            NubiError::PermissionDenied(_) | NubiError::Security(_) => "access denied",
-            NubiError::NotFound(_) => "resource missing",
-            NubiError::Validation(_) => "validation failed",
-            NubiError::Provider(_) => "provider failure",
-            NubiError::Cancelled => "cancelled",
-            _ => "tool failure",
-        });
+        let text_contradiction = if failure.is_none() {
+            contradicts_success(&task_description)
+        } else {
+            None
+        };
+        let success = failure.is_none() && text_contradiction.is_none();
+        let error = failure
+            .map(|e| match e {
+                NubiError::Network(_) => "network unavailable",
+                NubiError::PermissionDenied(_) | NubiError::Security(_) => "access denied",
+                NubiError::NotFound(_) => "resource missing",
+                NubiError::Validation(_) => "validation failed",
+                NubiError::Provider(_) => "provider failure",
+                NubiError::Cancelled => "cancelled",
+                _ => "tool failure",
+            })
+            .or(text_contradiction);
         let pattern_type = if success { "success" } else { "failure" };
         let content = format!(
             "{} pattern: {} | Tools: {} | Status: {}",
@@ -1495,6 +1562,229 @@ impl CognitiveMemoryManager {
                 "task": task_description
             }),
         )
+    }
+
+    /// Goal-level learning, linked to verified evidence. A lesson is recorded as a success
+    /// ONLY when the goal finished with at least one verified receipt and none of those
+    /// receipts (or the closing summary) contradicts success (non-zero exit, incomplete,
+    /// stopped before proof). Everything else is recorded as a failure, or skipped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn learn_from_goal(
+        &self,
+        goal: &str,
+        goal_id: &str,
+        tools_used: &[String],
+        receipts: &[String],
+        reached_done: bool,
+        failure: Option<&str>,
+        agent_id: Option<&str>,
+        room_id: Option<&str>,
+    ) -> NubiResult<Option<CognitiveMemory>> {
+        if crate::storage::reject_secret(goal).is_err() {
+            return Ok(None);
+        }
+        let task: String = goal.chars().take(240).collect();
+        let contradiction = receipts
+            .iter()
+            .find_map(|r| contradicts_success(r))
+            .map(str::to_string);
+        let verified = reached_done
+            && failure.is_none()
+            && !receipts.is_empty()
+            && contradiction.is_none();
+        if !verified && failure.is_none() && contradiction.is_none() {
+            // Finished without any proof: nothing trustworthy to learn.
+            return Ok(None);
+        }
+        let evidence: Vec<String> = receipts
+            .iter()
+            .filter(|r| crate::storage::reject_secret(r).is_ok())
+            .take(4)
+            .map(|r| r.chars().take(140).collect::<String>())
+            .collect();
+        let kind = if verified { "success" } else { "failure" };
+        let reason = failure
+            .map(|f| f.chars().take(160).collect::<String>())
+            .or(contradiction.clone().map(|c| format!("contradicting evidence: {c}")))
+            .unwrap_or_default();
+        let content = if verified {
+            format!(
+                "success pattern: {task} | Tools: {} | Evidence: {}",
+                tools_used.join(", "),
+                evidence.join(" ; ")
+            )
+        } else {
+            format!(
+                "failure pattern: {task} | Tools: {} | Reason: {reason}",
+                tools_used.join(", ")
+            )
+        };
+        let tags = vec![
+            "learned-pattern".to_string(),
+            kind.to_string(),
+            if verified { "reusable" } else { "avoid" }.to_string(),
+            if verified { "verified" } else { "unverified" }.to_string(),
+        ];
+        let memory = self.store_memory(
+            MemoryType::Procedural,
+            &format!("execution.{kind}"),
+            &content,
+            tags,
+            if verified { 6 } else { 5 },
+            MemorySource::Learned,
+            agent_id,
+            room_id,
+            None,
+            Some(format!("{kind} pattern for: {task}")),
+            if verified { 0.8 } else { 0.9 },
+            vec![],
+            json!({
+                "goal_id": goal_id,
+                "tools_used": tools_used,
+                "success": verified,
+                "verified": verified,
+                "evidence": evidence,
+                "failure_reason": reason,
+                "task": task,
+            }),
+        )?;
+        Ok(Some(memory))
+    }
+
+    /// Finds legacy lessons that claim success but are contradicted by their own text or
+    /// carry no linked evidence, and puts them into review. Nothing is deleted or
+    /// rewritten beyond a `review` marker; the audit is idempotent.
+    pub fn audit_legacy_lessons(&self) -> NubiResult<usize> {
+        let rows: Vec<(String, String, String, String, String)> = self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, content, tags_json, metadata_json, category FROM cognitive_memories
+                 WHERE memory_type='procedural' OR category LIKE 'execution.%' OR category='procedural.execution'",
+            )?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row?);
+            }
+            Ok(out)
+        })?;
+        let mut flagged = 0usize;
+        for (id, content, tags_raw, meta_raw, category) in rows {
+            let mut meta: Value = serde_json::from_str(&meta_raw).unwrap_or(json!({}));
+            if meta.get("review").is_some() {
+                continue;
+            }
+            let lower = content.to_lowercase();
+            let claims_success = lower.starts_with("success pattern")
+                || lower.starts_with("successful task")
+                || category.ends_with("success")
+                || meta.get("success").and_then(Value::as_bool) == Some(true);
+            if !claims_success {
+                continue;
+            }
+            let has_evidence = meta
+                .get("evidence")
+                .and_then(Value::as_array)
+                .is_some_and(|e| !e.is_empty());
+            let meta_unverified = meta.get("verified").and_then(Value::as_bool) == Some(false);
+            let meta_nonzero_exit = meta
+                .get("exit_code")
+                .or_else(|| meta.get("exit"))
+                .and_then(Value::as_i64)
+                .is_some_and(|code| code != 0);
+            let uses_run_command = meta.get("tool").and_then(Value::as_str) == Some("run_command")
+                || meta
+                    .get("tools_used")
+                    .and_then(Value::as_array)
+                    .is_some_and(|t| t.iter().any(|v| v.as_str() == Some("run_command")));
+            let verified_zero_exit = meta.get("verified").and_then(Value::as_bool) == Some(true)
+                && meta
+                    .get("exit_code")
+                    .or_else(|| meta.get("exit"))
+                    .and_then(Value::as_i64)
+                    == Some(0);
+            let reason = if meta_nonzero_exit {
+                Some("Metadata recorded a non-zero exit status".to_string())
+            } else if meta_unverified {
+                Some("Marked as unverified in recorded metadata".to_string())
+            } else if let Some(marker) = contradicts_success(&content) {
+                Some(format!("The recorded text contradicts success: {marker}"))
+            } else if uses_run_command && !has_evidence && !verified_zero_exit {
+                Some("Command lesson without a verified exit status".to_string())
+            } else {
+                None
+            };
+            let Some(reason) = reason else { continue };
+            meta["review"] = json!({
+                "status": "pending",
+                "reason": reason,
+                "flagged_at": Utc::now().to_rfc3339(),
+            });
+            let mut tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
+            if !tags.iter().any(|t| t == "needs-review") {
+                tags.push("needs-review".into());
+            }
+            self.db.with_conn(|conn| {
+                conn.execute(
+                    "UPDATE cognitive_memories SET metadata_json=?2, tags_json=?3 WHERE id=?1",
+                    params![id, meta.to_string(), serde_json::to_string(&tags)?],
+                )?;
+                Ok(())
+            })?;
+            flagged += 1;
+        }
+        Ok(flagged)
+    }
+
+    /// Lessons held for review (pending), newest first. Never filtered by retrieval rules.
+    pub fn list_review_memories(&self) -> NubiResult<Vec<CognitiveMemory>> {
+        let ids: Vec<String> = self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM cognitive_memories WHERE metadata_json LIKE '%\"review\"%' ORDER BY created_at DESC LIMIT 200",
+            )?;
+            let mapped = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for row in mapped {
+                out.push(row?);
+            }
+            Ok(out)
+        })?;
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(memory) = self.get_memory(&id)? {
+                if memory
+                    .metadata
+                    .pointer("/review/status")
+                    .and_then(Value::as_str)
+                    == Some("pending")
+                {
+                    out.push(memory);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `keep=true` confirms the lesson (it becomes retrievable again); `keep=false`
+    /// dismisses it from retrieval while preserving the row for audit.
+    pub fn resolve_review(&self, id: &str, keep: bool) -> NubiResult<()> {
+        let memory = self
+            .get_memory(id)?
+            .ok_or_else(|| NubiError::NotFound("Memory not found".into()))?;
+        let mut meta = memory.metadata.clone();
+        if meta.get("review").is_none() {
+            return Err(NubiError::Validation("Memory is not under review".into()));
+        }
+        meta["review"]["status"] = json!(if keep { "confirmed" } else { "dismissed" });
+        meta["review"]["resolved_at"] = json!(Utc::now().to_rfc3339());
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE cognitive_memories SET metadata_json=?2 WHERE id=?1",
+                params![id, meta.to_string()],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn attach_embedding(&self, id: &str, vector: &[f32], source: &str) -> NubiResult<()> {
@@ -1842,7 +2132,7 @@ impl CognitiveMemoryManager {
             {
                 continue;
             }
-            let existing = self.query_memories(
+            let existing = self.query_memories_with(
                 Some(&task.title),
                 Some(MemoryType::Procedural),
                 Some(&task.assigned_agent_id),
@@ -1851,13 +2141,15 @@ impl CognitiveMemoryManager {
                 None,
                 20,
                 false,
+                true,
             )?;
             if existing.iter().any(|hit| {
                 hit.memory.metadata.get("task_id").and_then(Value::as_str) == Some(task.id.as_str())
             }) {
                 continue;
             }
-            let success = task.status == "completed";
+            let contradiction = contradicts_success(output);
+            let success = task.status == "completed" && contradiction.is_none();
             let content = format!(
                 "{} task '{}': {}",
                 if success { "Successful" } else { "Failed" },
@@ -1877,12 +2169,23 @@ impl CognitiveMemoryManager {
                 Some(task.title.clone()),
                 if success { 0.8 } else { 0.7 },
                 vec![],
-                json!({
-                    "task_id": task.id,
-                    "task": task.title,
-                    "success": success,
-                    "tools_used": []
-                }),
+                {
+                    let mut meta = json!({
+                        "task_id": task.id,
+                        "task": task.title,
+                        "success": success,
+                        "tools_used": [],
+                        "evidence": [],
+                    });
+                    if task.status == "completed" && !success {
+                        meta["review"] = json!({
+                            "status": "pending",
+                            "reason": contradiction,
+                            "flagged_at": Utc::now().to_rfc3339(),
+                        });
+                    }
+                    meta
+                },
             )?;
             stored += 1;
         }
@@ -1902,6 +2205,109 @@ impl CognitiveMemoryManager {
             None => true,
         }
     }
+}
+
+/// True for lessons that must not influence retrieval: pending or dismissed review.
+pub(crate) fn is_withheld_from_retrieval(memory: &CognitiveMemory) -> bool {
+    matches!(
+        memory
+            .metadata
+            .pointer("/review/status")
+            .and_then(Value::as_str),
+        Some("pending") | Some("dismissed")
+    )
+}
+
+/// Returns the first marker proving that text describing a "success" actually failed,
+/// stopped early, or was incomplete (non-zero exit codes included).
+pub(crate) fn contradicts_success(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    // exit=N, exit N, exit: N, "exit":N, [exit N], exit_code=N, exitcode=N
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("exit") {
+        let mut i = from + pos + 4;
+        if lower[i..].starts_with("_code") || lower[i..].starts_with(" code") {
+            i += 5;
+        } else if lower[i..].starts_with("code") {
+            i += 4;
+        }
+        let next_from = i;
+        while i < bytes.len() && matches!(bytes[i], b'=' | b':' | b' ' | b'"' | b'\\') {
+            i += 1;
+        }
+        let digits_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i > digits_start && lower[digits_start..i].parse::<i64>().is_ok_and(|n| n != 0) {
+            return Some("non-zero exit status");
+        }
+        from = next_from;
+    }
+    for (needle, label) in [
+        ("nonzero", "non-zero exit status"),
+        ("non-zero", "non-zero exit status"),
+        ("stopped before", "stopped before the objective was proven"),
+        ("stopped after", "stopped without new evidence"),
+        ("not verified", "result not verified"),
+        ("no verified", "no verified evidence"),
+        ("step limit reached", "step limit reached"),
+        ("interrupted generation", "interrupted"),
+        ("exceeded budget", "budget exceeded"),
+        ("incomplete", "incomplete result"),
+        ("command did not complete", "command did not complete"),
+        ("sem evid", "no evidence"),
+        ("falhou", "task failed"),
+        ("comando falhou", "command failed"),
+        ("não conclu", "not completed"),
+        ("nao conclu", "not completed"),
+        ("incompleto", "incomplete result"),
+        ("sem sucesso", "unsuccessful result"),
+        ("não verificado", "result not verified"),
+        ("nao verificado", "result not verified"),
+    ] {
+        if lower.contains(needle) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+/// Filters PT-BR/EN stopwords and short filler tokens before constructing FTS5 queries.
+pub(crate) fn fts_meaningful_tokens(query: &str) -> Vec<String> {
+    const STOPWORDS: &[&str] = &[
+        "de", "da", "do", "das", "dos", "em", "no", "na", "nos", "nas", "um", "uma", "uns",
+        "umas", "para", "por", "com", "sem", "que", "qual", "quais", "como", "sobre", "entre",
+        "mais", "menos", "muito", "muita", "este", "esta", "isso", "isto", "esse", "essa",
+        "aqui", "onde", "quando", "porque", "pelo", "pela", "seu", "sua", "seus", "suas",
+        "meu", "minha", "meus", "minhas", "você", "voce", "ele", "ela", "eles", "elas",
+        "the", "and", "for", "with", "from", "that", "this", "what", "how", "about", "into",
+        "your", "you", "our", "are", "was", "were", "has", "have", "had", "not", "but", "can",
+        "will", "should", "would", "could", "all", "any", "one", "out", "use", "get",
+    ];
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in query.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        let cleaned = raw;
+        if cleaned.is_empty() {
+            continue;
+        }
+        let is_short_acronym = cleaned.chars().count() == 2
+            && cleaned.chars().all(|c| c.is_ascii_uppercase())
+            && matches!(cleaned, "IA" | "AI" | "UI" | "UX" | "DB" | "PR" | "CI" | "OS");
+        let lower = cleaned.to_lowercase();
+        if !is_short_acronym && (lower.chars().count() < 3 || STOPWORDS.contains(&lower.as_str())) {
+            continue;
+        }
+        if seen.insert(lower) {
+            out.push(format!("\"{cleaned}\"*"));
+            if out.len() >= 12 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn normalize_memory_text(value: &str) -> String {
@@ -1924,6 +2330,13 @@ pub struct MemoryUpdate {
     pub supersedes: Option<String>,
     pub related_memories: Option<Vec<String>>,
     pub metadata: Option<Value>,
+}
+
+pub(crate) fn validate_client_metadata(metadata: &Value) -> NubiResult<()> {
+    if ["verified", "success", "evidence", "review"].iter().any(|key| metadata.get(*key).is_some()) {
+        return Err(NubiError::PermissionDenied("Execution and review metadata is managed by Nubi".into()));
+    }
+    Ok(())
 }
 
 /// Initialize the cognitive memory tables in the database

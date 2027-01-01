@@ -210,19 +210,17 @@ describe("Nubi 2.0 experience", () => {
     rpcMock.mockClear();
   });
 
-  it("renders NubiHomePanel with 3 quick actions, customizer popover, and prompt submit", async () => {
-    const onAppearanceChange = vi.fn();
+  it("renders NubiHomePanel with 3 quick actions, resume pill, plush hero, and prompt submit", async () => {
     const onSubmitGoal = vi.fn();
+    const onOpenActiveTask = vi.fn();
 
     render(
       <NubiHomePanel
         locale="pt-BR"
-        dark={false}
-        accentColor="#8B76F6"
         hasReadyProvider={true}
         providers={[READY_PROVIDER]}
-        appearance={DEFAULT_APPEARANCE}
-        onAppearanceChange={onAppearanceChange}
+        activeTaskLabel="Pesquisar APIs gratuitas de IA"
+        onOpenActiveTask={onOpenActiveTask}
         onSubmitGoal={onSubmitGoal}
         onConnected={vi.fn()}
         onOpenAdvancedProviders={vi.fn()}
@@ -234,11 +232,10 @@ describe("Nubi 2.0 experience", () => {
     expect(screen.getByTestId("quick-action-research")).toBeInTheDocument();
     expect(screen.getByTestId("quick-action-files")).toBeInTheDocument();
     expect(screen.getByTestId("quick-action-routine")).toBeInTheDocument();
+    expect(screen.getByTestId("mascot-stage")).toHaveAttribute("data-companion-state", "home");
 
-    fireEvent.click(screen.getByTestId("btn-home-customize"));
-    expect(screen.getByTestId("home-customize-popover")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("time-mode-night"));
-    expect(onAppearanceChange).toHaveBeenCalledWith(expect.objectContaining({ timeOfDay: "night" }));
+    fireEvent.click(screen.getByTestId("home-resume-task-banner"));
+    expect(onOpenActiveTask).toHaveBeenCalledTimes(1);
 
     fireEvent.change(screen.getByTestId("chat-composer-input"), {
       target: { value: "Compare APIs de IA" },
@@ -247,7 +244,7 @@ describe("Nubi 2.0 experience", () => {
     await waitFor(() => expect(onSubmitGoal).toHaveBeenCalledWith("Compare APIs de IA"));
   });
 
-  it("renders NubiWorkspacePanel timeline, pastel browser table, tab switches, and normalized approval grant", async () => {
+  it("renders NubiWorkspacePanel timeline, pastel browser table highlight, ARIA roving tabs, pause/resume, and normalized approval grant", async () => {
     const approval: PermissionRequest = {
       id: "perm-9",
       agentId: "agent-nubi",
@@ -262,12 +259,9 @@ describe("Nubi 2.0 experience", () => {
     render(
       <NubiWorkspacePanel
         locale="pt-BR"
-        dark={false}
-        accentColor="#8B76F6"
         hasReadyProvider={true}
         room={ROOM}
         agent={AGENT}
-        appearance={DEFAULT_APPEARANCE}
         activePlan={null}
         browserActivity={BROWSER_ACT}
         terminalLines={["$ echo oi", "oi"]}
@@ -285,7 +279,14 @@ describe("Nubi 2.0 experience", () => {
     expect(screen.getByTestId("workspace-timeline")).toBeInTheDocument();
     expect(screen.getByTestId("live-browser-chrome")).toBeInTheDocument();
     expect(screen.getByText("10 por minuto")).toBeInTheDocument();
-    expect(screen.getByTestId("nubi-stage-workspace")).toHaveAttribute("data-mood", "approval");
+    expect(screen.getByText("Gratuito").closest("tr")).toHaveClass("is-highlighted");
+    expect(screen.getByTestId("mascot-stage")).toHaveAttribute("data-companion-state", "approval");
+
+    // Pause action calls pause_goal RPC
+    fireEvent.click(screen.getByTestId("btn-workspace-pause"));
+    await waitFor(() => {
+      expect(rpcMock).toHaveBeenCalledWith("pause_goal", { roomId: "room-personal" });
+    });
 
     // Routine allow strips the "goal." prefix before calling set_tool_grant
     fireEvent.click(screen.getByRole("button", { name: "Permitir rotina" }));
@@ -300,7 +301,10 @@ describe("Nubi 2.0 experience", () => {
       });
     });
 
-    fireEvent.click(screen.getByTestId("ws-tab-terminal"));
+    // Keyboard roving focus on WAI-ARIA tablist
+    const browserTab = screen.getByTestId("ws-tab-browser");
+    browserTab.focus();
+    fireEvent.keyDown(browserTab, { key: "ArrowRight" });
     expect(screen.getByTestId("workspace-terminal-pane")).toBeInTheDocument();
     expect(screen.getByText("$ echo oi")).toBeInTheDocument();
 
@@ -357,7 +361,7 @@ describe("Nubi 2.0 experience", () => {
     });
   });
 
-  it("switches 9-state 3D companion showcase moods in SettingsHubPanel", () => {
+  it("switches realistic plush companion moods in SettingsHubPanel", () => {
     render(
       <SettingsHubPanel
         locale="pt-BR"
@@ -370,6 +374,7 @@ describe("Nubi 2.0 experience", () => {
         onAppearanceChange={vi.fn()}
         onThemeChange={vi.fn()}
         onPaletteChange={vi.fn()}
+        onLocaleChange={vi.fn()}
         onRefresh={vi.fn(async () => {})}
         onOpenAdvancedSection={vi.fn()}
         onNotify={vi.fn()}
@@ -377,12 +382,12 @@ describe("Nubi 2.0 experience", () => {
     );
 
     expect(screen.getByTestId("companion-showcase")).toBeInTheDocument();
-    expect(screen.getByTestId("nubi-stage-showcase")).toHaveAttribute("data-mood", "idle");
+    expect(screen.getByTestId("mascot-stage")).toHaveAttribute("data-companion-state", "home");
 
     fireEvent.click(screen.getByTestId("showcase-state-approval"));
-    expect(screen.getByTestId("nubi-stage-showcase")).toHaveAttribute("data-mood", "approval");
+    expect(screen.getByTestId("mascot-stage")).toHaveAttribute("data-companion-state", "approval");
 
     fireEvent.click(screen.getByTestId("showcase-state-done"));
-    expect(screen.getByTestId("nubi-stage-showcase")).toHaveAttribute("data-mood", "done");
+    expect(screen.getByTestId("mascot-stage")).toHaveAttribute("data-companion-state", "celebrating");
   });
 });

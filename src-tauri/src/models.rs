@@ -48,6 +48,8 @@ pub struct AgentProfile {
     pub mood: String,
     pub provider_id: String,
     pub model: String,
+    #[serde(default = "default_true")]
+    pub inherit_provider_model: bool,
     pub workspace_path: String,
     pub autonomy_level: String, // "supervised" | "balanced" | "autonomous"
     pub allowed_tools: Vec<String>,
@@ -68,6 +70,8 @@ pub struct CreateAgentInput {
     pub accent_color: String,
     pub provider_id: String,
     pub model: String,
+    #[serde(default)]
+    pub inherit_provider_model: Option<bool>,
     pub autonomy_level: String,
     pub allowed_tools: Vec<String>,
     /// Optional avatar customization; empty means "use the variant's default look".
@@ -122,6 +126,18 @@ pub struct ProviderHealthReport {
     pub available_models: Vec<String>,
     pub summary: String,
     pub checked_at: String,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub authenticated: bool,
+    #[serde(default)]
+    pub model_available: bool,
+    #[serde(default)]
+    pub inference_verified: bool,
+    #[serde(default)]
+    pub catalog_supported: bool,
+    #[serde(default)]
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,9 +232,17 @@ pub struct AgentTask {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParallelTaskItemInput {
+    #[serde(default)]
+    pub id: Option<String>,
     pub agent_id: String,
     pub title: String,
     pub instructions: String,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub deliver: Vec<String>,
+    #[serde(default)]
+    pub consolidate_in_agent_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,10 +308,14 @@ pub struct PermissionRequest {
     pub id: String,
     pub agent_id: String,
     pub agent_name: String,
+    #[serde(default)]
+    pub room_id: Option<String>,
+    #[serde(default)]
+    pub goal_id: Option<String>,
     pub scope: String, // "filesystem_write" | "terminal_exec" | "computer_control" | "github_write" | "network"
     pub target: String,
     pub reason: String,
-    pub status: String, // "pending" | "approved" | "denied"
+    pub status: String, // "pending" | "approved" | "denied" | "cancelled" | "expired"
     pub created_at: String,
     pub resolved_at: Option<String>,
 }

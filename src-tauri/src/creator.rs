@@ -128,9 +128,11 @@ pub async fn generate_team_blueprint(
         }
     }
 
-    let (fallback_provider, fallback_model) = match chosen_provider.or_else(|| providers.first()) {
+    let (fallback_provider, fallback_model) = match chosen_provider
+        .or_else(|| providers.iter().find(|p| p.enabled && p.last_status == "ready"))
+    {
         Some(p) => (p.id.clone(), p.default_model.clone()),
-        None => ("ollama".into(), "llama3.2".into()),
+        None => ("auto".into(), String::new()),
     };
 
     let mut bp = build_smart_blueprint(
@@ -218,15 +220,15 @@ pub fn activate_team_blueprint(
                     PALETTE[idx % PALETTE.len()].to_string()
                 },
                 provider_id: if spec.recommended_provider_id.trim().is_empty() {
-                    "ollama".into()
+                    "auto".into()
                 } else {
                     spec.recommended_provider_id.trim().to_string()
                 },
-                model: if spec.recommended_model.trim().is_empty() {
-                    "llama3.2".into()
-                } else {
-                    spec.recommended_model.trim().to_string()
-                },
+                model: spec.recommended_model.trim().to_string(),
+                inherit_provider_model: Some(
+                    spec.recommended_provider_id.trim().is_empty()
+                        || spec.recommended_model.trim().is_empty(),
+                ),
                 autonomy_level: sanitize_choice(
                     &spec.autonomy_level,
                     &["supervised", "balanced", "autonomous"],

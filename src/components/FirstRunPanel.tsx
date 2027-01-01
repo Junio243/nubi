@@ -97,6 +97,7 @@ export function FirstRunPanel({ locale, tr, providers, onOpenProviders, onCreate
         accentColor: draft.color,
         providerId: chosen.id,
         model: chosen.defaultModel,
+        inheritProviderModel: true,
         autonomyLevel: "balanced",
         allowedTools: FIRST_AGENT_TOOLS,
       });

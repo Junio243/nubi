@@ -206,34 +206,128 @@ fn local_hint(base_url: &str, specific: Option<&'static str>) -> Option<&'static
     }
 }
 
-fn is_auth_failure(status: StatusCode) -> bool {
-    matches!(status.as_u16(), 401 | 403)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFailureKind {
+    BillingRequired,
+    ModelBlocked,
+    AuthInvalid,
+    ModelUnavailable,
+    ProviderUnavailable,
+}
+
+impl ProviderFailureKind {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::BillingRequired => "billing_required",
+            Self::ModelBlocked => "model_blocked",
+            Self::AuthInvalid => "auth_invalid",
+            Self::ModelUnavailable => "model_unavailable",
+            Self::ProviderUnavailable => "provider_unavailable",
+        }
+    }
+}
+
+pub fn classify_provider_error(err: &NubiError) -> Option<ProviderFailureKind> {
+    let NubiError::Provider(msg) = err else {
+        return None;
+    };
+    let lower = msg.to_lowercase();
+    if lower.contains("http 402")
+        || lower.contains("402 payment required")
+        || lower.contains("requires credits")
+        || lower.contains("payment or credits required")
+        || lower.contains("insufficient credits")
+        || lower.contains("insufficient_quota")
+        || lower.contains("exceeded your current quota")
+        || lower.contains("credit balance")
+        || lower.contains("add credits")
+        || lower.contains("billing required")
+        || lower.contains("spend limit")
+        || lower.contains("no credits")
+    {
+        return Some(ProviderFailureKind::BillingRequired);
+    }
+    if lower.contains("http 403")
+        || lower.contains("blocked for your api key")
+        || lower.contains("model is not available")
+        || lower.contains("model not allowed")
+        || lower.contains("not allowed to use this model")
+        || lower.contains("not authorized for model")
+        || lower.contains("region not supported")
+        || lower.contains("access denied")
+        || lower.contains("policy violation")
+        || lower.contains("not enabled for your")
+        || lower.contains("decommissioned")
+        || lower.contains("model is blocked")
+    {
+        return Some(ProviderFailureKind::ModelBlocked);
+    }
+    if lower.contains("http 401")
+        || lower.contains("needs an api key")
+        || lower.contains("needs valid authentication")
+        || lower.contains("check the api key")
+        || lower.contains("invalid api key")
+        || lower.contains("unauthorized")
+    {
+        return Some(ProviderFailureKind::AuthInvalid);
+    }
+    if lower.contains("http 404")
+        || lower.contains("model_not_found")
+        || lower.contains("model not found")
+        || lower.contains("no model is configured")
+    {
+        return Some(ProviderFailureKind::ModelUnavailable);
+    }
+    if lower.contains("is disabled")
+        || lower.contains("is switched off")
+        || lower.contains("is offline")
+        || lower.contains("no ai connection is ready")
+        || lower.contains("is not set up")
+        || lower.contains("was not found on path")
+        || lower.contains("needs the official")
+        || lower.contains("needs the `")
+    {
+        return Some(ProviderFailureKind::ProviderUnavailable);
+    }
+    None
+}
+
+fn dedupe_sorted(mut models: Vec<String>) -> Vec<String> {
+    models.retain(|m| !m.trim().is_empty());
+    models.sort_by_key(|m| m.to_lowercase());
+    models.dedup();
+    models.truncate(200);
+    models
 }
 
 fn extract_openai_model_ids(body: &Value) -> Vec<String> {
-    body.get("data")
+    let arr = body
+        .get("data")
         .and_then(Value::as_array)
-        .map(|models| {
+        .or_else(|| body.as_array());
+    arr.map(|models| {
+        dedupe_sorted(
             models
                 .iter()
-                .filter_map(|m| m.get("id").and_then(Value::as_str))
-                .take(15)
+                .filter_map(|m| m.get("id").or_else(|| m.get("name")).and_then(Value::as_str))
                 .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+                .collect(),
+        )
+    })
+    .unwrap_or_default()
 }
 
 fn ollama_model_names(body: &Value) -> Vec<String> {
     body.pointer("/models")
         .and_then(Value::as_array)
         .map(|models| {
-            models
-                .iter()
-                .filter_map(|m| m.get("name").and_then(Value::as_str))
-                .take(30)
-                .map(ToString::to_string)
-                .collect()
+            dedupe_sorted(
+                models
+                    .iter()
+                    .filter_map(|m| m.get("name").and_then(Value::as_str))
+                    .map(ToString::to_string)
+                    .collect(),
+            )
         })
         .unwrap_or_default()
 }
@@ -243,24 +337,38 @@ fn gemini_model_names(body: &Value) -> Vec<String> {
     body.get("models")
         .and_then(Value::as_array)
         .map(|models| {
-            models
-                .iter()
-                .filter(|m| {
-                    m.get("supportedGenerationMethods")
-                        .and_then(Value::as_array)
-                        .map(|methods| {
-                            methods
-                                .iter()
-                                .any(|method| method.as_str() == Some("generateContent"))
-                        })
-                        .unwrap_or(true)
-                })
-                .filter_map(|m| m.get("name").and_then(Value::as_str))
-                .map(|name| name.trim_start_matches("models/").to_string())
-                .take(15)
-                .collect()
+            dedupe_sorted(
+                models
+                    .iter()
+                    .filter(|m| {
+                        m.get("supportedGenerationMethods")
+                            .and_then(Value::as_array)
+                            .map(|methods| {
+                                methods
+                                    .iter()
+                                    .any(|method| method.as_str() == Some("generateContent"))
+                            })
+                            .unwrap_or(true)
+                    })
+                    .filter_map(|m| m.get("name").and_then(Value::as_str))
+                    .map(|name| name.trim_start_matches("models/").to_string())
+                    .collect(),
+            )
         })
         .unwrap_or_default()
+}
+
+pub(crate) fn model_in_catalog(default_model: &str, models: &[String]) -> bool {
+    let needle = default_model.trim().to_lowercase();
+    if needle.is_empty() {
+        return !models.is_empty();
+    }
+    let needle_base = needle.strip_suffix(":latest").unwrap_or(&needle);
+    models.iter().any(|m| {
+        let lower = m.trim().to_lowercase();
+        let base = lower.strip_suffix(":latest").unwrap_or(&lower);
+        lower == needle || base == needle_base
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -351,23 +459,37 @@ pub async fn probe_provider_health(
     let base = provider.base_url.trim_end_matches('/').to_string();
     let host = host_label(&base);
     let name = provider.display_name.as_str();
+    let default_model = provider.default_model.trim().to_string();
 
-    let report = |reachable: bool, auth_ready: bool, protocol: &str, models: Vec<String>, summary: String| {
-        ProviderHealthReport {
-            provider_id: provider.id.clone(),
-            reachable,
-            auth_ready,
-            binary_found: binary_found.clone(),
-            protocol: protocol.into(),
-            summary,
-            available_models: models,
-            checked_at: checked_at.clone(),
-        }
+    let mk = |reachable: bool,
+              auth_ready: bool,
+              installed: bool,
+              authenticated: bool,
+              model_available: bool,
+              catalog_supported: bool,
+              status: &str,
+              protocol: &str,
+              models: Vec<String>,
+              summary: String| ProviderHealthReport {
+        provider_id: provider.id.clone(),
+        reachable,
+        auth_ready,
+        binary_found: binary_found.clone(),
+        protocol: protocol.into(),
+        available_models: models,
+        summary,
+        checked_at: checked_at.clone(),
+        installed,
+        authenticated,
+        model_available,
+        inference_verified: false,
+        catalog_supported,
+        status: status.into(),
     };
 
-    // "Is this stored API key actually accepted?" for OpenAI-style and Anthropic-style APIs.
-    async fn verify_key(
-        report: &(dyn Fn(bool, bool, &str, Vec<String>, String) -> ProviderHealthReport + Sync),
+    // Helper for OpenAI/Anthropic/GitHub-Models REST `/models` probes.
+    async fn verify_http_catalog(
+        mk: &(dyn Fn(bool, bool, bool, bool, bool, bool, &str, &str, Vec<String>, String) -> ProviderHealthReport + Sync),
         request: RequestBuilder,
         protocol: &'static str,
         name: &str,
@@ -375,32 +497,112 @@ pub async fn probe_provider_health(
         default_model: &str,
     ) -> ProviderHealthReport {
         match probe_json(request).await {
-            Probe::Json(body) => report(
-                true,
-                true,
-                protocol,
-                extract_openai_model_ids(&body),
-                format!("{name} accepted the API key."),
-            ),
-            Probe::Failed(status) if is_auth_failure(status) => report(
+            Probe::Json(body) => {
+                let models = extract_openai_model_ids(&body);
+                let count = models.len();
+                let model_ok = !models.is_empty()
+                    && (default_model.is_empty() || model_in_catalog(default_model, &models));
+                if models.is_empty() {
+                    mk(
+                        true,
+                        false,
+                        true,
+                        true,
+                        false,
+                        true,
+                        "model_unavailable",
+                        protocol,
+                        models,
+                        format!("{name} accepted authentication at {host}, but returned 0 models in the catalog."),
+                    )
+                } else if !model_ok {
+                    mk(
+                        true,
+                        false,
+                        true,
+                        true,
+                        false,
+                        true,
+                        "model_unavailable",
+                        protocol,
+                        models,
+                        format!("{name} accepted authentication ({count} models), but '{default_model}' was not found in the catalog. Pick an available model."),
+                    )
+                } else {
+                    mk(
+                        true,
+                        true,
+                        true,
+                        true,
+                        true,
+                        true,
+                        "ready",
+                        protocol,
+                        models,
+                        format!("{name} accepted authentication at {host} ({count} models, '{default_model}' available)."),
+                    )
+                }
+            }
+            Probe::Failed(status) if status.as_u16() == 402 => mk(
                 true,
                 false,
+                true,
+                true,
+                false,
+                true,
+                "billing_required",
                 protocol,
                 vec![],
-                format!("{name} rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
+                format!("{name} requires credits or billing (HTTP 402). Pick a free model or add credits in your provider account."),
             ),
-            Probe::Failed(status) => report(
+            Probe::Failed(status) if status.as_u16() == 403 => mk(
+                true,
+                false,
                 true,
                 true,
+                false,
+                true,
+                "blocked",
                 protocol,
-                vec![default_model.to_string()],
-                format!(
-                    "{name} answered HTTP {status} to /models. Use Test Conversation to confirm chat works."
-                ),
+                vec![],
+                format!("{name} blocked access (HTTP 403). Check model permissions or pick an allowed model."),
             ),
-            Probe::Unreachable(why) => {
-                report(false, true, protocol, vec![], format!("Could not reach {host}: {why}"))
-            }
+            Probe::Failed(status) if status.as_u16() == 401 => mk(
+                true,
+                false,
+                true,
+                false,
+                false,
+                true,
+                "needs_auth",
+                protocol,
+                vec![],
+                format!("{name} rejected the API key (HTTP 401). Check your credential."),
+            ),
+            Probe::Failed(status) => mk(
+                true,
+                false,
+                true,
+                false,
+                false,
+                true,
+                "unverified",
+                protocol,
+                vec![],
+                format!("{name} answered HTTP {status} to /models. Use Test Conversation to confirm chat works."),
+            ),
+            Probe::Unreachable(why) => mk(
+                false,
+                false,
+                true,
+                false,
+                false,
+                true,
+                "offline",
+                protocol,
+                vec![],
+                format!("Could not reach {host}: {why}"),
+            ),
         }
     }
 
@@ -409,24 +611,69 @@ pub async fn probe_provider_health(
             Probe::Json(body) => {
                 let models = ollama_model_names(&body);
                 let count = models.len();
-                report(
-                    true,
-                    count > 0,
-                    "Ollama Native HTTP (/api/chat)",
-                    models,
-                    format!("Ollama is running at {host} with {count} local model(s)."),
-                )
+                let model_ok = !models.is_empty()
+                    && (default_model.is_empty() || model_in_catalog(&default_model, &models));
+                if models.is_empty() {
+                    mk(
+                        true,
+                        false,
+                        true,
+                        true,
+                        false,
+                        true,
+                        "model_unavailable",
+                        "Ollama Native HTTP (/api/chat)",
+                        models,
+                        format!("Ollama is running at {host}, but no local models are installed yet. Pull a model (e.g. `ollama pull llama3.2`)."),
+                    )
+                } else if !model_ok {
+                    mk(
+                        true,
+                        false,
+                        true,
+                        true,
+                        false,
+                        true,
+                        "model_unavailable",
+                        "Ollama Native HTTP (/api/chat)",
+                        models,
+                        format!("Ollama is running at {host} ({count} model(s)), but '{default_model}' is not installed. Refresh and pick an installed model."),
+                    )
+                } else {
+                    mk(
+                        true,
+                        true,
+                        true,
+                        true,
+                        true,
+                        true,
+                        "ready",
+                        "Ollama Native HTTP (/api/chat)",
+                        models,
+                        format!("Ollama is running at {host} with {count} local model(s)."),
+                    )
+                }
             }
-            Probe::Failed(status) => report(
+            Probe::Failed(status) => mk(
                 false,
                 false,
+                binary_found.is_some(),
+                false,
+                false,
+                true,
+                "offline",
                 "Ollama Native HTTP (/api/chat)",
                 vec![],
                 format!("Something at {host} answered HTTP {status} to /api/tags. Is that Ollama?"),
             ),
-            Probe::Unreachable(why) => report(
+            Probe::Unreachable(why) => mk(
+                false,
+                false,
+                binary_found.is_some(),
+                false,
                 false,
                 true,
+                "offline",
                 "Ollama Native HTTP (/api/chat)",
                 vec![],
                 if binary_found.is_some() {
@@ -440,26 +687,69 @@ pub async fn probe_provider_health(
             Probe::Json(body) => {
                 let models = extract_openai_model_ids(&body);
                 let count = models.len();
-                report(
-                    true,
-                    count > 0,
-                    "LM Studio OpenAI-Compatible HTTP",
-                    models,
-                    format!("LM Studio's local server is running at {host} with {count} model(s)."),
-                )
+                let model_ok = !models.is_empty()
+                    && (default_model.is_empty() || model_in_catalog(&default_model, &models));
+                if models.is_empty() {
+                    mk(
+                        true,
+                        false,
+                        true,
+                        true,
+                        false,
+                        true,
+                        "model_unavailable",
+                        "LM Studio OpenAI-Compatible HTTP",
+                        models,
+                        format!("LM Studio's local server is running at {host}, but no model is loaded yet."),
+                    )
+                } else if !model_ok {
+                    mk(
+                        true,
+                        false,
+                        true,
+                        true,
+                        false,
+                        true,
+                        "model_unavailable",
+                        "LM Studio OpenAI-Compatible HTTP",
+                        models,
+                        format!("LM Studio is running at {host} ({count} model(s)), but '{default_model}' is not loaded. Pick an available model."),
+                    )
+                } else {
+                    mk(
+                        true,
+                        true,
+                        true,
+                        true,
+                        true,
+                        true,
+                        "ready",
+                        "LM Studio OpenAI-Compatible HTTP",
+                        models,
+                        format!("LM Studio's local server is running at {host} with {count} model(s)."),
+                    )
+                }
             }
-            Probe::Failed(status) => report(
+            Probe::Failed(status) => mk(
                 false,
                 false,
-                "LM Studio OpenAI-Compatible HTTP",
-                vec![],
-                format!(
-                    "Something at {host} answered HTTP {status} to /models. Use Test Conversation to confirm chat works."
-                ),
-            ),
-            Probe::Unreachable(why) => report(
+                false,
+                false,
                 false,
                 true,
+                "offline",
+                "LM Studio OpenAI-Compatible HTTP",
+                vec![],
+                format!("Something at {host} answered HTTP {status} to /models. Use Test Conversation to confirm chat works."),
+            ),
+            Probe::Unreachable(why) => mk(
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                "offline",
                 "LM Studio OpenAI-Compatible HTTP",
                 vec![],
                 format!("LM Studio's local server is not running at {host} ({why}). {HINT_LM_STUDIO}"),
@@ -474,27 +764,93 @@ pub async fn probe_provider_health(
                 return match probe_json(request).await {
                     Probe::Json(body) => {
                         let models = gemini_model_names(&body);
-                        report(true, true, protocol, models, "Gemini accepted the API key.".into())
+                        let count = models.len();
+                        let model_ok = !models.is_empty()
+                            && (default_model.is_empty() || model_in_catalog(&default_model, &models));
+                        if models.is_empty() || !model_ok {
+                            mk(
+                                true,
+                                false,
+                                true,
+                                true,
+                                false,
+                                true,
+                                "model_unavailable",
+                                protocol,
+                                models,
+                                format!("Gemini accepted the API key ({count} model(s)), but '{default_model}' was not found in the catalog. Pick an available model."),
+                            )
+                        } else {
+                            mk(
+                                true,
+                                true,
+                                true,
+                                true,
+                                true,
+                                true,
+                                "ready",
+                                protocol,
+                                models,
+                                format!("Gemini accepted the API key ({count} chat models available)."),
+                            )
+                        }
                     }
-                    Probe::Failed(status) if is_auth_failure(status) => report(
+                    Probe::Failed(status) if status.as_u16() == 402 => mk(
                         true,
                         false,
+                        true,
+                        true,
+                        false,
+                        true,
+                        "billing_required",
                         protocol,
                         vec![],
-                        format!("Gemini rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
+                        "Gemini requires credits or billing (HTTP 402). Pick a free model or check billing in Google AI Studio.".into(),
                     ),
-                    Probe::Failed(status) => report(
+                    Probe::Failed(status) if status.as_u16() == 403 => mk(
                         true,
-                        true,
-                        protocol,
-                        vec![provider.default_model.clone()],
-                        format!(
-                            "Gemini answered HTTP {status} to /models. Use Test Conversation to confirm chat works."
-                        ),
-                    ),
-                    Probe::Unreachable(why) => report(
                         false,
                         true,
+                        true,
+                        false,
+                        true,
+                        "blocked",
+                        protocol,
+                        vec![],
+                        "Gemini blocked access (HTTP 403). Check model permissions or API key restrictions.".into(),
+                    ),
+                    Probe::Failed(status) if status.as_u16() == 401 => mk(
+                        true,
+                        false,
+                        true,
+                        false,
+                        false,
+                        true,
+                        "needs_auth",
+                        protocol,
+                        vec![],
+                        "Gemini rejected the API key (HTTP 401). Check your GEMINI_API_KEY.".into(),
+                    ),
+                    Probe::Failed(status) => mk(
+                        true,
+                        false,
+                        true,
+                        false,
+                        false,
+                        true,
+                        "unverified",
+                        protocol,
+                        vec![],
+                        format!("Gemini answered HTTP {status} to /models. Use Test Conversation to confirm chat works."),
+                    ),
+                    Probe::Unreachable(why) => mk(
+                        false,
+                        false,
+                        true,
+                        false,
+                        false,
+                        true,
+                        "offline",
                         protocol,
                         vec![],
                         format!("Could not reach the Gemini API at {host}: {why}"),
@@ -503,25 +859,40 @@ pub async fn probe_provider_health(
             }
             if let Some(bin) = binary_found.clone() {
                 return match confirm_cli(&bin).await {
-                    Ok(version) => report(
-                        true,
-                        true,
-                        "Gemini CLI Native ACP (`gemini --acp`)",
-                        vec![provider.default_model.clone()],
-                        format!("Gemini CLI responded ({version}) at {bin}. Google account login is separate from a Gemini chat subscription."),
-                    ),
-                    Err(why) => report(
+                    Ok(version) => mk(
                         true,
                         false,
+                        true,
+                        false,
+                        false,
+                        false,
+                        "installed",
+                        "Gemini CLI Native ACP (`gemini --acp`)",
+                        vec![default_model],
+                        format!("Gemini CLI is installed ({version}) at {bin}. Run Test Conversation to verify login and functional inference."),
+                    ),
+                    Err(why) => mk(
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "offline",
                         "Gemini CLI Native ACP (`gemini --acp`)",
                         vec![],
                         format!("Gemini CLI found at {bin} but did not respond: {why}"),
                     ),
                 };
             }
-            report(
+            mk(
                 false,
                 false,
+                false,
+                false,
+                false,
+                true,
+                "needs_auth",
                 "Gemini REST API / Gemini CLI ACP",
                 vec![],
                 "Add a GEMINI_API_KEY or install `@google/gemini-cli` (`gemini`).".into(),
@@ -530,16 +901,26 @@ pub async fn probe_provider_health(
         "claude-code" => {
             if let Some(bin) = binary_found.clone() {
                 return match confirm_cli(&bin).await {
-                    Ok(version) => report(
-                        true,
-                        true,
-                        "Claude Code Official CLI (`claude -p`) / ACP",
-                        vec![provider.default_model.clone()],
-                        format!("Claude Code CLI responded ({version}) at {bin}. Run Test Conversation to verify account or API login."),
-                    ),
-                    Err(why) => report(
+                    Ok(version) => mk(
                         true,
                         false,
+                        true,
+                        false,
+                        false,
+                        false,
+                        "installed",
+                        "Claude Code Official CLI (`claude -p`) / ACP",
+                        vec![default_model],
+                        format!("Claude Code CLI is installed ({version}) at {bin}. Run Test Conversation to verify login and functional inference."),
+                    ),
+                    Err(why) => mk(
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "offline",
                         "Claude Code Official CLI (`claude -p`) / ACP",
                         vec![],
                         format!("Claude Code CLI found at {bin} but did not respond: {why}"),
@@ -551,19 +932,24 @@ pub async fn probe_provider_health(
                     .get(format!("{base}/models"))
                     .header("x-api-key", key)
                     .header("anthropic-version", "2023-06-01");
-                return verify_key(
-                    &report,
+                return verify_http_catalog(
+                    &mk,
                     request,
                     "Anthropic Official Messages API (/v1/messages)",
                     name,
                     &host,
-                    &provider.default_model,
+                    &default_model,
                 )
                 .await;
             }
-            report(
+            mk(
                 false,
                 false,
+                false,
+                false,
+                false,
+                true,
+                "needs_auth",
                 "Claude Code CLI / Anthropic Messages API",
                 vec![],
                 "Install Claude Code (`claude`) and log in, or add an ANTHROPIC_API_KEY.".into(),
@@ -571,105 +957,197 @@ pub async fn probe_provider_health(
         }
         "openai-codex" => {
             if let Some(bin) = binary_found.clone().filter(|_| provider.auth_mode == "cli_account") {
-                return match confirm_cli_success(&bin, &["login", "status"]).await {
-                    Ok(_) => report(
-                        true, true, "OpenAI Codex CLI",
-                        vec![provider.default_model.clone()],
-                        "Codex login confirmed. Test a conversation to verify access to the model.".into(),
-                    ),
-                    Err(why) => report(
-                        true,
+                return match confirm_cli(&bin).await {
+                    Ok(version) => match confirm_cli_success(&bin, &["login", "status"]).await {
+                        Ok(_) => mk(
+                            true,
+                            false,
+                            true,
+                            true,
+                            false,
+                            false,
+                            "authenticated",
+                            "OpenAI Codex CLI",
+                            vec![default_model],
+                            format!("Codex CLI ({version}) is installed and authenticated. Run Test Conversation to verify model access and functional inference."),
+                        ),
+                        Err(why) => mk(
+                            true,
+                            false,
+                            true,
+                            false,
+                            false,
+                            false,
+                            "needs_auth",
+                            "OpenAI Codex Official CLI (`@openai/codex`)",
+                            vec![],
+                            format!("Codex CLI ({version}) is installed, but login was not confirmed ({why}). Run `codex login`, then check again."),
+                        ),
+                    },
+                    Err(why) => mk(
                         false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "offline",
                         "OpenAI Codex Official CLI (`@openai/codex`)",
                         vec![],
-                        format!("Could not confirm a Codex login ({why}). Run codex login, then check again."),
+                        format!("Codex CLI found at {bin} but did not respond: {why}"),
                     ),
                 };
             }
             if let Some(key) = secret.as_deref() {
                 let request = client.get(format!("{base}/models")).bearer_auth(key);
-                return verify_key(
-                    &report,
+                return verify_http_catalog(
+                    &mk,
                     request,
                     "OpenAI Official REST API (/v1/chat/completions)",
                     name,
                     &host,
-                    &provider.default_model,
+                    &default_model,
                 )
                 .await;
             }
-            report(
+            mk(
                 false,
                 false,
+                false,
+                false,
+                false,
+                true,
+                "needs_auth",
                 "OpenAI Codex CLI / OpenAI REST API",
                 vec![],
                 "Install `@openai/codex` (`codex`) and log in, or add an OPENAI_API_KEY.".into(),
             )
         }
         "github-copilot" => {
-            let copilot_cli = locate_binary("github-copilot-cli").or_else(|| binary_found.clone());
+            // A stored GitHub token talks to GitHub Models HTTP API directly (supports /models catalog).
+            if let Some(key) = secret.as_deref() {
+                let request = client.get(format!("{base}/models")).bearer_auth(key);
+                return verify_http_catalog(
+                    &mk,
+                    request,
+                    "GitHub Models API (OpenAI-compatible)",
+                    name,
+                    &host,
+                    &default_model,
+                )
+                .await;
+            }
+            let standalone = locate_binary("github-copilot-cli");
+            let copilot_cli = standalone.clone().or_else(|| binary_found.clone());
             if let Some(bin) = copilot_cli {
                 return match confirm_cli(&bin).await {
                     Ok(version) => {
-                        let logged_in = confirm_cli_success(&bin, &["auth", "status"]).await.is_ok();
-                        report(
-                            true,
-                            logged_in,
-                            "GitHub Copilot CLI (`gh copilot`) / GitHub Models API",
-                            if logged_in {
-                                vec![provider.default_model.clone()]
-                            } else {
-                                vec![]
-                            },
-                            if logged_in {
-                                format!("GitHub CLI responded ({version}) at {bin} and `gh auth status` succeeded.")
-                            } else {
-                                format!("GitHub CLI responded ({version}) at {bin}, but `gh auth status` did not confirm a signed-in account.")
-                            },
-                        )
+                        let is_standalone = standalone.is_some();
+                        let logged_in = if is_standalone {
+                            true
+                        } else {
+                            confirm_cli_success(&bin, &["auth", "status"]).await.is_ok()
+                        };
+                        let ext_ok = if is_standalone {
+                            true
+                        } else {
+                            confirm_cli_success(&bin, &["extension", "list"])
+                                .await
+                                .is_ok_and(|out| out.to_lowercase().contains("copilot"))
+                        };
+                        // NEVER mark Copilot ready solely from `gh auth status`.
+                        // Require functional inference via Test Conversation!
+                        if !logged_in {
+                            mk(
+                                true,
+                                false,
+                                true,
+                                false,
+                                false,
+                                false,
+                                "needs_auth",
+                                "GitHub Copilot CLI (`gh copilot`) / GitHub Models API",
+                                vec![],
+                                format!("GitHub CLI is installed ({version}) at {bin}, but `gh auth status` did not confirm a signed-in account. Run `gh auth login`."),
+                            )
+                        } else if !ext_ok {
+                            mk(
+                                true,
+                                false,
+                                true,
+                                true,
+                                false,
+                                false,
+                                "authenticated",
+                                "GitHub Copilot CLI (`gh copilot`) / GitHub Models API",
+                                vec![],
+                                format!("GitHub CLI ({version}) is authenticated, NOT Copilot ready: the `gh copilot` extension was not detected and inference is unverified. Install `gh extension install github/gh-copilot` or add a GitHub Models token, then run Test Conversation."),
+                            )
+                        } else {
+                            mk(
+                                true,
+                                false,
+                                true,
+                                true,
+                                false,
+                                false,
+                                "authenticated",
+                                "GitHub Copilot CLI (`gh copilot`) / GitHub Models API",
+                                vec![default_model],
+                                format!("GitHub CLI ({version}) is authenticated and Copilot extension was found, but functional inference has NOT been verified yet. Run Test Conversation before using Copilot."),
+                            )
+                        }
                     }
-                    Err(why) => report(
-                        true,
+                    Err(why) => mk(
                         false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "offline",
                         "GitHub Copilot CLI (`gh copilot`) / GitHub Models API",
                         vec![],
                         format!("GitHub CLI found at {bin} but did not respond: {why}"),
                     ),
                 };
             }
-            if let Some(key) = secret.as_deref() {
-                let request = client.get(format!("{base}/models")).bearer_auth(key);
-                return verify_key(
-                    &report,
-                    request,
-                    "GitHub Models API (OpenAI-compatible)",
-                    name,
-                    &host,
-                    &provider.default_model,
-                )
-                .await;
-            }
-            report(
+            mk(
                 false,
                 false,
+                false,
+                false,
+                false,
+                true,
+                "needs_auth",
                 "GitHub Copilot CLI / GitHub Models API",
                 vec![],
-                "Install the GitHub CLI (`gh auth login`) or add a GitHub token.".into(),
+                "Install the GitHub CLI (`gh auth login` + Copilot extension) or add a GitHub Models token.".into(),
             )
         }
         "grok" => {
             if let Some(bin) = locate_binary("grok") {
                 return match confirm_cli(&bin).await {
-                    Ok(version) => report(
-                        true,
-                        true,
-                        "Grok Build Official CLI (`grok -p`)",
-                        vec![provider.default_model.clone()],
-                        format!("Grok CLI responded ({version}) at {bin}. CLI login or XAI_API_KEY is separate from a grok.com chat subscription."),
-                    ),
-                    Err(why) => report(
+                    Ok(version) => mk(
                         true,
                         false,
+                        true,
+                        false,
+                        false,
+                        false,
+                        "installed",
+                        "Grok Build Official CLI (`grok -p`)",
+                        vec![default_model],
+                        format!("Grok CLI is installed ({version}) at {bin}. Run Test Conversation to verify login or XAI_API_KEY and functional inference."),
+                    ),
+                    Err(why) => mk(
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "offline",
                         "Grok Build Official CLI (`grok -p`)",
                         vec![],
                         format!("Grok CLI found at {bin} but did not respond: {why}"),
@@ -678,63 +1156,45 @@ pub async fn probe_provider_health(
             }
             let protocol = "xAI / Grok OpenAI-Compatible REST (/v1/chat/completions)";
             let Some(key) = secret.as_deref() else {
-                return report(
+                return mk(
                     false,
                     false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    "needs_auth",
                     protocol,
                     vec![],
                     "Install the official `grok` CLI and sign in, or add an xAI API key. A Grok chat subscription does not include API access.".into(),
                 );
             };
             let request = client.get(format!("{base}/models")).bearer_auth(key);
-            return match probe_json(request).await {
-                Probe::Json(body) => {
-                    let models = extract_openai_model_ids(&body);
-                    let count = models.len();
-                    report(
-                        true,
-                        true,
-                        protocol,
-                        models,
-                        format!("Connected to {host}; the API key was accepted ({count} models)."),
-                    )
-                }
-                Probe::Failed(status) if is_auth_failure(status) => report(
-                    true,
-                    false,
-                    protocol,
-                    vec![],
-                    format!("{name} rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
-                ),
-                Probe::Failed(status) => report(
-                    true,
-                    true,
-                    protocol,
-                    vec![provider.default_model.clone()],
-                    format!("The endpoint at {host} answered HTTP {status} to /models. Use Test Conversation to confirm chat works."),
-                ),
-                Probe::Unreachable(why) => report(
-                    false,
-                    true,
-                    protocol,
-                    vec![],
-                    format!("Could not reach {host}: {why}"),
-                ),
-            };
+            verify_http_catalog(&mk, request, protocol, name, &host, &default_model).await
         }
         "kimi-code" => {
             if let Some(bin) = locate_binary("kimi") {
                 return match confirm_cli(&bin).await {
-                    Ok(version) => report(
-                        true,
-                        true,
-                        "Kimi Code Official CLI (`kimi -p`)",
-                        vec![provider.default_model.clone()],
-                        format!("Kimi Code CLI responded ({version}) at {bin}. Sign in with `/login` or a Moonshot API key. A Kimi chat plan is not API access."),
-                    ),
-                    Err(why) => report(
+                    Ok(version) => mk(
                         true,
                         false,
+                        true,
+                        false,
+                        false,
+                        false,
+                        "installed",
+                        "Kimi Code Official CLI (`kimi -p`)",
+                        vec![default_model],
+                        format!("Kimi Code CLI is installed ({version}) at {bin}. Run Test Conversation to verify login or Moonshot API key and functional inference."),
+                    ),
+                    Err(why) => mk(
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "offline",
                         "Kimi Code Official CLI (`kimi -p`)",
                         vec![],
                         format!("Kimi Code CLI found at {bin} but did not respond: {why}"),
@@ -742,51 +1202,71 @@ pub async fn probe_provider_health(
                 };
             }
             let Some(key) = secret.as_deref() else {
-                return report(
+                return mk(
                     false,
                     false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    "needs_auth",
                     "Kimi Code CLI / Moonshot OpenAI-compatible API",
                     vec![],
                     "Install Kimi Code CLI (`kimi`) or add a Moonshot API key from platform.moonshot.ai.".into(),
                 );
             };
             let request = client.get(format!("{base}/models")).bearer_auth(key);
-            return verify_key(
-                &report,
+            verify_http_catalog(
+                &mk,
                 request,
                 "Moonshot OpenAI-compatible REST (/v1/chat/completions)",
                 name,
                 &host,
-                &provider.default_model,
+                &default_model,
             )
-            .await;
+            .await
         }
         "antigravity" => {
             if let Some(bin) = locate_binary("agy") {
                 return match confirm_cli(&bin).await {
-                    Ok(version) => report(
-                        true,
-                        true,
-                        "Google Antigravity Official CLI (`agy -p`)",
-                        vec![provider.default_model.clone()],
-                        format!("Antigravity CLI responded ({version}) at {bin}. Sign in with the official Google account flow. Gemini API keys are a separate product."),
-                    ),
-                    Err(why) => report(
+                    Ok(version) => mk(
                         true,
                         false,
+                        true,
+                        false,
+                        false,
+                        false,
+                        "installed",
+                        "Google Antigravity Official CLI (`agy -p`)",
+                        vec![default_model],
+                        format!("Antigravity CLI is installed ({version}) at {bin}. Run Test Conversation to verify Google sign-in and functional inference."),
+                    ),
+                    Err(why) => mk(
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "offline",
                         "Google Antigravity Official CLI (`agy -p`)",
                         vec![],
                         format!("Antigravity CLI found at {bin} but did not respond: {why}"),
                     ),
                 };
             }
-            return report(
+            mk(
                 false,
                 false,
+                false,
+                false,
+                false,
+                false,
+                "needs_auth",
                 "Google Antigravity CLI",
                 vec![],
                 "Install the official Antigravity CLI (`agy`) from antigravity.google and sign in. A Gemini chat subscription is not CLI access.".into(),
-            );
+            )
         }
         "cursor" | "hermes-agent" | "opencode" | "zcode" => {
             let binary = if provider.id == "cursor" {
@@ -794,20 +1274,30 @@ pub async fn probe_provider_health(
             } else {
                 binary_found.clone()
             };
-            let protocol = format!("{name} Official CLI / HTTP API");
+            let protocol_owned = format!("{name} Official CLI / HTTP API");
             if let Some(bin) = binary {
                 return match confirm_cli(&bin).await {
-                    Ok(version) => report(
-                        true,
-                        true,
-                        &protocol,
-                        vec![provider.default_model.clone()],
-                        format!("{name} CLI responded ({version}) at {bin}."),
-                    ),
-                    Err(why) => report(
+                    Ok(version) => mk(
                         true,
                         false,
-                        &protocol,
+                        true,
+                        false,
+                        false,
+                        false,
+                        "installed",
+                        &protocol_owned,
+                        vec![default_model],
+                        format!("{name} CLI is installed ({version}) at {bin}. Run Test Conversation to verify sign-in and functional inference."),
+                    ),
+                    Err(why) => mk(
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        "offline",
+                        &protocol_owned,
                         vec![],
                         format!("{name} CLI found at {bin} but did not respond: {why}"),
                     ),
@@ -815,36 +1305,30 @@ pub async fn probe_provider_health(
             }
             if let Some(key) = secret.as_deref() {
                 let request = client.get(format!("{base}/models")).bearer_auth(key);
-                return match probe_json(request).await {
-                    Probe::Json(body) => report(
-                        true,
-                        true,
-                        &protocol,
-                        extract_openai_model_ids(&body),
-                        format!("{name} accepted the API key."),
-                    ),
-                    Probe::Failed(status) if is_auth_failure(status) => report(
-                        true,
-                        false,
-                        &protocol,
-                        vec![],
-                        format!("{name} rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
-                    ),
-                    _ => report(
-                        true,
-                        true,
-                        &protocol,
-                        vec![provider.default_model.clone()],
-                        format!(
-                            "{name} has an API key stored. Use Test Conversation to confirm chat works."
-                        ),
-                    ),
-                };
+                return verify_http_catalog(
+                    &mk,
+                    request,
+                    match provider.id.as_str() {
+                        "cursor" => "Cursor HTTP API",
+                        "hermes-agent" => "Hermes HTTP API",
+                        "opencode" => "OpenCode HTTP API",
+                        _ => "ZCode HTTP API",
+                    },
+                    name,
+                    &host,
+                    &default_model,
+                )
+                .await;
             }
-            report(
+            mk(
                 false,
                 false,
-                &protocol,
+                false,
+                false,
+                false,
+                true,
+                "needs_auth",
+                &protocol_owned,
                 vec![],
                 format!(
                     "Install the `{}` CLI on PATH, or add an API key and endpoint.",
@@ -853,56 +1337,33 @@ pub async fn probe_provider_health(
             )
         }
         _ => {
-            // Grok (xAI) and generic OpenAI-compatible endpoints.
             let protocol = "OpenAI-Compatible REST (/v1/chat/completions)";
             let Some(key) = secret.as_deref() else {
-                return report(
+                return mk(
                     false,
                     false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    "needs_auth",
                     protocol,
                     vec![],
                     format!("Add your {name} API key in AI Providers."),
                 );
             };
             let request = client.get(format!("{base}/models")).bearer_auth(key);
-            match probe_json(request).await {
-                Probe::Json(body) => {
-                    let models = extract_openai_model_ids(&body);
-                    let count = models.len();
-                    report(
-                        true,
-                        true,
-                        protocol,
-                        models,
-                        format!("Connected to {host}; the API key was accepted ({count} models)."),
-                    )
-                }
-                Probe::Failed(status) if is_auth_failure(status) => report(
-                    true,
-                    false,
-                    protocol,
-                    vec![],
-                    format!("{name} rejected the API key (HTTP {status}). Re-enter it in the provider settings."),
-                ),
-                Probe::Failed(status) => report(
-                    true,
-                    true,
-                    protocol,
-                    vec![provider.default_model.clone()],
-                    format!(
-                        "The endpoint at {host} answered HTTP {status} to /models. Use Test Conversation to confirm chat works."
-                    ),
-                ),
-                Probe::Unreachable(why) => report(
-                    false,
-                    true,
-                    protocol,
-                    vec![],
-                    format!("Could not reach {host}: {why}"),
-                ),
-            }
+            verify_http_catalog(&mk, request, protocol, name, &host, &default_model).await
         }
     }
+}
+
+/// Refreshes the provider's live model catalog where supported by its HTTP API.
+pub async fn refresh_provider_models(
+    provider: &ProviderConfig,
+    vault: &CredentialVault,
+) -> ProviderHealthReport {
+    probe_provider_health(provider, vault).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1081,8 +1542,17 @@ pub async fn execute_provider_turn_with_native_tools(
         }
         "gemini" => {
             if let Some(key) = secret.as_deref() {
-                return wire::call_gemini_rest_api(&base, key, model, turns, limits, cancel, on_delta)
-                    .await;
+                return wire::call_gemini_rest_api_with_tools(
+                    &base,
+                    key,
+                    model,
+                    turns,
+                    limits,
+                    cancel,
+                    native_tools,
+                    on_delta,
+                )
+                .await;
             }
             if let Some(bin) = locate_binary(&provider.binary_command) {
                 let prompt = cli::fit_cli_prompt(&cli::flatten_turns_for_cli(turns));
@@ -1127,13 +1597,14 @@ pub async fn execute_provider_turn_with_native_tools(
                 }
             }
             if let Some(key) = secret.as_deref() {
-                return wire::call_anthropic_messages_api(
+                return wire::call_anthropic_messages_api_with_tools(
                     &base,
                     key,
                     model,
                     turns,
                     limits,
                     cancel,
+                    native_tools,
                     on_delta,
                 )
                 .await;

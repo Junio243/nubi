@@ -28,7 +28,8 @@ function bundledChromium() {
 }
 async function launchBrowser() {
   const bundled=bundledChromium();
-  const channels=bundled ? [undefined] : process.platform==="win32" ? ["chrome","msedge"] : ["chrome"];
+  const fallback=process.platform==="win32" ? ["chrome","msedge"] : ["chrome"];
+  const channels=bundled ? [undefined,...fallback] : fallback;
   let lastError;
   for (const channel of channels) {
     try {
@@ -42,7 +43,13 @@ async function launchBrowser() {
 async function createSession(root,fixture=false) {
   const browser=await launchBrowser();
   const ctx=await browser.newContext({serviceWorkers:"block",acceptDownloads:true});
-  const session={browser,ctx,root,allowed:new Set(),page:null};
+  const session={browser,ctx,root,allowed:new Set(),page:null,status:new WeakMap()};
+  ctx.on("response", response=>{
+    const request=response.request();
+    if(!request.isNavigationRequest())return;
+    const frame=request.frame(), page=frame.page();
+    if(frame===page.mainFrame())session.status.set(page,response.status());
+  });
   ctx.setDefaultTimeout(12000);
   await ctx.route("**/*",route=>{
     const request=route.request();
@@ -80,19 +87,13 @@ async function settle(page) {
   await page.waitForLoadState("domcontentloaded").catch(()=>{});
   await page.waitForLoadState("networkidle",{timeout:4000}).catch(()=>{});
 }
-async function extractCurrent(session) {
-  if(!session.page)throw Error("Browser session has not navigated");
-  const html=(await session.page.content()).slice(0,1500000);
-  const shot=await snapshot(session);
-  return {...shot,html,finalUrl:session.page.url().split(/[?#]/)[0]};
-}
 async function snapshot(session) {
   const page=session.page;
   if(!page)throw Error("Browser session has not navigated");
   const image=await page.screenshot({type:"jpeg",quality:82});
   if(image.length>MAX)throw Error("Browser preview exceeds size limit");
   const result={
-    source:page.url().split(/[?#]/)[0],title:"",screenshotMimeType:"image/jpeg",
+    source:page.url().split(/[?#]/)[0],status:session.status.get(page),title:"",screenshotMimeType:"image/jpeg",
     screenshotBase64:image.toString("base64"), live:true
   };
   result.title=await page.title();
@@ -131,7 +132,13 @@ async function runInSession({url,steps},root,session,fixture=false) {
   session.allowed.add(validateOrigin(url,fixture));
   for (const s of steps) if(s.op==="tab")session.allowed.add(validateOrigin(s.url,fixture));
   let page=session.page;
-  if(!page){page=await session.ctx.newPage();session.page=page;await page.goto(url,{waitUntil:"domcontentloaded"});}
+  if(!page || page.isClosed())session.page=page=await session.ctx.newPage();
+  // Preserve forms and clicks in an existing session, but a fresh read must use
+  // the requested URL, even when a different page was open in the same tab.
+  const freshRead=["read","inspect"].includes(steps[0].op);
+  if(page.url()==="about:blank" || (freshRead && page.url()!==new URL(url).href)){
+    await page.goto(url,{waitUntil:"domcontentloaded"});
+  }
   const observations=[], files=[];
   for(const s of steps){
     const el=()=>page.locator(s.selector);
@@ -177,7 +184,9 @@ async function runInSession({url,steps},root,session,fixture=false) {
     }
   }
   if(!["read","inspect","verify","download","screenshot"].includes(steps.at(-1).op))throw Error("Missing observation");
-  return {source:page.url().split(/[?#]/)[0],title:await page.title(),observations,files};
+  return {source:page.url().split(/[?#]/)[0],status:session.status.get(page),
+    read:steps.at(-1).op==="read" && !!observations.at(-1)?.trim(),
+    title:await page.title(),observations,files};
 }
 async function run({url,steps},root,fixture=false) {
   const session=await createSession(root,fixture);

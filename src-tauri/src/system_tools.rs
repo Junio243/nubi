@@ -90,8 +90,17 @@ pub async fn run_workspace_terminal_session(
     }
 
     let pump = async {
+        let mut pending = String::new();
+        let mut finished = false;
         while let Some((stream, chunk)) = rx.recv().await {
-            on_chunk(&stream, &chunk);
+            if stream != "stdout" {
+                on_chunk(&stream, &chunk);
+            } else if !finished {
+                finished = emit_visible_stdout(&mut pending, &chunk, &marker, |text| on_chunk("stdout", text));
+            }
+        }
+        if !finished && !pending.is_empty() {
+            on_chunk("stdout", &pending);
         }
     };
 
@@ -233,6 +242,25 @@ fn wrap_command_with_cwd(workspace: &Path, cwd: &Path, command_line: &str, marke
 #[cfg(not(target_os = "windows"))]
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+// The shell appends its private cwd trailer to stdout. Keep only a possible
+// marker prefix across reads so even prompts without a newline stream live.
+fn emit_visible_stdout(pending: &mut String, chunk: &str, marker: &str, emit: impl FnOnce(&str)) -> bool {
+    pending.push_str(chunk);
+    if let Some(at) = pending.find(marker) {
+        if at > 0 { emit(&pending[..at]); }
+        pending.clear();
+        return true;
+    }
+    // The generated marker is ASCII, so a matching suffix starts at a UTF-8 boundary.
+    let keep = (1..marker.len()).rev().find(|&n| pending.ends_with(&marker[..n])).unwrap_or(0);
+    let visible = pending.len() - keep;
+    if visible > 0 {
+        emit(&pending[..visible]);
+        pending.drain(..visible);
+    }
+    false
 }
 
 fn split_cwd_marker(
@@ -802,6 +830,19 @@ mod tests {
         assert!(result.duration_ms < 5_000);
     }
 
+    #[test]
+    fn private_cwd_never_streams_across_split_reads() {
+        let marker = "__NUBI_PWD_123__";
+        for split in 0..=marker.len() {
+            let mut pending = String::new();
+            let mut output = String::new();
+            let chunks = [format!("ação __NUBI_PWD_other {}", &marker[..split]),
+                format!("{}private", &marker[split..]), "path".to_string()];
+            assert!(chunks.iter().any(|s| emit_visible_stdout(&mut pending, s, marker, |v| output.push_str(v))));
+            assert_eq!(output, "ação __NUBI_PWD_other ");
+        }
+    }
+
     #[tokio::test]
     async fn terminal_keeps_cwd_between_commands_and_hides_the_marker() {
         std::env::remove_var("NUBI_TERMINAL_NO_SANDBOX");
@@ -812,13 +853,14 @@ mod tests {
         } else {
             "cd nested"
         };
+        let streamed = std::sync::Mutex::new(String::new());
         let moved = run_workspace_terminal_session(
             dir.path(),
             dir.path(),
             first,
             &CancelToken::default(),
             None,
-            &|_, _| {},
+            &|_, chunk| streamed.lock().unwrap().push_str(chunk),
         )
         .await
         .unwrap();
@@ -830,6 +872,7 @@ mod tests {
             moved.stdout
         );
         assert!(!moved.stdout.contains("__NUBI_PWD_"));
+        assert!(!streamed.lock().unwrap().contains("__NUBI_PWD_"));
         let second = run_workspace_terminal_session(
             dir.path(),
             Path::new(&moved.cwd),

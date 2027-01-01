@@ -20,7 +20,7 @@ import {
   subscribeNubiEvents,
 } from "../api/bridge";
 import { AgentAvatar } from "./MascotWidgets";
-import { actionSummary, chatError } from "./chatFeedback";
+import { actionSummary, chatError, formatUserError } from "./chatFeedback";
 import { GoalControls } from "./GoalControls";
 import { MessageContent } from "./MessageContent";
 import { NubiMascot, describeAvatar, type AccessoryKind, type Species } from "./NubiMascot";
@@ -65,6 +65,7 @@ interface ChatRoomsPanelProps {
   locale: Locale;
   rooms: ChatRoom[];
   activeRoomId: string;
+  personalRoomId?: string | null;
   agents: AgentProfile[];
   onSelectRoom: (roomId: string) => void;
   onRefreshRooms: () => Promise<void>;
@@ -128,6 +129,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   locale,
   rooms,
   activeRoomId,
+  personalRoomId = null,
   agents,
   onSelectRoom,
   onRefreshRooms,
@@ -158,8 +160,24 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const [editing,setEditing]=useState<MemoryEntry>();
   useEffect(()=>{nubiRpc<boolean>("memory_privacy").then(v=>setMemoryOff(v===true)).catch(()=>{});},[]);
   const [pending, setPending] = useState<string[]>([]);
-  const refreshApprovals = () => nubiRpc<PermissionRequest[]>("list_permission_requests")
-    .then(items => setPending(items.filter(item => item.status === "pending" && item.scope.startsWith("goal.")).map(item => item.id)));
+  const refreshApprovals = (targetRoom?: string) => {
+    const rid = targetRoom ?? roomIdRef.current;
+    return nubiRpc<PermissionRequest[]>(
+      "list_permission_requests",
+      rid ? { roomId: rid } : {},
+    ).then((items) =>
+      setPending(
+        (Array.isArray(items) ? items : [])
+          .filter(
+            (item) =>
+              item.status === "pending" &&
+              item.scope.startsWith("goal.") &&
+              (!rid || !item.roomId || item.roomId === rid),
+          )
+          .map((item) => item.id),
+      ),
+    );
+  };
   const ROUTINE_ALLOW_TOOLS = new Set([
     "run_command",
     "intelligent_search",
@@ -176,7 +194,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
           nubiRpc("resolve_permission_request", { id, approved: true })
         )
       : nubiRpc("resolve_permission_request", { id, approved });
-    job.then(refreshApprovals).catch(err => {
+    job.then(() => refreshApprovals()).catch(err => {
       setFailure(String(err));
       void refreshApprovals().catch(err => setFailure(String(err)));
     }).finally(() => setDeciding(ids => ids.filter(x => x !== id)));
@@ -212,7 +230,15 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   const [roomTitle, setRoomTitle] = useState("");
   const [roomKind, setRoomKind] = useState<"team" | "direct">("team");
   const [roomGoal, setRoomGoal] = useState("");
+  const [roomFormError, setRoomFormError] = useState("");
+  const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(null);
   const [selectedAgents, setSelectedAgents] = useState<string[]>(agents.map((a) => a.id));
+
+  useEffect(() => {
+    if (!confirmDeleteRoomId) return;
+    const timer = window.setTimeout(() => setConfirmDeleteRoomId(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteRoomId]);
 
   const streamRef = useRef<HTMLDivElement | null>(null);
   const stickToBottom = useRef(true);
@@ -220,6 +246,17 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   // Messages that arrive as events before the room's history finished loading.
   const earlyMessages = useRef<RoomMessage[]>([]);
   const loadedRoom = useRef<string | null>(null);
+  const pendingSendRef = useRef<{ roomId: string; text: string } | null>(null);
+
+  const confirmSendReceipt = (targetRoom: string) => {
+    const pendingSend = pendingSendRef.current;
+    if (!pendingSend || pendingSend.roomId !== targetRoom) return;
+    pendingSendRef.current = null;
+    setAwaitingEcho(false);
+    setInput((prev) => (prev.trim() === pendingSend.text ? "" : prev));
+    if (personal) onSaveDraft?.("");
+    onTypingChange(false);
+  };
 
   const roomAgents = agents.filter((a) => activeRoom?.agentIds.includes(a.id));
   const liveAgentIds = Object.keys(drafts);
@@ -240,7 +277,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
   // Loading a room: its history plus whatever turns are still running in it.
   useEffect(() => {
     if (!roomId) return;
-          void refreshApprovals().catch(err => setFailure(String(err)));
+          void refreshApprovals(roomId).catch(err => setFailure(formatUserError(err, pt)));
     let cancelled = false;
     loadedRoom.current = null;
     setMessages([]);
@@ -248,6 +285,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     earlyMessages.current = [];
     stickToBottom.current = true;
     setAwaitingEcho(false);
+    pendingSendRef.current = null;
     Promise.all([
       nubiRpc<RoomMessage[]>("list_messages", { roomId }),
       nubiRpc<ActiveTurn[]>("list_active_turns", { roomId }).catch(() => [] as ActiveTurn[]),
@@ -268,7 +306,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         setDrafts(restored);
       })
       .catch((err) => {
-        if (!cancelled) setFailure(String(err));
+        if (!cancelled) setFailure(formatUserError(err, pt));
       });
     return () => {
       cancelled = true;
@@ -284,11 +322,12 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       if (message) {
         if (message.roomId !== current) return;
         if (message.senderKind === "user") {
+          confirmSendReceipt(message.roomId);
           setAwaitingEcho(false);
           stickToBottom.current = true;
         }
         if (message.senderKind === "tool") {
-          if (parseMessageMeta(message.metadataJson).phase === "approval") void refreshApprovals().catch(() => {});
+          if (parseMessageMeta(message.metadataJson).phase === "approval") void refreshApprovals(current).catch(() => {});
           if (message.senderId) setDrafts(prev => prev[message.senderId!] ? {...prev, [message.senderId!]: {text:"",startedAt:Date.now()}} : prev);
         } else if (message.senderId) setDrafts((prev) => withoutDraft(prev, message.senderId as string));
         if (loadedRoom.current !== current) {
@@ -323,6 +362,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       if (turn) {
         if (turn.roomId !== current) return;
         if (turn.phase === "started") {
+          confirmSendReceipt(turn.roomId);
           stickToBottom.current = true;
           setDrafts((prev) =>
             prev[turn.agentId] ? prev : { ...prev, [turn.agentId]: { text: "", startedAt: Date.now() } }
@@ -375,16 +415,18 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
 
   const send = (text: string) => {
     if (!activeRoom) return;
+    const room = activeRoom.id;
     setFailure("");
     setAwaitingEcho(true);
+    pendingSendRef.current = { roomId: room, text: text.trim() };
     stickToBottom.current = true;
     if (echoTimer.current) window.clearTimeout(echoTimer.current);
     echoTimer.current = window.setTimeout(() => setAwaitingEcho(false), 4000);
     // Replies arrive as events; the promise resolves when every turn is done, which is the
     // moment to resync in case an event was missed, and reports immediate failures.
-    const room = activeRoom.id;
     nubiRpc("send_room_message", { roomId: room, content: text })
       .then(() => {
+        confirmSendReceipt(room);
         if (roomIdRef.current === room && loadedRoom.current === room) {
           return nubiRpc<RoomMessage[]>("list_messages", { roomId: room }).then((fresh) => {
             if (roomIdRef.current === room) setMessages(fresh);
@@ -394,8 +436,14 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       })
       .catch((err) => {
         if (roomIdRef.current !== room) return;
+        pendingSendRef.current = null;
         setAwaitingEcho(false);
-        setFailure((pt ? "Não consegui confirmar o envio. Confira o histórico antes de repetir. " : "Could not confirm delivery. Check the conversation before retrying. ") + String(err));
+        setFailure(
+          (pt
+            ? "Não consegui confirmar o envio. Seu texto foi mantido — confira antes de tentar novamente. "
+            : "Could not confirm delivery. Your text was kept — check before retrying. ") +
+            formatUserError(err, pt),
+        );
       });
   };
 
@@ -447,10 +495,15 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     if (!text || awaitingEcho) return;
     if (personal && (pendingSetup || !activeRoom)) {
       if (hasReadyProvider && onWakeSend) {
-        setInput("");
-        onSaveDraft?.("");
-        onTypingChange(false);
-        void onWakeSend(text).catch((err) => setFailure(String(err)));
+        setAwaitingEcho(true);
+        void onWakeSend(text)
+          .then(() => {
+            setInput("");
+            onSaveDraft?.("");
+            onTypingChange(false);
+          })
+          .catch((err) => setFailure(formatUserError(err, pt)))
+          .finally(() => setAwaitingEcho(false));
         return;
       }
       setHighlightConnect(true);
@@ -462,15 +515,24 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       });
       return;
     }
-    setInput("");
-    if (personal) onSaveDraft?.("");
-    onTypingChange(false);
     if(temporary && roomAgents[0]){
       const id=++ephemeralId.current;
       setEphemeral("…");
       nubiRpc<string>("temporary_message",{agentId:roomAgents[0].id,content:text})
-        .then(reply=>{if(id===ephemeralId.current)setEphemeral(reply)})
-        .catch(e=>{if(id===ephemeralId.current)setEphemeral(String(e))});
+        .then(reply=>{
+          if(id===ephemeralId.current){
+            setEphemeral(reply);
+            setInput("");
+            if (personal) onSaveDraft?.("");
+            onTypingChange(false);
+          }
+        })
+        .catch(e=>{
+          if(id===ephemeralId.current){
+            setEphemeral("");
+            setFailure(formatUserError(e, pt));
+          }
+        });
       return;
     }
     send(text);
@@ -496,15 +558,38 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
     }
   };
 
+  const openNewRoomDialog = () => {
+    setRoomFormError("");
+    setRoomTitle("");
+    setRoomGoal("");
+    setRoomKind("team");
+    setSelectedAgents(agents.map((a) => a.id));
+    setNewRoomModal(true);
+  };
+
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!roomTitle.trim() || selectedAgents.length === 0) return;
+    const cleanTitle = roomTitle.trim();
+    if (!cleanTitle) {
+      setRoomFormError(
+        pt ? "Informe um título para a conversa." : "Enter a title for the conversation.",
+      );
+      return;
+    }
+    const cleanAgents = Array.from(new Set(selectedAgents));
+    if (cleanAgents.length === 0) {
+      setRoomFormError(
+        pt ? "Selecione pelo menos um agente." : "Select at least one agent.",
+      );
+      return;
+    }
+    setRoomFormError("");
     try {
       const created = await nubiRpc<ChatRoom>("create_room", {
-        title: roomTitle.trim(),
+        title: cleanTitle,
         kind: roomKind,
         goal: roomGoal.trim(),
-        agentIds: selectedAgents,
+        agentIds: cleanAgents,
       });
       setNewRoomModal(false);
       setRoomTitle("");
@@ -512,7 +597,24 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
       await onRefreshRooms();
       onSelectRoom(created.id);
     } catch (err) {
-      onNotify(String(err));
+      const formatted = formatUserError(err, pt);
+      setRoomFormError(formatted);
+      onNotify(formatted);
+    }
+  };
+
+  const handleDeleteRoom = async (targetId: string) => {
+    setConfirmDeleteRoomId(null);
+    try {
+      await nubiRpc("delete_room", { roomId: targetId });
+      await onRefreshRooms();
+      const next =
+        rooms.find((r) => r.id !== targetId && r.id === personalRoomId) ??
+        rooms.find((r) => r.id !== targetId);
+      if (next) onSelectRoom(next.id);
+      onNotify(pt ? "Conversa excluída." : "Conversation deleted.");
+    } catch (err) {
+      onNotify(formatUserError(err, pt));
     }
   };
 
@@ -551,15 +653,27 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
         <div className="modal-backdrop" onClick={() => setNewRoomModal(false)}>
           <div className="modal-panel" role="dialog" aria-modal="true" aria-label={tr.actions.newRoom} onClick={(e) => e.stopPropagation()}>
             <h3>{tr.actions.newRoom}</h3>
-            <form onSubmit={handleCreateRoom}>
+            <form onSubmit={handleCreateRoom} noValidate>
+              {roomFormError && (
+                <div
+                  className="nubi2-inline-error"
+                  role="alert"
+                  data-testid="room-form-error"
+                  style={{ marginBottom: 12, padding: "8px 12px", borderRadius: "var(--radius-sm)", background: "rgba(217, 79, 108, 0.12)", border: "1px solid rgba(217, 79, 108, 0.35)", color: "var(--accent-rose-text, #a62642)", fontSize: "0.82rem" }}
+                >
+                  {roomFormError}
+                </div>
+              )}
               <div className="form-group">
                 <label className="form-label" htmlFor="room-title">{tr.chat.roomTitle}</label>
                 <input
                   id="room-title"
                   className="input"
-                  required
                   value={roomTitle}
-                  onChange={(e) => setRoomTitle(e.target.value)}
+                  onChange={(e) => {
+                    setRoomTitle(e.target.value);
+                    if (roomFormError) setRoomFormError("");
+                  }}
                   placeholder="e.g. Release Sprint v1.0"
                 />
               </div>
@@ -570,7 +684,17 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                   id="room-kind"
                   className="select"
                   value={roomKind}
-                  onChange={(e) => setRoomKind(e.target.value as "team" | "direct")}
+                  onChange={(e) => {
+                    const nextKind = e.target.value as "team" | "direct";
+                    setRoomKind(nextKind);
+                    if (nextKind === "direct") {
+                      setSelectedAgents((prev) =>
+                        prev.length > 0 ? [prev[0]] : agents[0] ? [agents[0].id] : [],
+                      );
+                    } else if (selectedAgents.length === 0) {
+                      setSelectedAgents(agents.map((a) => a.id));
+                    }
+                  }}
                 >
                   <option value="team">{tr.labels.groupChat}</option>
                   <option value="direct">{tr.labels.directChat}</option>
@@ -599,11 +723,16 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
                         aria-pressed={checked}
                         className={`mention-chip ${checked ? "btn-soft" : ""}`}
                         style={checked ? { background: "var(--accent-lavender-soft)", color: "var(--accent-lavender-text)", borderColor: "transparent" } : undefined}
-                        onClick={() =>
+                        onClick={() => {
+                          if (roomFormError) setRoomFormError("");
                           setSelectedAgents((prev) =>
-                            checked ? prev.filter((x) => x !== ag.id) : [...prev, ag.id]
-                          )
-                        }
+                            checked
+                              ? prev.filter((x) => x !== ag.id)
+                              : roomKind === "direct"
+                                ? [ag.id]
+                                : [...prev, ag.id],
+                          );
+                        }}
                       >
                         <NubiMascot
                           size={20}
@@ -654,10 +783,7 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
             </div>
             <button
               className="btn btn-primary"
-              onClick={() => {
-                setSelectedAgents(agents.map((a) => a.id));
-                setNewRoomModal(true);
-              }}
+              onClick={openNewRoomDialog}
               data-testid="btn-new-room"
             >
               <Plus size={15} />
@@ -790,25 +916,62 @@ export const ChatRoomsPanel: React.FC<ChatRoomsPanelProps> = ({
 
         {!personal && activeRoom && <div className="chat-roombar">
           <div className="room-tabs" role="tablist" aria-label={tr.nav.rooms}>
-            {rooms.map((r) => (
-              <button
-                key={r.id}
-                role="tab"
-                aria-selected={r.id === activeRoom.id}
-                className={`room-tab ${r.id === activeRoom.id ? "active" : ""}`}
-                onClick={() => onSelectRoom(r.id)}
-              >
-                {r.kind === "team" ? <Users size={13} /> : <MessageCircle size={13} />}
-                {r.title}
-              </button>
-            ))}
+            {rooms.map((r) => {
+              const canDelete = r.id !== personalRoomId && rooms.length > 1;
+              const confirming = confirmDeleteRoomId === r.id;
+              return (
+                <div key={r.id} className="room-tab-wrap">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={r.id === activeRoom.id}
+                    className={`room-tab ${r.id === activeRoom.id ? "active" : ""}`}
+                    onClick={() => onSelectRoom(r.id)}
+                  >
+                    {r.kind === "team" ? <Users size={13} /> : <MessageCircle size={13} />}
+                    {r.title}
+                  </button>
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className={`room-tab-del ${confirming ? "is-confirm" : ""}`}
+                      data-testid={`btn-delete-room-${r.id}`}
+                      aria-label={
+                        confirming
+                          ? pt
+                            ? `Confirmar exclusão de ${r.title}`
+                            : `Confirm delete ${r.title}`
+                          : pt
+                            ? `Excluir ${r.title}`
+                            : `Delete ${r.title}`
+                      }
+                      title={
+                        confirming
+                          ? pt
+                            ? "Clique novamente para excluir"
+                            : "Click again to delete"
+                          : pt
+                            ? "Excluir conversa"
+                            : "Delete conversation"
+                      }
+                      onClick={() => {
+                        if (confirming) {
+                          void handleDeleteRoom(r.id);
+                        } else {
+                          setConfirmDeleteRoomId(r.id);
+                        }
+                      }}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
           <button
             className="btn btn-sm btn-primary"
-            onClick={() => {
-              setSelectedAgents(agents.map((a) => a.id));
-              setNewRoomModal(true);
-            }}
+            onClick={openNewRoomDialog}
             data-testid="btn-new-room"
           >
             <Plus size={14} />

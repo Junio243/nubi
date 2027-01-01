@@ -1,5 +1,191 @@
 # Nubi — diário de engenharia
 
+### 01/01/2027 · evidências de 2d9070a
+
+O fluxo com NVIDIA Nemotron no Chrome terminou com 38.495 tokens de entrada e 2.919 de saída na contabilização do aplicativo. A recuperação devolveu a falha pedida e depois a saída esperada em duas chamadas aprovadas. A pesquisa abriu [NVIDIA NIM](https://docs.api.nvidia.com/nim/docs/run-anywhere) e [Gemini](https://aistudio.google.com/docs/pricing), gerou um arquivo de SHA-256 `46e6c7f27e0f4cc6e73a9a4bc81f4fd2c3ea8c7a50c4fb4026975b6023d6c5a5` e o releu. A gratuidade para prototipagem foi recuperada, mas a conclusão de tokens ilimitados não tem respaldo. A revisão factual independente continua necessária.
+
+O retorno final da sessão de terminal já separava o diretório de trabalho. A UI recebia os fragmentos brutos antes dessa separação. O teste de aceitação reproduziu `INTERNAL_CWD_MARKER_EXPOSED`. O filtro no canal stdout retém só o possível prefixo do marcador privado entre leituras e não interfere com stderr. O teste adicional cobre todas as divisões do marcador e texto UTF-8 anterior a ele.
+
+### 01/01/2027 · segunda validação do agente
+
+- Windows, Chrome, SQLite e daemon isolados. Uma preferência declarada sem pedir memorização gerou um recibo de memória. Após reiniciar o processo e abrir outra conversa direta inicialmente vazia, o mesmo agente recuperou português, relatórios curtos e tabelas Markdown. Foram 12.013 e 7.070 tokens por objetivo.
+- O movimento de amostra.txt para Textos/amostra.txt consumiu 11.273 tokens. O teste conferiu duas aprovações, conteúdo do destino e ausência da origem. Uma automação criada e executada pela UI gerou controle.md após aprovação via RPC. Um pedido pausado pela UI persistiu após reinício e foi retomado via RPC com o mesmo ID, nova aprovação e um único recibo verificado.
+- Em 32fbf3c, com perfil isolado e política equilibrada, os especialistas internos Mia e Byte produziram index.html e estilo.css. O coordenador registrou três agentes, duas delegações, integração de dois arquivos e uma referência verificada. O objetivo registrou 15.043 tokens. O total do perfil também inclui subchamadas e outras tarefas.
+- A pesquisa com URLs fornecidas leu NVIDIA e Gemini, gravou e releu apis.md, com 34.892 tokens. A revisão humana do conteúdo detectou uma conclusão incorreta sobre gratuidade. O executor corta observações em 4.000 caracteres. O novo extrator prioriza o conteúdo da página, preserva contexto de preços e sinaliza omissões. Conferir separadamente as afirmações no relatório de cada execução. As duas primeiras sessões com navegador terminaram com arquivo temporário bloqueado durante a limpeza, após gravarem os relatórios. O QA agora repete a limpeza com espera limitada.
+- O teste de recuperação reproduziu um falso negativo na exigência de sucesso de um comando cujo propósito era provocar falha. Para exercícios de recuperação com dois comandos explícitos entre crases, a verificação exige o código não zero solicitado por `exit N` e a execução posterior do segundo comando exato com saída 0. A falha permanece não verificada. As demais exigências continuam obrigatórias.
+
+## 01/01/2027 · PR #34 · sandbox, memória e testes reais
+
+- Em 53078002856 a mensagem de erro de `exit 7` incluía o modo ativo `linux-landlock`. O QA confundia a ocorrência de Landlock com indisponibilidade. A classificação agora examina a recusa do daemon e mantém as verificações do código de saída, do objetivo e da ausência de sucesso aprendido. Atualizados zbus e zbus_macros para 6.12.0 e zbus_utils para 6.3.0. Auditoria sem vulnerabilidades, com avisos de manutenção de chrono e fxhash.
+- [CI de cf567af](https://github.com/Junio243/nubi/actions/runs/53177989793) aprovada nos três sistemas. O QA offline no Linux registrou zero tokens, um arquivo com hash conferido após reinício, recusa sem gravação, saídas 0 e 7 e uma rotina de duas etapas.
+- No Windows, ambos os RPCs de gravação aceitaram uma memória de sucesso inventada antes da correção. Agora categorias e marcações de execução são reservadas, e as lições não podem ser reescritas pelos RPCs de edição. As preferências permanecem editáveis. Seis testes do gateway passaram.
+- O Início barrava comandos e notas locais sem modelo. A nova consulta ao parser do executor liberou o envio. Chrome com daemon e SQLite reais confirmou por cliques a aprovação e recusa de escrita, a execução de echo e a falha de exit 7. Após reiniciar, a sala e o arquivo persistiram. O cliente registrou falhas de conexão enquanto o daemon estava parado.
+- NVIDIA `nvidia/nemotron-3-ultra-550b-a55b` respondeu pelo transporte HTTP real. O primeiro teste de conexão registrou 42 + 69 tokens. A resposta correta a 7 × 8 consumiu 6.367 tokens no objetivo. Armazenar uma preferência explícita e consultá-la após reiniciar consumiu 12.082 e 6.699 tokens. A mesma sala manteve histórico. O valor monetário calculado pelo aplicativo é estimado.
+- A leitura de example.com foi negada pelo QA por usar `goal.browser`. O teste passou a autorizar somente leitura do endereço exato, sem passos extras. Um teste Rust reproduziu o recibo genérico `page` em lugar da URL lida. O painel passa a usar a observação do worker e o recibo usa a fonte validada sem parâmetros. Conferir a execução externa antes de atribuir autonomia de pesquisa ao produto.
+
+## 31/12/2026 · rodada 2: memória confiável, colaboração real, honestidade de provedores, eficiência, conclusão e Início unificado (PR #34)
+
+Branch: `feat/alxia-nubi-core-and-studio-rebuild` (PR #34, preservando `667ba90` e sem merge na `main` nem publicação de release).
+
+### Causas raízes corrigidas
+1. **Memória confiável (`memory.rs`, `orchestrator.rs`, `goals.rs`, `session.rs`, `gateway.rs`, `MemorySanctuaryPanel.tsx`)**:
+   - Aprendizado de sucesso vinculado a evidências verificadas (`learn_from_goal` / `learn_from_finished_goal`): saídas não-zero, resultados incompletos ou metas não concluídas nunca viram lição positiva.
+   - `audit_legacy_lessons` idempotente na inicialização (`memory_audit_v1`) e via RPC `audit_memories` coloca lições legadas suspeitas (`verified=false`, `exit_code`/`exit != 0`, contradição textual PT/EN incl. `exit code N` ou `run_command` sem evidência) em fila de revisão sem apagar dados; `query_memories` e `memories_for_prompt` retêm itens pendentes/descartados.
+   - Fila de revisão na UI (`memory-review-panel`) com ações `Confirmar` e `Descartar da recuperação`.
+2. **Colaboração real (`orchestrator/project.rs`, `orchestrator.rs`, `policy.rs`, `models.rs`, `tools.rs`, `plan.rs`, `evidence.rs`, `coordinator.rs`, `goals.rs`, `turns.rs`)**:
+   - Compartilhamento autorizado de artefatos (`share_dependencies` em `shared/<path>`, `artifact.share` auditado), coleta verificada com SHA-256 (`collect_deliverables`, `artifact.collect`), execução em ondas DAG por `depends_on` em `dispatch_parallel_tasks` e consolidação final (`integrate_project`, `project.integrate`), exigindo que `index.html` e todas as referências locais resolvam em um único projeto integrado.
+   - `RequirementKind::ProjectIntegrated` e `EvidenceCategory::ProjectIntegrate` integrados ao verificador.
+3. **Provedores honestos e catálogos (`models.rs`, `providers/mod.rs`, `smart_setup.rs`, `coordinator.rs`, `storage.rs`, `gateway.rs`, `ProvidersPanel.tsx`, `translations.ts`, `App.tsx`)**:
+   - Separação explícita de 4 estados: `installed`, `authenticated`, `model_unavailable` e `inference_verified`/`ready`. GitHub Copilot não é mais marcado como `ready` apenas por `gh auth status` e é recusado em `resolve_turn_provider` sem inferência funcional validada.
+   - `refresh_provider_models` e `get_provider_models` com cache persistido; `ProvidersPanel` exibe as 4 pílulas de capacidade, botão `Atualizar modelos` em provedores com catálogo e aviso inline quando `defaultModel` não existe no catálogo atualizado.
+4. **Eficiência e custo por objetivo (`goals.rs`, `tools.rs`, `orchestrator.rs`, `turns.rs`, `session.rs`, `storage.rs`, `gateway.rs`, `NubiHomePanel.tsx`, `NubiWorkspacePanel.tsx`)**:
+   - Prompt compacto contendo apenas ferramentas concedidas (`tools::prompt_catalog` e schemas nativos filtrados por domínio), skills seletivas por cosseno, histórico limitado (10 msgs / 10.000 chars), fast-path `local_command` de 0 tokens para comando simples explícito e `plan_goal` omitido apenas para `CommandRan` único concreto com `terminal_exec` concedido (preservando planejamento validado para metas de arquivo/web/equipe).
+   - Todas as chamadas (`interpret_goal`, `plan_goal`, `goal_loop`) contabilizam `prompt_tokens`, `completion_tokens`, `llm_calls` e `usd` em `token_usage` (`goal_id`) e em `Checkpoint`/`recentGoals`, exibidos por objetivo no Início e no Workspace.
+5. **Conclusão de tarefas sem remover proteção contra loops (`plan.rs`, `goals.rs`)**:
+   - `Progress::record_with_novelty` permite até 8 rodadas de exploração com saída realmente nova (`MAX_EXPLORE_ROUNDS = 8`), mantendo o corte estrito em 3 rodadas improdutivas/duplicadas (`MAX_NO_GAIN_ROUNDS = 3`).
+   - `RequirementKind::BrowserAction` aceita recibos `intelligent_navigate`/`browser_inspect`/`web_source`; normalização diacrítica/PT↔EN em `satisfied_by`; atalho de duplicata quando já concluído exige `consecutive_tool_failures == 0` para preservar recuperação de erro.
+6. **Início unificado e conversas (`storage.rs`, `gateway.rs`, `NubiHomePanel.tsx`, `ChatRoomsPanel.tsx`, `NubiWorkspacePanel.tsx`, `App.tsx`, `nubi2.css`)**:
+   - `create_room` valida título/tipo/agentes (aceitando `"group"` como alias legado de `"team"`); `delete_room` protege `personal_room`, cancela turnos ativos e remove em cascata `goal_runs`, `permission_requests`, `tasks`, `messages` e atividades de navegador, emitindo `rooms.changed`.
+   - `NubiHomePanel` agora reúne barra de conversas (criar com validação modal, alternar e excluir em 2 cliques) e Central da Tarefa inline (agentes envolvidos, progresso com pausar/retomar/cancelar, aprovações escopadas, erros acionáveis, resultados verificados e consumo/custo por objetivo).
+
+### Validação local atualizada
+- `cargo audit` (`src-tauri`): **0 vulnerabilidades** (2 avisos permitidos: `chrono`, `fxhash`).
+- `cargo test --lib` (`NUBI_TERMINAL_NO_SANDBOX=1` no shell local): **163 passaram, 5 falharam** (somente os 5 testes que removem a variável para exigir LSM Landlock, ausente neste kernel), **2 ignorados**.
+- `cargo test --test integration_flow --test real_scenarios --test usability_regressions --test trust_and_collaboration`: **27/27 passaram** (`integration_flow` 1/1 com contagem honesta de 10 chamadas LLM / 480 tokens, `real_scenarios` 10/10, `usability_regressions` 5/5, `trust_and_collaboration` 11/11).
+- `npm test` (Vitest): **20/20 arquivos, 82/82 passaram** (incl. `trust-and-home.test.tsx`).
+- `npm run lint` (`tsc --noEmit`): **0 erros**.
+- `npm run build` (`tsc && vite build`): **ok** (`3,98s`).
+- `npm audit --omit=dev`: **0 vulnerabilidades**.
+- `node --test e2e/browser-acceptance.cjs`: **3/3 passaram**.
+- Playwright E2E (`CI=1`, `nubi-daemon` limpo em `1429`, `NUBI_TERMINAL_NO_SANDBOX=1`): **13/13 passaram** (12 na execução principal + novo teste `round-2 structural UX` em `4,1s` após ajuste de `advanced-toggle`), incluindo auditorias `@axe-core/playwright` claro/escuro e overflow responsivo.
+- Capturas visuais inspecionadas: `home-mission-hub-1440.png` e `providers-checks-1440.png`.
+- Correção Windows CI (run `53059529603`): adicionado campo explícito `unsandboxed` em `SandboxSetup` (`sandbox.rs`) para substituir re-leituras de `NUBI_TERMINAL_NO_SANDBOX` e permitir `attach`/`attach_pid` quando explicitamente em modo `unsandboxed` (mantendo erro estrito quando confinado). Em `trust_and_collaboration.rs`, removido `NUBI_TERMINAL_NO_SANDBOX=1` de `init_env()` (CI usa Landlock/Seatbelt/Job Object reais) e reforçadas as asserções de resposta do agente nos testes de `echo`. Revalidado localmente: `cargo check --all-targets` (0 erros), `sandbox::tests` (2/2) e suítes integradas (27/27).
+
+### Limitações honestas
+- Sem chaves/CLIs externas reais de LLM (`ollama`, `codex`, `claude`, `gemini`, `github-copilot` autenticado) nesta VM; fluxos de protocolo, catálogo, HTTP 402/403/429 e `gh` falso foram validados com servidores HTTP locais e script CLI simulado.
+- Os 5 testes que exigem LSM Landlock real falham apenas no kernel deste container e são validados no runner Ubuntu 24.04 da CI.
+
+## 31/12/2026 · correções P1–P7 dos testes manuais Windows (PR #34)
+
+Branch: `feat/alxia-nubi-core-and-studio-rebuild` (PR #34, sem merge na `main`, sem publicação de release).
+
+### Causas raízes corrigidas
+1. **P1 — Herança de modelo por provedor (`models.rs`, `storage.rs`, `coordinator.rs`, `AgentsPanel.tsx`, `FirstRunPanel.tsx`)**:
+   - Adicionado `inherit_provider_model` em `agents` / `AgentProfile` / `CreateAgentInput` com migração única idempotente `app_settings['agent_model_inheritance_v1']` (preservando agentes com modelo customizado explícito).
+   - `list_agents` e `resolve_turn_provider` resolvem `providers.default_model` para agentes que herdam; `update_provider` e `clear_provider_secret` emitem `agents.changed`; `AgentsPanel` exibe toggle `toggle-inherit-model`, opção `"auto"` e selo `padrão`/`custom`.
+2. **P2 — Sem failover silencioso nem seleção oculta de provedores (`coordinator.rs`, `orchestrator.rs`, `creator.rs`, `smart_setup.rs`, `automations.rs`, `providers/mod.rs`, `gateway.rs`, `App.tsx`)**:
+   - Removidos failover silencioso, `providers.first()` alfabético, `"ollama"` fixo, `codex` auto-pronto apenas por `--version` e extração de memória em provedor não relacionado.
+   - `clear_provider_secret` reseta `last_status` para `"unverified"`; `hasReadyProvider` exige `lastStatus === "ready"`.
+   - Fast-paths determinísticos locais (`local_note` / `recurrence::parse`) preservados em `turns.rs` sem exigir provedor nem realizar chamadas externas.
+3. **P3 — Isolamento estrito por `goalId`, `roomId` e `agentId` (`models.rs`, `storage.rs`, `session.rs`, `turns.rs`, `goals.rs`, `gateway.rs`, `NubiWorkspacePanel.tsx`, `App.tsx`)**:
+   - `room_id`/`goal_id` persistidos em `permission_requests`; `sanctuary_summary`, `browserActivity`, `terminalLines`, eventos `goal.changed`/`progress`/`agent.turn`/`agent.delta`/`browser.session.updated` e `pausedGoals` isolados por chave escopada (`goal:{goalId}`).
+   - Cancelar/concluir/falhar uma meta resolve aprovações pendentes residuais para `"cancelled" | "expired"`; clicar em `Nova tarefa` limpa o contexto ativo e desabilita `Pausar`.
+4. **P4 — Confirmação de recebimento antes de limpar compositores (`NubiHomePanel.tsx`, `NubiWorkspacePanel.tsx`, `ChatRoomsPanel.tsx`, `App.tsx`, `chatFeedback.ts`)**:
+   - Rascunhos e anexos só são limpos após confirmação (`room.message` do usuário, `agent.turn` `started` ou resolução do RPC). Falhas preservam o texto e exibem erros legíveis via `formatUserError`.
+5. **P5 — HTTP 402 e modelos bloqueados sem retries (`providers/stream.rs`, `providers/mod.rs`, `goals.rs`, `turns.rs`, `automations.rs`, `gateway.rs`, `ProvidersPanel.tsx`, `chatFeedback.ts`)**:
+   - `run_wire` interrompe imediatamente na tentativa 1 para `401 | 402 | 403` e corpo `insufficient_quota`/billing/model-blocked, sem downgrade de compatibilidade, sem retry e sem fallback para `KeywordFloor`.
+   - Provedor atualizado para `billing_required` / `blocked` com alertas claros e botão `Abrir Provedores & IA`.
+6. **P6 — Unificação de Rotinas e Automações (`RoutinesSanctuaryPanel.tsx`, `AutomationsPanel.tsx`, `AutomationAndGovernancePanels.tsx`, `gateway.rs`, `goals.rs`, `translations.ts`)**:
+   - `RoutinesSanctuaryPanel` passa a listar `list_schedules` e `list_workflows` (sem dados de exemplo quando vazio), ouve eventos `schedule.updated`/`schedule.executed`/`workflow.updated` e abre o construtor com o fluxo selecionado ao clicar em `Editar`.
+7. **P7 — Prevenção de agentes pessoais duplicados (`storage.rs`, `gateway.rs`, `App.tsx`)**:
+   - `ensure_personal_room_atomic` evita duplicação concorrente e reutiliza sala/agente pessoal existente.
+
+### Validação local atualizada
+- `cargo audit` (`src-tauri`): **0 vulnerabilidades** (2 avisos permitidos: `chrono`, `fxhash`).
+- `cargo test --lib` (`NUBI_TERMINAL_NO_SANDBOX=1` no shell local): **157 passaram, 5 falharam** (somente testes que removem a variável explicitamente para exigir LSM Landlock, ausente neste kernel de container), **2 ignorados**.
+- `cargo test --test integration_flow --test real_scenarios --test usability_regressions` (`NUBI_TERMINAL_NO_SANDBOX=1`): **`integration_flow` 1/1**, **`real_scenarios` 10/10** (`scenario_1` atualizado para validar chave escopada `browser_activity:goal:{goalId}`), **`usability_regressions` 5/5** (P1 DB pré-migração, P2 sem failover/extração oculta, P3 isolamento + cancelamento, P5 HTTP 402/403/429 cota com 1 requisição, P7 8 criações concorrentes).
+- `npm test` (Vitest): **19/19 arquivos, 79/79 passaram** (incl. `usability-regressions.test.tsx`).
+- `npm run lint` (`tsc --noEmit`): **0 erros**.
+- `npm run build` (`tsc && vite build`): **ok** (`5,61s`).
+- `npm audit --omit=dev`: **0 vulnerabilidades**.
+- `node --test e2e/browser-acceptance.cjs`: **3/3 passaram**.
+- Playwright E2E (`npm run test:e2e`, `nubi-daemon` limpo, `CI=1`, `NUBI_TERMINAL_NO_SANDBOX=1` apenas neste container sem Landlock): **12/12 passaram** (`3,2m`), incluindo teste 8 (rotina diária offline), teste 11 (fluxo de pesquisa + anti-alucinação + axe) e novo teste 12 (P4 preservação de rascunho, P5 HTTP 402 com 1 chamada após `probe_provider`, P3 `Nova tarefa` isolada, P6 rotinas + fluxos).
+
+### Limitações honestas
+- Nenhuma chave de API ou CLI externa de LLM (`ollama`, `codex`, `claude`, `gemini`, `opencode`, `cursor`) está disponível neste ambiente; testes de protocolo e HTTP 402/403/429 usam servidores HTTP locais de conformidade.
+- O kernel deste container não expõe Landlock (5.13+); os 5 testes unitários que exigem Landlock real e o teste de terminal com sandbox OS são validados no runner Ubuntu 24.04 da CI.
+
+## 31/12/2026 · revisão da PR #34: coordenador semântico por IA, relevância de evidências, zbus e correções de CI
+
+Branch: `feat/alxia-nubi-core-and-studio-rebuild` (PR #34, sem merge na `main`, sem publicação de release).
+
+### Causas raízes corrigidas (execução CI `52882767715` + análise seletiva da PR #33)
+1. **Coordenador semântico baseado em IA (`orchestrator/plan.rs`, `orchestrator/coordinator.rs`, `orchestrator/goals.rs`, `orchestrator/session.rs`)**:
+   - Integrado seletivamente o contrato em 4 fases da PR #33 (`plan.rs`): interpretação (`interpret_goal`), planejamento validado (`plan_goal` com no máximo 1 reparo), execução (`goal_loop`) e verificação (`plan::verify` + `evidence.rs`).
+   - Adicionados os tipos de arquivo confinados da PR #34 (`move_file`, `create_dir`, `delete_file`) e `domain` ao `Intention`.
+   - Removido completamente o uso de `semantic::local_embedding` / hashing em `coordinator.rs`. `plan_from_intention` é o construtor principal alimentado pelo modelo; `plan_request` permanece apenas como fallback lexical leve explícito (antes da seleção de provedor ou quando o interpretador falha, com registro `keyword-floor` no log de auditoria).
+   - `Intention` e `planned_outline` persistidos no `Checkpoint` (`session.rs`) com `#[serde(default)]` para evitar chamadas redundantes ao interpretador/planejador ao retomar tarefas (validado em `scenario_6`). Fast-path determinístico local (`local_note` / `recurrence`) roda antes de chamar o modelo.
+   - Orçamento de tokens contabilizado em `Checkpoint.tokens`/`Checkpoint.usd` nas chamadas de interpretação/planejamento.
+2. **Relevância estrita das evidências (`orchestrator/plan.rs`, `orchestrator/evidence.rs`, `orchestrator/goals.rs`)**:
+   - `Requirement::satisfied_by` exige correspondência de assunto/alvo: caminhos por componente completo (`notes.md` não satisfaz `mynotes.md`; `outro.md` não satisfaz `report.md`), URLs exatas/mesma origem ou domínio para `web_source`, tokens relevantes para tópico de pesquisa, e comando/tokens esperados para `run_command` (com `echo errado` exit 0 recusado quando se pediu `echo alvo-correto`).
+   - `build_receipt` rejeita arquivos vazios (0 bytes) em `write_file` e verifica remoção da origem em `move_file`; `verified_web_source` exige página legível HTTP 2xx pública HTTPS ou loopback local (rejeita `intelligent_search`, 404, corpo vazio, desafio anti-bot e IPs privados).
+   - `audit_completion_claims` agora exige que **todo** arquivo citado em uma afirmação de gravação exista não-vazio no disco e tenha recibo correspondente (um recibo irrelevante nunca desculpa `fantasma.md`).
+   - Novos testes de regressão: `an_irrelevant_file_write_does_not_satisfy_the_requested_file`, `an_irrelevant_command_does_not_satisfy_the_requested_command` e `scenario_10_reject_irrelevant_successful_tool_execution`.
+3. **Falha do Playwright no Ubuntu (`e2e/nubi.spec.ts`, `.github/workflows/ci.yml`, `src-tauri/browser/worker.cjs`, `src-tauri/src/intelligent_browser.rs`, `src-tauri/src/orchestrator/goals.rs`)**:
+   - Aplicado `kernel.apparmor_restrict_unprivileged_userns=0` no passo `End-to-End Playwright verification (Ubuntu)` do `ci.yml` antes de executar `npm run test:e2e`, mantendo `chromiumSandbox: true`.
+   - `worker.cjs`: fallback para Chrome/Edge do sistema (mantendo `chromiumSandbox: true`), rastreio de status HTTP do frame principal (`session.status = new WeakMap()`), remoção da definição duplicada de `extractCurrent` e navegação garantida em leituras `read`/`inspect` novas.
+   - `goals.rs`: `intelligent_navigate` agora grava `status: "error"` em `browser_activity` ao falhar, evitando que a UI fique presa em `"Pesquisando fontes…"`.
+   - Mocks E2E atualizados para responder `You interpret a request`, `You plan tool use` e o extrator de memória.
+4. **Timeout dos testes Rust no Windows (`src-tauri/src/browser.rs`, `src-tauri/src/lib.rs`, `src-tauri/tests/real_scenarios.rs`)**:
+   - Causa raiz: `scenario_1` não encerrava o worker persistente `node worker.cjs` mantido em `static WORKERS`; no Windows, a leitura bloqueante `ReadFile()` do `ChildStdout` impedia o `Runtime::drop` do Tokio de retornar até o timeout de 20 minutos.
+   - Correção: `WORKERS` com `std::sync::Mutex` externo, rastreio de `pending` e `reader_task.abort()` ao matar/reiniciar worker, `shutdown_workers_sync()` reexportado via `lib.rs`, guarda RAII `BrowserWorkerGuard` e `shutdown_browser_workers().await` em `real_scenarios.rs`.
+   - Removido `NUBI_TERMINAL_NO_SANDBOX=1` do `init_env()` de `real_scenarios.rs` para exercitar o sandbox real na CI; `scenario_3` atualizado de `printf` para `echo nubi-real-check-ok` (portável no PowerShell); janelas de espera de `scenario_2` ajustadas para runners Windows.
+5. **Vulnerabilidade `RUSTSEC-2026-0740` (`zbus`)**:
+   - Atualizado `zbus` em `src-tauri/Cargo.lock` de `6.9.0` para `6.11.1` (`zbus_macros 6.11.1`, `zbus_utils 6.2.2`, `zocket 0.3.0`, `zruntime 0.3.1`). `cargo audit` local: **0 vulnerabilidades** (apenas os 2 avisos permitidos de `chrono` e `fxhash`).
+
+### Validação local atualizada
+- `cargo audit --file src-tauri/Cargo.lock`: **0 vulnerabilidades** (2 avisos permitidos).
+- `cargo test --lib orchestrator::` (`--no-default-features --locked`, `NUBI_DISABLE_OS_KEYCHAIN=1`, `NUBI_TERMINAL_NO_SANDBOX=1` apenas no shell local): **62/62 passaram** (21 `plan::tests`, 11 `semantic_tests`, 3 `evidence::tests`, 3 `coordinator::tests`, 7 `goals`, 4 `memory_tests`, 2 `session`, 5 `turns`, 2 `tools`, 3 `recurrence`, 1 `scheduler_tests`).
+- `cargo test --test integration_flow --test real_scenarios` (`NUBI_TERMINAL_NO_SANDBOX=1` apenas no shell local): **`integration_flow` 1/1**, **`real_scenarios` 10/10** (`1.81s`).
+- `cargo test --lib -- --skip live_frames_keep_arriving_after_live_start_returns` (sem override de sandbox): **154 passaram, 7 falharam** (todos exclusivamente por falta de LSM Landlock neste kernel de container).
+- `npm run lint`: **0 erros**.
+- `npm test` (Vitest): **18/18 arquivos, 73/73 passaram**.
+- `npm run build`: **ok** (`5.21s`).
+- `npm audit --omit=dev --audit-level=high`: **0 vulnerabilidades**.
+- `node --test e2e/browser-acceptance.cjs`: **3/3 passaram**.
+- Playwright E2E contra `nubi-daemon` real: **11/11 passaram** (`3.0m`, teste 11 em `9.7s`, 0 erros de console/página, 0 violações críticas/sérias no axe).
+
+### Limitações honestas
+- Este ambiente não possui chaves de API reais nem CLIs externas instaladas (`ollama`, `codex`, `claude`, `gemini`, `opencode`, `cursor`); a lógica semântica de interpretação/planejamento foi validada com servidores HTTP locais de conformidade OpenAI-compatible, não contra provedores comerciais externos ao vivo.
+- O kernel deste container Linux não expõe Landlock (5.13+), então a validação real do sandbox OS ocorre nos runners da CI (Ubuntu 24.04 kernel 6.8+, Windows e macOS).
+
+## 30–31/12/2026 · núcleo confiável, evidências verificáveis e reconstrução visual (Alxia)
+
+Branch: `feat/alxia-nubi-core-and-studio-rebuild` (sem merge na `main`, sem publicação de release).
+
+### Correções estruturais do núcleo (`src-tauri/`)
+- **Gate de evidências verificáveis** (`orchestrator/evidence.rs`): obrigações inferidas em PT-BR e EN (seguras contra negação/pergunta), recibos verificados em disco (`VerifiedReceipt`), bloqueio de afirmações de sucesso não executadas em todas as saídas de `goal_loop` (texto livre, `finish`, limite de rodadas e fallback `answer_with_what_it_has`).
+- **Coordenador semântico e planos dinâmicos** (`orchestrator/coordinator.rs`, `orchestrator/tools.rs`, `workspace.rs`, `policy.rs`): pontuação híbrida lexical + embeddings locais (`semantic::local_embedding`) com supressão de cumprimentos casuais; novas ferramentas confinadas `create_dir`, `move_file`, `delete_file` e `plan_steps` (com revisão obrigatória de `delete_file` em todos os modos e `move_file` em `supervised`/`balanced`).
+- **Memória automática persistente e orçamento de contexto** (`memory.rs`, `storage.rs`, `orchestrator.rs`, `orchestrator/session.rs`): extração síncrona de preferências/fatos com persistência real no SQLite + embeddings locais; busca híbrida (`0.55*bm25 + 0.35*cosine + 0.10*imp`, remoção de preenchimento aleatório `importance >= 5`); orçamentos rígidos de prompt (`PROFILE_BUDGET = 1_200`, `ITEM_CHAR_CAP = 360`, `TOTAL_MEMORY_CONTEXT_BUDGET = 6_000`, skills em divulgação progressiva máx. `5_000`); correção do vazamento de `| Outcome: ` e tokenização FTS5 preservando `_` e siglas (`IA`, `AI`, `UI`, `UX`, `DB`, `PR`, `CI`, `OS`).
+- **Pausa, cancelamento, retomada e navegador ao vivo** (`orchestrator/goals.rs`, `orchestrator/turns.rs`, `gateway.rs`, `intelligent_browser.rs`): checkpoints com `verified_receipts`, `plan_steps` e `partial_observations`; `resume_room_or_id` retomando sem repetir etapas concluídas; execução sequencial multi-ação com proteção anti-oscilação; roteamento `localhost` com `analyze_html_for_url` preservando capturas e tabelas; RPC `upload_workspace_file` (limite 8 MB).
+- **Chamada nativa de ferramentas em múltiplos provedores** (`providers/wire.rs`, `providers/stream.rs`, `providers/mod.rs`): suporte SSE + JSON para Anthropic (`tool_use`/`input_json_delta`), Gemini (`functionDeclarations` com remoção recursiva de `additionalProperties` + `functionCall`) e até 8 chamadas sequenciais OpenAI-compatible; normalização de aliases em `parse_action_directive`.
+- **Recorrência PT-BR/EN ampliada** (`orchestrator/recurrence.rs`) e envio local de rotinas na tela `Início` mesmo sem provedor externo pronto.
+
+### Skills auditadas e licenças (`.agents/skills/`)
+- 7 skills permanentes configuradas e validadas pelo parser (`skills::tests::all_bundled_nubi_skills_parse_cleanly`): `systematic-debugging`, `test-driven-development`, `writing-plans`, `verification-before-completion`, `frontend-design`, `webapp-testing` e `nubi-design-system` (contendo tokens, regras da pelúcia, gate de evidências e matriz SPDX verificada via `gh api` dos 19 repositórios solicitados).
+
+### Reconstrução visual (pelúcia realista + estúdio creme/lavanda/roxo)
+- 7 renders de pelúcia bouclé em `public/plush/*.webp` (334,6 KB no total): `home-sanctuary`, `state-working`, `state-researching`, `state-approval`, `state-celebrating`, `state-error`, `state-resting`.
+- `PlushSceneStage.tsx` + `plush-stage.css` (cross-fade 240ms GPU-only, carinho por clique/Enter/Space, `prefers-reduced-motion` e baixo hardware).
+- Fontes variáveis `@fontsource-variable/nunito` e `@fontsource-variable/plus-jakarta-sans`.
+- Nova barra lateral limpa (nuvem lavanda + `Nubi by Alxia`, `Início`, `Tarefas` em pill roxo `#7C3AED`, `Memória`, `Rotinas`, `Ajustes`), controles utilitários movidos ao `StudioDrawer`, `skip-link`, `#main-content`, título dinâmico, `NubiHomePanel`, `NubiWorkspacePanel` (abas WAI-ARIA com roving focus, destaque `#FEF5C8` para plano gratuito, card de evidências verificadas, controles reais de pausa/retomada/cancelamento, alternância Tela/Tabela) e `SettingsHubPanel` usando `PlushSceneStage`.
+
+### Validação real executada
+- `cargo test --lib` (`--no-default-features --locked`, `NUBI_DISABLE_OS_KEYCHAIN=1`, `NUBI_TERMINAL_NO_SANDBOX=1`): **122 passaram**, **5 falharam** (exclusivamente os testes dependentes de LSM Landlock em `pty_session` e `system_tools`, que removem `NUBI_TERMINAL_NO_SANDBOX` de propósito — o kernel deste container não expõe Landlock; `sandbox.rs` não foi enfraquecido). Inclui 3 novos testes de conformidade de protocolo nativo (Anthropic, Gemini, OpenAI).
+- `cargo test --test real_scenarios`: **9/9 passaram** (pesquisa de APIs + relatório com URLs/tabela, organização com autorização, comando de terminal + stdout/exit 0, aprendizado e recuperação de preferência entre sessões, criação e execução de rotina, pausa/retomada sem repetir recibo, detecção de falha + tentativa alternativa, bloqueio anti-alucinação e estresse de memória >350 mil caracteres mantido abaixo de 36 mil caracteres no prompt).
+- `npm run lint` (`tsc --noEmit`): **0 erros**.
+- `npm test` (Vitest): **18/18 arquivos, 73/73 testes passaram**.
+- `npm run build` (Vite + TypeScript): **ok** (3,60s).
+- `npm audit --omit=dev --audit-level=high`: **0 vulnerabilidades**.
+- `node --test e2e/browser-acceptance.cjs`: **3/3 passaram** (com `chromiumSandbox: true`).
+- Playwright E2E contra `nubi-daemon` real (`CI=1 npx playwright test`): **11/11 passaram** (todos os 10 objetivos originais da CI + fluxo `Início` -> `Tarefas` com tabela destacada, proteção anti-alucinação, `@axe-core/playwright` WCAG 2.1 A/AA com **0 violações críticas/sérias** nos temas claro e escuro, **0 erros de console/página**, **0 overflow horizontal** em `1024×574`, `768×1024` e `390×844`).
+- Build Linux `.deb` (`npm run tauri -- build --debug --bundles deb`): **ok** (`Nubi_2.0.0_amd64.deb`, 214,18 MiB).
+- Smoke test instalado (`bash e2e/installed-linux.sh`): **ok** (instalação `.deb`, worker Playwright empacotado, abertura Xvfb com SQLite limpo).
+
+### Limitações honestas de ambiente
+- O kernel deste container Linux não expõe **Landlock** (5.13+); por isso os 5 testes unitários específicos de sandbox OS falham aqui (enquanto `sandbox.rs` mantém recusa segura em produção). Revalidar em runner Ubuntu 24.04 kernel 6.8+, Windows e macOS na CI.
+- Não há chaves de API pagas nem CLIs externas instaladas (`ollama`, `codex`, `claude`, `gemini`, `opencode`, `cursor`) neste ambiente; a compatibilidade de protocolo real com múltiplos provedores foi validada via servidores HTTP locais de conformidade.
+
 ## 28/12/2026 · conversa pessoal e janelas compactas
 
 [Chat](docs/screens/chat-pessoal.png) · [Aprovação](docs/screens/chat-aprovacao.png) · [Salas](docs/screens/chat-salas.png) · [Novo Agente](docs/screens/chat-agente.png)

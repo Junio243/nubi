@@ -16,13 +16,16 @@ use tokio::{
 const MAX_REQUEST: usize = 128 * 1024;
 const MAX_RESPONSE: usize = 12 * 1024 * 1024;
 pub static RESOURCES: OnceLock<PathBuf> = OnceLock::new();
-static WORKERS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<BrowserWorker>>>>> = OnceLock::new();
+static WORKERS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<BrowserWorker>>>>> =
+    OnceLock::new();
 static FRAMES: OnceLock<broadcast::Sender<Value>> = OnceLock::new();
 
 struct BrowserWorker {
     child: Child,
     input: ChildStdin,
     replies: mpsc::Receiver<NubiResult<Value>>,
+    reader_task: tokio::task::JoinHandle<()>,
+    pending: bool,
 }
 
 pub fn frame_bus() -> broadcast::Sender<Value> {
@@ -34,9 +37,9 @@ pub fn frame_bus() -> broadcast::Sender<Value> {
         .clone()
 }
 
-fn spawn_reader(output: ChildStdout) -> mpsc::Receiver<NubiResult<Value>> {
+fn spawn_reader(output: ChildStdout) -> (mpsc::Receiver<NubiResult<Value>>, tokio::task::JoinHandle<()>) {
     let (tx, rx) = mpsc::channel(8);
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let mut output = BufReader::new(output);
         loop {
             let mut line = Vec::new();
@@ -81,7 +84,7 @@ fn spawn_reader(output: ChildStdout) -> mpsc::Receiver<NubiResult<Value>> {
             }
         }
     });
-    rx
+    (rx, task)
 }
 
 async fn start_worker(root: &Path) -> NubiResult<BrowserWorker> {
@@ -139,10 +142,13 @@ async fn start_worker(root: &Path) -> NubiResult<BrowserWorker> {
         .stdout
         .take()
         .ok_or_else(|| NubiError::Provider("Browser worker stdout unavailable".into()))?;
+    let (replies, reader_task) = spawn_reader(output);
     Ok(BrowserWorker {
         child,
         input,
-        replies: spawn_reader(output),
+        replies,
+        reader_task,
+        pending: false,
     })
 }
 
@@ -159,9 +165,10 @@ impl BrowserWorker {
     }
 }
 
-async fn kill_worker_tree(child: &mut Child) {
+async fn kill_worker_tree(worker: &mut BrowserWorker) {
+    worker.reader_task.abort();
     #[cfg(windows)]
-    if let Some(pid) = child.id() {
+    if let Some(pid) = worker.child.id() {
         let _ = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
@@ -169,8 +176,34 @@ async fn kill_worker_tree(child: &mut Child) {
             .status()
             .await;
     }
-    let _ = child.kill().await;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+    let _ = worker.child.kill().await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), worker.child.wait()).await;
+}
+
+/// Panic-safe synchronous teardown for RAII guards in tests so Node/Chromium
+/// stdout pipes are always closed before Tokio drops its runtime on Windows.
+pub fn shutdown_workers_sync() {
+    let Some(workers) = WORKERS.get() else {
+        return;
+    };
+    let drained: Vec<_> = {
+        let mut workers = workers.lock().unwrap_or_else(|e| e.into_inner());
+        workers.drain().map(|(_, worker)| worker).collect()
+    };
+    for worker in drained {
+        if let Ok(mut worker) = worker.try_lock() {
+            worker.reader_task.abort();
+            #[cfg(windows)]
+            if let Some(pid) = worker.child.id() {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            let _ = worker.child.start_kill();
+        }
+    }
 }
 
 /// Stops persistent browser workers so a finished or failed test cannot leave
@@ -180,12 +213,12 @@ pub async fn shutdown_workers() {
         return;
     };
     let drained: Vec<_> = {
-        let mut workers = workers.lock().await;
+        let mut workers = workers.lock().unwrap_or_else(|e| e.into_inner());
         workers.drain().map(|(_, worker)| worker).collect()
     };
     for worker in drained {
         let mut worker = worker.lock().await;
-        kill_worker_tree(&mut worker.child).await;
+        kill_worker_tree(&mut worker).await;
     }
 }
 
@@ -195,31 +228,45 @@ pub async fn run(root: &Path, input: Value) -> NubiResult<Value> {
         return Err(NubiError::Validation("Browser request too large".into()));
     }
     let root = root.canonicalize()?;
-    let workers = WORKERS.get_or_init(|| Mutex::new(HashMap::new()));
-    let worker = {
-        let mut workers = workers.lock().await;
-        if let Some(worker) = workers.get(&root) {
-            worker.clone()
-        } else {
-            let worker = Arc::new(Mutex::new(start_worker(&root).await?));
-            workers.insert(root.clone(), worker.clone());
-            worker
-        }
+    let workers = WORKERS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let existing = {
+        workers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&root)
+            .cloned()
+    };
+    let worker = if let Some(worker) = existing {
+        worker
+    } else {
+        let created = Arc::new(Mutex::new(start_worker(&root).await?));
+        let mut map = workers.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(root.clone()).or_insert(created).clone()
     };
 
     let mut worker = worker.lock().await;
-    if worker.child.try_wait()?.is_some() {
+    // A cancelled caller may have dropped request() mid-write or before
+    // receiving the reply. Never associate that reply with another request.
+    if worker.pending {
+        kill_worker_tree(&mut worker).await;
+        *worker = start_worker(&root).await?;
+    } else if worker.child.try_wait()?.is_some() {
+        worker.reader_task.abort();
         *worker = start_worker(&root).await?;
     }
+    worker.pending = true;
     match tokio::time::timeout(
         std::time::Duration::from_secs(180),
         worker.request(&data),
     )
     .await
     {
-        Ok(result) => result,
+        Ok(result) => {
+            worker.pending = false;
+            result
+        }
         Err(_) => {
-            kill_worker_tree(&mut worker.child).await;
+            kill_worker_tree(&mut worker).await;
             Err(NubiError::Validation(
                 "Browser action timed out; the session was stopped without retrying".into(),
             ))

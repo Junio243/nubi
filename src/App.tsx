@@ -6,6 +6,7 @@ import {
   ChatRoom,
   CoordinatorPlanEvent,
   CreateAgentInput,
+  GoalRunSummary,
   MemoryEntry,
   NotificationItem,
   Notify,
@@ -38,8 +39,8 @@ import { NubiWorkspacePanel } from "./components/NubiWorkspacePanel";
 import { MemorySanctuaryPanel } from "./components/MemorySanctuaryPanel";
 import { RoutinesSanctuaryPanel } from "./components/RoutinesSanctuaryPanel";
 import { SettingsHubPanel } from "./components/SettingsHubPanel";
-import { TurnPulse, useAppMood } from "./hooks/useAppMood";
-import { teamBusy } from "./components/MascotWidgets";
+import { formatUserError } from "./components/chatFeedback";
+import { TurnPulse } from "./hooks/useAppMood";
 import { AgentsPanel } from "./components/AgentsPanel";
 import { AgentCreatorPanel } from "./components/AgentCreatorPanel";
 import { LauncherPanel } from "./components/LauncherPanel";
@@ -67,13 +68,10 @@ import {
   CalendarClock,
   CheckCircle2,
   Home,
-  Languages,
   ListChecks,
   Menu,
-  Moon,
   Settings,
   Sparkles,
-  Sun,
   X,
 } from "lucide-react";
 
@@ -228,9 +226,22 @@ export const App: React.FC = () => {
   const [recentFiles, setRecentFiles] = useState<WorkspaceFileEntry[]>([]);
   const [recentMemories, setRecentMemories] = useState<MemoryEntry[]>([]);
   const [recentSchedules, setRecentSchedules] = useState<ScheduledJob[]>([]);
+  const [activeGoalId, setActiveGoalId] = useState<string | null>(null);
+  const activeGoalIdRef = useRef<string | null>(null);
+  activeGoalIdRef.current = activeGoalId;
+  const [homeRoomId, setHomeRoomId] = useState<string | null>(null);
+  const homeRoomIdRef = useRef<string | null>(null);
+  homeRoomIdRef.current = homeRoomId;
+  const [pausedGoals, setPausedGoals] = useState<GoalRunSummary[]>([]);
+  const [recentGoals, setRecentGoals] = useState<GoalRunSummary[]>([]);
+  const [turnError, setTurnError] = useState<{ message: string; errorCode?: string | null } | null>(null);
+  const [routinesTarget, setRoutinesTarget] = useState<{ tab?: "builder" | "classic"; workflowId?: string | null } | null>(null);
   const [liveSteps, setLiveSteps] = useState<WorkspaceStepEvent[]>([]);
-  const [turnPhase, setTurnPhase] = useState<"idle" | "started" | "completed" | "failed" | "stopped">("idle");
+  const [turnPhase, setTurnPhase] = useState<"idle" | "started" | "paused" | "completed" | "failed" | "stopped">("idle");
   const autoRoomTried = useRef(false);
+  const personalRoomPromiseRef = useRef<Promise<ChatRoom> | null>(null);
+  const personalRef = useRef<ChatRoom | null | undefined>(undefined);
+  personalRef.current = personal;
   const [connectionError, setConnectionError] = useState("");
   const [opening, setOpening] = useState(false);
   const [creatorState, setCreatorState] = useState<"describe" | "generating" | "review">("describe");
@@ -266,9 +277,22 @@ export const App: React.FC = () => {
   const [remoteTokenInput, setRemoteTokenInput] = useState(getRemoteConfig().token);
 
   const tr = t(locale);
-  const brandLook = useAppMood(teamBusy(agents), typing, pulse);
   const hasReadyProvider = providers.some(
-    (p) => p.enabled && (p.lastStatus === "ready" || p.hasSecret),
+    (p) =>
+      p.enabled &&
+      Boolean(p.defaultModel?.trim()) &&
+      (p.lastStatus === "ready" ||
+        (p.hasSecret &&
+          ![
+            "billing_required",
+            "blocked",
+            "offline",
+            "needs_auth",
+            "installed",
+            "authenticated",
+            "model_unavailable",
+            "error",
+          ].includes(p.lastStatus))),
   );
   const paletteAccent = PALETTE_SWATCHES.find((s) => s.id === palette)?.color ?? "#8B76F6";
 
@@ -302,6 +326,11 @@ export const App: React.FC = () => {
 
   const refreshCoreState = useCallback(async () => {
     try {
+      const currentRoom = homeRoomIdRef.current || personalRef.current?.id;
+      const summaryArgs: Record<string, unknown> = {};
+      if (currentRoom) summaryArgs.roomId = currentRoom;
+      if (activeGoalIdRef.current) summaryArgs.goalId = activeGoalIdRef.current;
+
       const [ag, pr, rm, tk, pm, nf, sn, home, summary] = await Promise.all([
         nubiRpc<AgentProfile[]>("list_agents"),
         nubiRpc<ProviderConfig[]>("list_providers"),
@@ -311,14 +340,19 @@ export const App: React.FC = () => {
         nubiRpc<NotificationItem[]>("list_notifications"),
         nubiRpc<SystemSnapshot>("get_system_snapshot"),
         nubiRpc<ChatRoom | null>("personal_room", { existingOnly: true }),
-        nubiRpc<SanctuarySummary | null>("sanctuary_summary").catch(() => null),
+        nubiRpc<SanctuarySummary | null>("sanctuary_summary", summaryArgs).catch(() => null),
       ]);
       setNeedsRemoteLogin(false);
       setPersonal(home);
+      personalRef.current = home;
       setConnectionError("");
       setAgents(ag);
       setProviders(pr);
       setRooms(rm);
+      if (homeRoomIdRef.current && !rm.some((r) => r.id === homeRoomIdRef.current)) {
+        setHomeRoomId(null);
+        homeRoomIdRef.current = null;
+      }
       const current = activeRoomIdRef.current;
       if (rm.length > 0 && !rm.some((r) => r.id === current)) {
         setActiveRoomId(rm[0].id);
@@ -326,16 +360,37 @@ export const App: React.FC = () => {
       setTokenSummary(tk);
       const pendingFromPerms = Array.isArray(pm) ? pm.filter((p) => p.status === "pending") : [];
       if (summary && !Array.isArray(summary)) {
+        if (Array.isArray(summary.pausedGoals)) {
+          setPausedGoals(summary.pausedGoals);
+        }
+        if (Array.isArray(summary.recentGoals)) {
+          setRecentGoals(summary.recentGoals);
+        }
+        if (summary.activeGoalId && !activeGoalIdRef.current) {
+          setActiveGoalId(summary.activeGoalId);
+        }
         if (summary.browserActivity) {
           setBrowserActivity((prev) => {
+            if (!activeGoalIdRef.current && summary.activeGoalId == null) return null;
             if (!prev) return summary.browserActivity ?? null;
+            const sameGoal =
+              !summary.browserActivity?.goalId ||
+              !activeGoalIdRef.current ||
+              summary.browserActivity.goalId === activeGoalIdRef.current;
+            if (!sameGoal) return prev;
             const prevTs = prev.updatedAt || "";
             const nextTs = summary.browserActivity?.updatedAt || "";
             return nextTs >= prevTs ? summary.browserActivity ?? prev : prev;
           });
+        } else if (activeGoalIdRef.current === null) {
+          setBrowserActivity(null);
         }
-        if (Array.isArray(summary.terminalLines) && summary.terminalLines.length > 0) {
-          setTerminalLines((prev) => (prev.length === 0 ? summary.terminalLines ?? [] : prev));
+        if (Array.isArray(summary.terminalLines)) {
+          if (summary.terminalLines.length > 0 && (activeGoalIdRef.current || summary.activeGoalId)) {
+            setTerminalLines((prev) => (prev.length === 0 ? summary.terminalLines ?? [] : prev));
+          } else if (activeGoalIdRef.current === null) {
+            setTerminalLines([]);
+          }
         }
         if (Array.isArray(summary.recentFiles)) {
           setRecentFiles(summary.recentFiles);
@@ -346,10 +401,7 @@ export const App: React.FC = () => {
         if (Array.isArray(summary.schedules)) {
           setRecentSchedules(summary.schedules);
         }
-        const fromSummary = Array.isArray(summary.pendingApprovals)
-          ? summary.pendingApprovals.filter((p) => p.status === "pending")
-          : [];
-        setPendingPerms(pendingFromPerms.length > 0 ? pendingFromPerms : fromSummary);
+        setPendingPerms(pendingFromPerms);
       } else {
         setPendingPerms(pendingFromPerms);
       }
@@ -363,21 +415,47 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const ensurePersonalRoom = useCallback(async (allowPending = false): Promise<ChatRoom> => {
+    if (personalRef.current?.id) return personalRef.current;
+    if (personalRoomPromiseRef.current) return personalRoomPromiseRef.current;
+    const req = nubiRpc<ChatRoom>("personal_room", allowPending ? { allowPending } : {}).then((room) => {
+      if (room && room.id) {
+        setPersonal(room);
+        personalRef.current = room;
+        setActiveRoomId(room.id);
+      }
+      return room;
+    });
+    personalRoomPromiseRef.current = req;
+    try {
+      return await req;
+    } finally {
+      if (personalRoomPromiseRef.current === req) {
+        personalRoomPromiseRef.current = null;
+      }
+    }
+  }, []);
+
   useEffect(() => {
-    if (needsRemoteLogin || personal !== null || !hasReadyProvider || autoRoomTried.current) return;
+    if (
+      needsRemoteLogin ||
+      personal !== null ||
+      !hasReadyProvider ||
+      autoRoomTried.current ||
+      agents.length === 0 ||
+      nav === "overview" ||
+      nav === "integrations" ||
+      nav === "settingsView"
+    ) {
+      return;
+    }
     autoRoomTried.current = true;
-    void nubiRpc<ChatRoom>("personal_room")
-      .then((room) => {
-        if (room && room.id) {
-          setPersonal(room);
-          setActiveRoomId(room.id);
-          void refreshCoreState();
-        }
-      })
+    void ensurePersonalRoom()
+      .then(() => refreshCoreState())
       .catch(() => {
         autoRoomTried.current = false;
       });
-  }, [needsRemoteLogin, personal, hasReadyProvider, refreshCoreState]);
+  }, [needsRemoteLogin, personal, hasReadyProvider, agents.length, nav, ensurePersonalRoom, refreshCoreState]);
 
   useEffect(() => {
     if (needsRemoteLogin) return;
@@ -391,45 +469,134 @@ export const App: React.FC = () => {
       }, 180);
     };
     const unsubscribe = subscribeNubiEvents((ev) => {
+      const targetHomeRoom = homeRoomIdRef.current || personalRef.current?.id;
+      const matchesHomeRoom = (rid?: string | null) =>
+        Boolean(targetHomeRoom && rid && rid === targetHomeRoom);
+      const matchesActiveGoal = (gid?: string | null) => {
+        const cur = activeGoalIdRef.current;
+        if (!gid) return !cur;
+        return cur === gid;
+      };
+
       if (ev.topic === "coordinator.plan" && ev.payload) {
-        setActivePlan(ev.payload as CoordinatorPlanPayload);
+        const planEv = ev.payload as CoordinatorPlanPayload;
+        if (matchesHomeRoom(planEv.roomId) && matchesActiveGoal(planEv.goalId)) {
+          setActivePlan(planEv);
+        }
         return;
       }
       if (ev.topic === "browser.activity" && ev.payload) {
-        setBrowserActivity(ev.payload as BrowserActivitySnapshot);
+        const snap = ev.payload as BrowserActivitySnapshot;
+        if (matchesHomeRoom(snap.roomId) && matchesActiveGoal(snap.goalId)) {
+          setBrowserActivity(snap);
+        }
         return;
       }
       if (ev.topic === "terminal.output" && ev.payload) {
         const termEv = ev.payload as TerminalOutputEvent;
-        const lines = (termEv.chunk || "")
-          .split(/\r?\n/)
-          .filter((l) => l.length > 0);
-        if (lines.length > 0) {
-          setTerminalLines((prev) => [...prev, ...lines].slice(-120));
+        if (matchesHomeRoom(termEv.roomId) && matchesActiveGoal(termEv.goalId)) {
+          const lines = (termEv.chunk || "")
+            .split(/\r?\n/)
+            .filter((l) => l.length > 0);
+          if (lines.length > 0) {
+            setTerminalLines((prev) => [...prev, ...lines].slice(-120));
+          }
         }
         return;
       }
       if (ev.topic === "workspace.step" && ev.payload) {
         const stepEv = ev.payload as WorkspaceStepEvent;
-        setLiveSteps((prev) => {
-          const idx = prev.findIndex((s) => s.tool === stepEv.tool && s.label === stepEv.label);
-          if (idx >= 0) {
-            const copy = [...prev];
-            copy[idx] = stepEv;
-            return copy;
-          }
-          return [...prev, stepEv].slice(-8);
-        });
+        if (matchesHomeRoom(stepEv.roomId) && matchesActiveGoal(stepEv.goalId)) {
+          setLiveSteps((prev) => {
+            const idx = prev.findIndex((s) => s.tool === stepEv.tool && s.label === stepEv.label);
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = stepEv;
+              return copy;
+            }
+            return [...prev, stepEv].slice(-8);
+          });
+        }
         return;
       }
       if (ev.topic === "agent.turn" && ev.payload) {
         const turn = ev.payload as AgentTurnPayload;
-        setTurnPhase(turn.phase);
         setPulse({ agentId: turn.agentId, phase: turn.phase, at: Date.now() });
+        if (matchesHomeRoom(turn.roomId)) {
+          if (turn.phase === "started") {
+            if (turn.goalId && turn.goalId !== activeGoalIdRef.current) {
+              setActiveGoalId(turn.goalId);
+              activeGoalIdRef.current = turn.goalId;
+              setActivePlan(null);
+              setBrowserActivity(null);
+              setTerminalLines([]);
+              setLiveSteps([]);
+              setTurnError(null);
+            }
+            setTurnPhase("started");
+          } else if (matchesActiveGoal(turn.goalId)) {
+            setTurnPhase(turn.phase);
+            if (turn.phase === "failed") {
+              setTurnError({
+                message:
+                  turn.error ||
+                  (pt ? "A tarefa falhou sem concluir." : "The task failed before finishing."),
+                errorCode: turn.errorCode ?? null,
+              });
+            } else if (turn.phase === "completed" || turn.phase === "stopped") {
+              setTurnError(null);
+            }
+          }
+        }
         if (turn.phase !== "started") scheduleRefresh();
         return;
       }
       if (ev.topic === "agent.delta") return;
+      if (ev.topic === "rooms.changed") {
+        scheduleRefresh();
+        return;
+      }
+      if (ev.topic === "goal.changed") {
+        const payload = ev.payload as Partial<GoalRunSummary> & {
+          roomId?: string;
+          goalId?: string;
+          agentId?: string;
+        };
+        const gid = payload?.id || payload?.goalId;
+        if (gid && matchesHomeRoom(payload.roomId || payload.room)) {
+          setRecentGoals((prev) => {
+            const idx = prev.findIndex((g) => g.id === gid);
+            const nextEntry: GoalRunSummary = {
+              ...(idx >= 0 ? prev[idx] : { id: gid, goal: payload.goal || "", status: payload.status || "running" }),
+              id: gid,
+              room: payload.roomId || payload.room || (idx >= 0 ? prev[idx].room : undefined),
+              agent: payload.agentId || payload.agent || (idx >= 0 ? prev[idx].agent : undefined),
+              goal: payload.goal ?? (idx >= 0 ? prev[idx].goal : ""),
+              status: payload.status ?? (idx >= 0 ? prev[idx].status : "running"),
+              calls: payload.calls ?? (idx >= 0 ? prev[idx].calls : undefined),
+              llmCalls: payload.llmCalls ?? (idx >= 0 ? prev[idx].llmCalls : undefined),
+              tokens: payload.tokens ?? (idx >= 0 ? prev[idx].tokens : undefined),
+              promptTokens: payload.promptTokens ?? (idx >= 0 ? prev[idx].promptTokens : undefined),
+              completionTokens:
+                payload.completionTokens ?? (idx >= 0 ? prev[idx].completionTokens : undefined),
+              usd: payload.usd ?? (idx >= 0 ? prev[idx].usd : undefined),
+              elapsedMs: payload.elapsedMs ?? (idx >= 0 ? prev[idx].elapsedMs : undefined),
+              involvedAgents:
+                payload.involvedAgents ?? (idx >= 0 ? prev[idx].involvedAgents : undefined),
+              lastError: payload.lastError ?? (idx >= 0 ? prev[idx].lastError : null),
+              resultSummary: payload.resultSummary ?? (idx >= 0 ? prev[idx].resultSummary : null),
+            };
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = nextEntry;
+              return copy;
+            }
+            return [nextEntry, ...prev].slice(0, 12);
+          });
+        }
+        scheduleRefresh();
+        return;
+      }
       if (ev.topic === "agent.status" && ev.payload) {
         const phase = ev.payload as AgentStatusPayload;
         setLiveRooms((previous) => {
@@ -453,7 +620,7 @@ export const App: React.FC = () => {
       unsubscribe();
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [refreshCoreState, needsRemoteLogin]);
+  }, [refreshCoreState, needsRemoteLogin, pt]);
 
   const handleRemoteLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -478,6 +645,27 @@ export const App: React.FC = () => {
       );
     }
   };
+
+  const currentGoalTitle = (personal ?? rooms[0] ?? null)?.goal?.trim();
+  useEffect(() => {
+    if (needsRemoteLogin) {
+      document.title = "Nubi by Alxia — Remote Gateway";
+      return;
+    }
+    const label =
+      nav === "personal"
+        ? tr.nubi2.nav.home
+        : nav === "workspaceView"
+          ? currentGoalTitle || tr.nubi2.nav.tasks
+          : nav === "memoryView"
+            ? tr.nubi2.nav.memory
+            : nav === "routinesView"
+              ? tr.nubi2.nav.routines
+              : nav === "settingsView"
+                ? tr.nubi2.nav.settings
+                : tr.nav[nav as NavSection];
+    document.title = `Nubi by Alxia — ${label}`;
+  }, [needsRemoteLogin, nav, tr, currentGoalTitle]);
 
   if (needsRemoteLogin) {
     return (
@@ -541,40 +729,294 @@ export const App: React.FC = () => {
   };
 
   const openPersonal = async (text = "", sendNow = false) => {
-    if (opening) return;
+    if (opening) {
+      if (sendNow) throw new Error(pt ? "Aguarde o envio atual terminar." : "Please wait for the current send to finish.");
+      return;
+    }
     setOpening(true);
+    let receiptConfirmed = false;
+    let unsubReceipt: (() => void) | null = null;
     try {
-      const room = await nubiRpc<ChatRoom>("personal_room");
+      const room = await ensurePersonalRoom(sendNow && !hasReadyProvider);
       await refreshCoreState();
-      setPersonal(room);
-      setActiveRoomId(room.id);
-      if (text && !sendNow) setFirstMessage({ room: room.id, text });
+      if (text && !sendNow) {
+        setFirstMessage({ room: room.id, text });
+        setPersonalDraft({ room: room.id, text });
+        setNav("personal");
+        return;
+      }
       if (text && sendNow) {
-        setPersonalDraft(undefined);
-        setLiveSteps([]);
-        setTurnPhase("started");
-        setNav("workspaceView");
-        await nubiRpc("send_room_message", { roomId: room.id, content: text });
+        let resolveReceipt: (() => void) | null = null;
+        const receiptPromise = new Promise<void>((resolve) => {
+          resolveReceipt = resolve;
+        });
+        const markConfirmed = (gid?: string | null) => {
+          if (receiptConfirmed) return;
+          receiptConfirmed = true;
+          if (gid) {
+            setActiveGoalId(gid);
+            activeGoalIdRef.current = gid;
+          }
+          setPersonalDraft(undefined);
+          setActivePlan(null);
+          setBrowserActivity(null);
+          setTerminalLines([]);
+          setLiveSteps([]);
+          setTurnError(null);
+          setTurnPhase("started");
+          setNav("workspaceView");
+          resolveReceipt?.();
+        };
+        unsubReceipt = subscribeNubiEvents((ev) => {
+          if (ev.topic === "room.message" && ev.payload) {
+            const msg = ev.payload as { roomId?: string; senderKind?: string; metadataJson?: string };
+            if (msg.roomId === room.id && msg.senderKind === "user") {
+              let gid: string | null = null;
+              try {
+                gid = (JSON.parse(msg.metadataJson || "{}") as { goalId?: string }).goalId ?? null;
+              } catch {
+                gid = null;
+              }
+              markConfirmed(gid);
+            }
+          } else if (ev.topic === "agent.turn" && ev.payload) {
+            const tEv = ev.payload as AgentTurnPayload;
+            if (tEv.roomId === room.id && tEv.phase === "started") {
+              markConfirmed(tEv.goalId ?? null);
+            }
+          }
+        });
+        const rpcPromise = nubiRpc("send_room_message", { roomId: room.id, content: text }).then(
+          () => {
+            markConfirmed();
+          },
+        );
+        // Prevent unhandled rejections if the RPC fails after receipt already unlocked the composer.
+        rpcPromise.catch((err) => {
+          if (!receiptConfirmed) return;
+          const formatted = formatUserError(err, pt);
+          setTurnError({ message: String(err), errorCode: null });
+          setTurnPhase("failed");
+          pushToast(formatted, "error");
+        });
+        await Promise.race([receiptPromise, rpcPromise]);
       } else {
         setNav("personal");
       }
     } catch (err) {
-      if (text) setPersonalDraft({ room: personal?.id ?? "__pending__", text });
-      pushToast(String(err), "error");
+      const formatted = formatUserError(err, pt);
+      if (text) setPersonalDraft({ room: personalRef.current?.id ?? "__pending__", text });
+      pushToast(formatted, "error");
+      if (sendNow && !receiptConfirmed) {
+        throw err;
+      }
     } finally {
+      unsubReceipt?.();
       setOpening(false);
     }
   };
 
-  const runningTasks = agents.filter((a) => a.status === "thinking" || a.status === "working").length;
-  const tasksBadge = runningTasks + pendingPerms.length;
-  const activePersonalRoom = personal ?? rooms[0] ?? null;
+  const activePersonalRoom = personal ?? null;
+  const activeHomeRoom =
+    (homeRoomId ? rooms.find((r) => r.id === homeRoomId) : null) ?? activePersonalRoom;
   const personalAgent =
     (activePersonalRoom?.agentIds?.[0]
       ? agents.find((a) => a.id === activePersonalRoom.agentIds[0])
       : undefined) ??
+    agents.find((a) => a.name === "Nubi" && a.avatarVariant === "nubi-core") ??
     agents[0] ??
     null;
+  const activeHomeAgent =
+    (activeHomeRoom?.agentIds?.[0]
+      ? agents.find((a) => a.id === activeHomeRoom.agentIds[0])
+      : undefined) ?? personalAgent;
+  const workspacePendingApprovals =
+    activeHomeRoom && activeGoalId
+      ? pendingPerms.filter(
+          (p) =>
+            p.status === "pending" &&
+            p.roomId === activeHomeRoom.id &&
+            p.goalId === activeGoalId &&
+            (activeHomeRoom.agentIds.includes(p.agentId) ||
+              (activeHomeAgent && p.agentId === activeHomeAgent.id)),
+        )
+      : [];
+  const runningTasks = agents.filter((a) => a.status === "thinking" || a.status === "working").length;
+  const tasksBadge = runningTasks + workspacePendingApprovals.length;
+
+  const resetGoalViewState = () => {
+    setActiveGoalId(null);
+    activeGoalIdRef.current = null;
+    setActivePlan(null);
+    setBrowserActivity(null);
+    setTerminalLines([]);
+    setLiveSteps([]);
+    setTurnError(null);
+    setTurnPhase("idle");
+  };
+
+  const handleSelectHomeRoom = (roomId: string) => {
+    setHomeRoomId(roomId);
+    homeRoomIdRef.current = roomId;
+    setActiveRoomId(roomId);
+    resetGoalViewState();
+    setRecentGoals([]);
+    void refreshCoreState();
+  };
+
+  const handleCreateHomeConversation = async (input: {
+    title: string;
+    kind: "team" | "direct";
+    goal: string;
+    agentIds: string[];
+  }) => {
+    const created = await nubiRpc<ChatRoom>("create_room", input);
+    await refreshCoreState();
+    handleSelectHomeRoom(created.id);
+    pushToast(pt ? `Conversa "${created.title}" criada.` : `Conversation "${created.title}" created.`, "success");
+    return created;
+  };
+
+  const handleDeleteHomeConversation = async (roomId: string) => {
+    try {
+      await nubiRpc("delete_room", { roomId });
+      if (homeRoomIdRef.current === roomId) {
+        setHomeRoomId(null);
+        homeRoomIdRef.current = null;
+        resetGoalViewState();
+        setRecentGoals([]);
+      }
+      await refreshCoreState();
+      pushToast(pt ? "Conversa excluída." : "Conversation deleted.", "info");
+    } catch (err) {
+      pushToast(formatUserError(err, pt), "error");
+    }
+  };
+
+  const sendToRoomFromHome = async (text: string) => {
+    const targetRoom = activeHomeRoom;
+    if (!targetRoom || targetRoom.id === personalRef.current?.id) {
+      await openPersonal(text, true);
+      return;
+    }
+    if (opening) {
+      throw new Error(pt ? "Aguarde o envio atual terminar." : "Please wait for the current send to finish.");
+    }
+    setOpening(true);
+    let receiptConfirmed = false;
+    let unsubReceipt: (() => void) | null = null;
+    try {
+      let resolveReceipt: (() => void) | null = null;
+      const receiptPromise = new Promise<void>((resolve) => {
+        resolveReceipt = resolve;
+      });
+      const markConfirmed = (gid?: string | null) => {
+        if (receiptConfirmed) return;
+        receiptConfirmed = true;
+        if (gid) {
+          setActiveGoalId(gid);
+          activeGoalIdRef.current = gid;
+        }
+        setActivePlan(null);
+        setBrowserActivity(null);
+        setTerminalLines([]);
+        setLiveSteps([]);
+        setTurnError(null);
+        setTurnPhase("started");
+        resolveReceipt?.();
+      };
+      unsubReceipt = subscribeNubiEvents((ev) => {
+        if (ev.topic === "room.message" && ev.payload) {
+          const msg = ev.payload as { roomId?: string; senderKind?: string; metadataJson?: string };
+          if (msg.roomId === targetRoom.id && msg.senderKind === "user") {
+            let gid: string | null = null;
+            try {
+              gid = (JSON.parse(msg.metadataJson || "{}") as { goalId?: string }).goalId ?? null;
+            } catch {
+              gid = null;
+            }
+            markConfirmed(gid);
+          }
+        } else if (ev.topic === "agent.turn" && ev.payload) {
+          const tEv = ev.payload as AgentTurnPayload;
+          if (tEv.roomId === targetRoom.id && tEv.phase === "started") {
+            markConfirmed(tEv.goalId ?? null);
+          }
+        }
+      });
+      const rpcPromise = nubiRpc("send_room_message", { roomId: targetRoom.id, content: text }).then(
+        () => markConfirmed(),
+      );
+      rpcPromise.catch((err) => {
+        if (!receiptConfirmed) return;
+        setTurnError({ message: String(err), errorCode: null });
+        setTurnPhase("failed");
+        pushToast(formatUserError(err, pt), "error");
+      });
+      await Promise.race([receiptPromise, rpcPromise]);
+    } catch (err) {
+      pushToast(formatUserError(err, pt), "error");
+      if (!receiptConfirmed) throw err;
+    } finally {
+      unsubReceipt?.();
+      setOpening(false);
+    }
+  };
+
+  const handleHomeApprovePermission = async (
+    id: string,
+    approved: boolean,
+    alwaysTool?: string,
+  ) => {
+    try {
+      if (alwaysTool) {
+        await nubiRpc("set_tool_grant", { tool: alwaysTool, decision: "allow" });
+      }
+      await nubiRpc("resolve_permission_request", { id, approved });
+      await refreshCoreState();
+    } catch (err) {
+      pushToast(formatUserError(err, pt), "error");
+    }
+  };
+
+  const handleHomePauseGoal = async (goalId?: string | null) => {
+    if (!activeHomeRoom) return;
+    try {
+      await nubiRpc("pause_goal", {
+        roomId: activeHomeRoom.id,
+        ...(goalId ? { goalId } : {}),
+      });
+      setTurnPhase("paused");
+      await refreshCoreState();
+    } catch (err) {
+      pushToast(formatUserError(err, pt), "error");
+    }
+  };
+
+  const handleHomeResumeGoal = async (goalId?: string | null) => {
+    if (!activeHomeRoom) return;
+    try {
+      await nubiRpc("resume_goal", goalId ? { id: goalId } : { roomId: activeHomeRoom.id });
+      setTurnPhase("started");
+      await refreshCoreState();
+    } catch (err) {
+      pushToast(formatUserError(err, pt), "error");
+    }
+  };
+
+  const handleHomeCancelGoal = async (goalId?: string | null) => {
+    if (!activeHomeRoom) return;
+    try {
+      await nubiRpc("cancel_turns", {
+        roomId: activeHomeRoom.id,
+        ...(goalId ? { goalId } : {}),
+      });
+      setTurnPhase("stopped");
+      await refreshCoreState();
+    } catch (err) {
+      pushToast(formatUserError(err, pt), "error");
+    }
+  };
 
   const openCreatorWithPrompt = (prompt: string) => {
     setInitialCreatorPrompt(prompt);
@@ -644,8 +1086,26 @@ export const App: React.FC = () => {
     nav !== "routinesView" &&
     nav !== "settingsView";
 
+  const activeTaskLabel =
+    (turnPhase === "started" || turnPhase === "paused" || pendingPerms.length > 0) &&
+    activePersonalRoom?.goal
+      ? activePersonalRoom.goal
+      : null;
+
+  const toggleNotifications = async () => {
+    setShowNotifDrawer((v) => !v);
+    if (unreadCount > 0) {
+      await nubiRpc("mark_notifications_read");
+      await refreshCoreState();
+    }
+  };
+
   return (
     <div className="app-shell nubi2-shell">
+      <a className="skip-link" href="#main-content">
+        {pt ? "Pular para o conteúdo principal" : "Skip to main content"}
+      </a>
+
       <StudioDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
@@ -663,6 +1123,12 @@ export const App: React.FC = () => {
         teamProgressLabel={teamProgressLabel}
         onOpenCreator={() => setNav("creator")}
         sysSnap={sysSnap}
+        locale={locale}
+        theme={theme}
+        unreadCount={unreadCount}
+        onToggleLocale={() => setLocale(locale === "pt-BR" ? "en" : "pt-BR")}
+        onToggleTheme={() => setTheme(theme === "light" ? "dark" : "light")}
+        onToggleNotifications={() => void toggleNotifications()}
       />
 
       <aside className="nubi2-sidebar" aria-label={pt ? "Menu Nubi" : "Nubi navigation"}>
@@ -672,13 +1138,28 @@ export const App: React.FC = () => {
             className="nubi2-brand-btn"
             onClick={() => setNav("personal")}
           >
-            <NubiMascot
-              size={30}
-              mood={brandLook.mood}
-              activity={brandLook.activity}
-              accentColor={appearance.color || paletteAccent}
-              label=""
-            />
+            <span className="nubi2-brand-cloud" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                <path
+                  d="M8.2 20.5h11.3a4.6 4.6 0 0 0 .8-9.13A6.2 6.2 0 0 0 8.5 9.8a4.7 4.7 0 0 0-.3 10.7Z"
+                  fill="url(#nubi-cloud-grad)"
+                />
+                <circle cx="11.5" cy="15.2" r="1.15" fill="#3B1D5E" />
+                <circle cx="16.5" cy="15.2" r="1.15" fill="#3B1D5E" />
+                <path
+                  d="M12.7 17.5c.75.7 1.85.7 2.6 0"
+                  stroke="#3B1D5E"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                />
+                <defs>
+                  <linearGradient id="nubi-cloud-grad" x1="4" y1="6" x2="24" y2="21" gradientUnits="userSpaceOnUse">
+                    <stop stopColor="#F5EEFF" />
+                    <stop offset="1" stopColor="#C9AEFF" />
+                  </linearGradient>
+                </defs>
+              </svg>
+            </span>
             <span className="nubi2-brand-copy">
               <strong className="nubi2-brand-name">Nubi</strong>
               <span className="nubi2-brand-by">{tr.nubi2.brandBy}</span>
@@ -752,6 +1233,8 @@ export const App: React.FC = () => {
         </nav>
 
         <div className="nubi2-sidebar-foot">
+          <div className="nubi2-rail-divider" aria-hidden="true" />
+
           <button
             type="button"
             data-testid="nav-settings-view"
@@ -768,73 +1251,24 @@ export const App: React.FC = () => {
             </span>
           </button>
 
-          <div className="nubi2-rail-divider" aria-hidden="true" />
-
-          <div className="nubi2-util-row">
-            <div className="nubi2-palette-row" role="group" aria-label={tr.palettes.label}>
-              {PALETTE_SWATCHES.map((sw) => (
-                <button
-                  key={sw.id}
-                  type="button"
-                  className="palette-dot"
-                  data-testid={`palette-${sw.id}`}
-                  style={{ background: sw.color }}
-                  aria-pressed={palette === sw.id}
-                  aria-label={tr.palettes[sw.id]}
-                  title={tr.palettes[sw.id]}
-                  onClick={() => setPalette(sw.id)}
-                />
-              ))}
-            </div>
-
-            <div className="nubi2-util-btns">
-              <button
-                type="button"
-                className="nubi2-util-btn"
-                data-testid="btn-toggle-locale"
-                onClick={() => setLocale(locale === "pt-BR" ? "en" : "pt-BR")}
-                title="Switch Language (PT-BR / EN)"
-                aria-label="Switch language"
-              >
-                <Languages size={12} aria-hidden="true" />
-                {locale === "pt-BR" ? "PT" : "EN"}
-              </button>
-
-              <button
-                type="button"
-                className="nubi2-util-btn"
-                data-testid="btn-toggle-theme"
-                onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-                title={theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
-                aria-label={theme === "light" ? tr.actions.themeDark : tr.actions.themeLight}
-              >
-                {theme === "light" ? <Moon size={12} aria-hidden="true" /> : <Sun size={12} aria-hidden="true" />}
-              </button>
-
-              <button
-                type="button"
-                className="nubi2-util-btn"
-                onClick={async () => {
-                  setShowNotifDrawer((v) => !v);
-                  if (unreadCount > 0) {
-                    await nubiRpc("mark_notifications_read");
-                    await refreshCoreState();
-                  }
-                }}
-                aria-label={tr.chat.notifications}
-                title={tr.chat.notifications}
-              >
-                <Bell size={12} aria-hidden="true" />
-                {unreadCount > 0 && <span>{unreadCount}</span>}
-              </button>
-            </div>
-          </div>
-
-          <p className="nubi2-slogan-caption">{tr.slogan}</p>
+          {unreadCount > 0 && (
+            <button
+              type="button"
+              className="nubi2-nav-item nubi2-notif-item"
+              onClick={() => void toggleNotifications()}
+              aria-label={tr.chat.notifications}
+            >
+              <span className="nubi2-nav-left">
+                <Bell size={16} aria-hidden="true" />
+                <span>{tr.chat.notifications}</span>
+              </span>
+              <span className="nubi2-nav-badge">{unreadCount}</span>
+            </button>
+          )}
         </div>
       </aside>
 
-      <main className="nubi2-main">
+      <main id="main-content" tabIndex={-1} className="nubi2-main">
         {connectionError && nav === "personal" && (
           <div className="nubi2-conn-banner" role="alert">
             <span>{connectionError}</span>
@@ -906,19 +1340,42 @@ export const App: React.FC = () => {
         {nav === "personal" && (
           <NubiHomePanel
             locale={locale}
-            dark={theme === "dark"}
-            accentColor={paletteAccent}
             hasReadyProvider={hasReadyProvider}
             providers={providers}
-            appearance={appearance}
-            onAppearanceChange={setAppearance}
-            onSubmitGoal={(text) => openPersonal(text, true)}
+            agentId={activeHomeAgent?.id ?? null}
+            roomId={activeHomeRoom?.id ?? null}
+            rooms={rooms}
+            agents={agents}
+            personalRoomId={activePersonalRoom?.id ?? null}
+            selectedRoomId={activeHomeRoom?.id ?? null}
+            activeTaskLabel={activeTaskLabel}
+            activeGoalId={activeGoalId}
+            recentGoals={recentGoals}
+            activePlan={activePlan}
+            liveSteps={liveSteps}
+            turnPhase={turnPhase}
+            turnError={turnError}
+            pendingApprovals={workspacePendingApprovals}
+            recentFiles={recentFiles}
+            onOpenActiveTask={() => setNav("workspaceView")}
+            onSelectHomeRoom={handleSelectHomeRoom}
+            onCreateConversation={handleCreateHomeConversation}
+            onDeleteConversation={handleDeleteHomeConversation}
+            onApprovePermission={handleHomeApprovePermission}
+            onPauseGoal={handleHomePauseGoal}
+            onResumeGoal={handleHomeResumeGoal}
+            onCancelGoal={handleHomeCancelGoal}
+            onSubmitGoal={(text) => sendToRoomFromHome(text)}
+            onDraftChange={(text) =>
+              setPersonalDraft({ room: activeHomeRoom?.id ?? "__pending__", text })
+            }
             onConnected={refreshCoreState}
             onOpenAdvancedProviders={() => {
               setSettingsInitialTab("connection");
               setNav("settingsView");
             }}
             onTypingChange={setTyping}
+            onNotify={pushToast}
             initialDraft={personalDraft?.text ?? ""}
           />
         )}
@@ -926,22 +1383,33 @@ export const App: React.FC = () => {
         {nav === "workspaceView" && (
           <NubiWorkspacePanel
             locale={locale}
-            dark={theme === "dark"}
-            accentColor={paletteAccent}
             hasReadyProvider={hasReadyProvider}
-            room={activePersonalRoom}
-            agent={personalAgent}
-            appearance={appearance}
+            room={activeHomeRoom}
+            agent={activeHomeAgent}
+            activeGoalId={activeGoalId}
+            pausedGoals={pausedGoals}
+            recentGoals={recentGoals}
+            agents={agents}
+            turnError={turnError}
             activePlan={activePlan}
             browserActivity={browserActivity}
             terminalLines={terminalLines}
             liveSteps={liveSteps}
-            pendingApprovals={pendingPerms}
+            pendingApprovals={workspacePendingApprovals}
             fallbackFiles={recentFiles}
             turnPhase={turnPhase}
             onRefreshCore={refreshCoreState}
-            onSendGuidance={(text) => openPersonal(text, true)}
-            onNewTask={() => setNav("personal")}
+            onSendGuidance={(text) => sendToRoomFromHome(text)}
+            onNewTask={() => {
+              resetGoalViewState();
+              setNav("personal");
+            }}
+            onSelectPausedGoal={(gid) => {
+              setActiveGoalId(gid);
+              activeGoalIdRef.current = gid;
+              setTurnError(null);
+            }}
+            onOpenProviders={() => setNav("integrations")}
             onNotify={pushToast}
             onTypingChange={setTyping}
           />
@@ -962,7 +1430,11 @@ export const App: React.FC = () => {
             agentId={personalAgent?.id ?? null}
             roomId={activePersonalRoom?.id ?? null}
             fallbackSchedules={recentSchedules}
-            onOpenFullAutomations={() => setNav("automation")}
+            onRefreshCore={refreshCoreState}
+            onOpenFullAutomations={(target) => {
+              setRoutinesTarget(target ?? null);
+              setNav("automation");
+            }}
             onNotify={pushToast}
           />
         )}
@@ -980,6 +1452,7 @@ export const App: React.FC = () => {
             onAppearanceChange={setAppearance}
             onThemeChange={setTheme}
             onPaletteChange={setPalette}
+            onLocaleChange={setLocale}
             onRefresh={refreshCoreState}
             onOpenAdvancedSection={(sec) => setNav(sec as NavSection)}
             onNotify={pushToast}
@@ -1008,6 +1481,7 @@ export const App: React.FC = () => {
             locale={locale}
             rooms={rooms}
             activeRoomId={activeRoomId}
+            personalRoomId={personal?.id ?? null}
             agents={agents}
             onSelectRoom={setActiveRoomId}
             onRefreshRooms={refreshCoreState}
@@ -1115,6 +1589,9 @@ export const App: React.FC = () => {
                 agents={agents}
                 rooms={rooms}
                 providers={providers}
+                initialTab={routinesTarget?.tab}
+                initialWorkflowId={routinesTarget?.workflowId ?? null}
+                onClearInitialSelection={() => setRoutinesTarget(null)}
                 onRefreshCore={refreshCoreState}
                 onOpenCreatorWithPrompt={openCreatorWithPrompt}
                 onNotify={pushToast}

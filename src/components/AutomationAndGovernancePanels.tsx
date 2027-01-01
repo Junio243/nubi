@@ -10,7 +10,7 @@ import {
   TokenUsageSummary,
 } from "../types/nubi";
 import { Locale, t } from "../i18n/translations";
-import { nubiRpc } from "../api/bridge";
+import { nubiRpc, subscribeNubiEvents } from "../api/bridge";
 import {
   Brain,
   CalendarClock,
@@ -34,6 +34,7 @@ interface AutomationAndComputerPanelProps {
   locale: Locale;
   agents: AgentProfile[];
   rooms: ChatRoom[];
+  onRefreshCore?: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -41,6 +42,7 @@ export const AutomationAndComputerPanel: React.FC<AutomationAndComputerPanelProp
   locale,
   agents,
   rooms,
+  onRefreshCore,
   onNotify,
 }) => {
   const [schedules, setSchedules] = useState<ScheduledJob[]>([]);
@@ -54,34 +56,63 @@ export const AutomationAndComputerPanel: React.FC<AutomationAndComputerPanelProp
   const [jobRoom, setJobRoom] = useState(rooms[0]?.id || "");
   const [jobPrompt, setJobPrompt] = useState("");
 
+  useEffect(() => {
+    if ((!jobAgent || !agents.some((a) => a.id === jobAgent)) && agents.length > 0) {
+      setJobAgent(agents[0].id);
+    }
+  }, [agents, jobAgent]);
+
+  useEffect(() => {
+    if (jobRoom && !rooms.some((r) => r.id === jobRoom)) {
+      setJobRoom(rooms[0]?.id || "");
+    } else if (!jobRoom && rooms.length > 0) {
+      setJobRoom(rooms[0].id);
+    }
+  }, [rooms, jobRoom]);
+
   const loadData = async () => {
-    const [s, p] = await Promise.all([
-      nubiRpc<ScheduledJob[]>("list_schedules"),
-      nubiRpc<{ policy: string }>("get_computer_policy"),
-    ]);
-    setSchedules(s);
-    setPolicy(p.policy);
+    try {
+      const [s, p] = await Promise.all([
+        nubiRpc<ScheduledJob[]>("list_schedules"),
+        nubiRpc<{ policy: string }>("get_computer_policy"),
+      ]);
+      setSchedules(Array.isArray(s) ? s : []);
+      if (p?.policy) setPolicy(p.policy);
+    } catch (err) {
+      onNotify(String(err));
+    }
   };
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    return subscribeNubiEvents((ev) => {
+      if (ev.topic === "schedule.updated" || ev.topic === "schedule.executed") {
+        void loadData();
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleCreateSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!jobName.trim() || !jobPrompt.trim() || !jobAgent) return;
-    await nubiRpc("create_schedule", {
-      name: jobName.trim(),
-      cronExpr: `every ${intervalSec}s`,
-      intervalSeconds: Number(intervalSec),
-      agentId: jobAgent,
-      roomId: jobRoom || null,
-      prompt: jobPrompt.trim(),
-      proactive: true,
-    });
-    setJobName("");
-    setJobPrompt("");
-    await loadData();
+    try {
+      await nubiRpc("create_schedule", {
+        name: jobName.trim(),
+        cronExpr: `every ${intervalSec}s`,
+        intervalSeconds: Number(intervalSec),
+        agentId: jobAgent,
+        roomId: jobRoom || null,
+        prompt: jobPrompt.trim(),
+        proactive: true,
+      });
+      setJobName("");
+      setJobPrompt("");
+      await loadData();
+      await onRefreshCore?.();
+    } catch (err) {
+      onNotify(String(err));
+    }
   };
 
   const runComputerAction = async (action: string, payload?: string) => {
@@ -187,9 +218,14 @@ export const AutomationAndComputerPanel: React.FC<AutomationAndComputerPanelProp
                 <button
                   className="btn btn-sm btn-soft"
                   onClick={async () => {
-                    await nubiRpc("run_schedule_now", { id: job.id });
-                    await loadData();
-                    onNotify(`Executed schedule '${job.name}'`);
+                    try {
+                      await nubiRpc("run_schedule_now", { id: job.id });
+                      await loadData();
+                      await onRefreshCore?.();
+                      onNotify(`Executed schedule '${job.name}'`);
+                    } catch (err) {
+                      onNotify(String(err));
+                    }
                   }}
                 >
                   <Play size={12} />
@@ -198,8 +234,13 @@ export const AutomationAndComputerPanel: React.FC<AutomationAndComputerPanelProp
                 <button
                   className="btn btn-sm"
                   onClick={async () => {
-                    await nubiRpc("toggle_schedule", { id: job.id, enabled: !job.enabled });
-                    await loadData();
+                    try {
+                      await nubiRpc("toggle_schedule", { id: job.id, enabled: !job.enabled });
+                      await loadData();
+                      await onRefreshCore?.();
+                    } catch (err) {
+                      onNotify(String(err));
+                    }
                   }}
                 >
                   {job.enabled ? "Active" : "Paused"}
@@ -207,8 +248,13 @@ export const AutomationAndComputerPanel: React.FC<AutomationAndComputerPanelProp
                 <button
                   className="btn btn-sm btn-danger"
                   onClick={async () => {
-                    await nubiRpc("delete_schedule", { id: job.id });
-                    await loadData();
+                    try {
+                      await nubiRpc("delete_schedule", { id: job.id });
+                      await loadData();
+                      await onRefreshCore?.();
+                    } catch (err) {
+                      onNotify(String(err));
+                    }
                   }}
                 >
                   <Trash2 size={12} />
