@@ -1,6 +1,7 @@
 // Copyright 2026 Nubi Contributors
 // SPDX-License-Identifier: Apache-2.0
 // Real-daemon acceptance. No mocked model responses and no automatic external inference.
+import { sandboxUnavailable } from './sandbox-status.mjs';
 import { spawn } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile, appendFile } from 'node:fs/promises';
@@ -259,7 +260,7 @@ async function main() {
   await scenario('Terminal real exit and evidence', async () => {
     const cmd = `echo ${marker}`;
     const r = await goalRun(`Execute o comando ${cmd}`, {policy:q=>q.scope==='goal.run_command'&&q.target===cmd});
-    if (!completed(r) && /landlock|sandbox.*unavailable|sandbox.*not supported/i.test(JSON.stringify([r.goal,r.messages,r.sendError?.detail]))) throw new Blocked('TERMINAL_SANDBOX_UNAVAILABLE');
+    if (!completed(r) && sandboxUnavailable(r)) throw new Blocked('TERMINAL_SANDBOX_UNAVAILABLE');
     check(completed(r)&&receipt(r,'command_exec',cmd)?.exitCode===0,'COMMAND_NOT_VERIFIED');
     const snapshot=await rpc('sanctuary_summary',{roomId:room.id,goalId:r.goal.id});
     check(snapshot.terminalLines?.some(line=>line.includes('[exit 0]')),'TERMINAL_EXIT_NOT_OBSERVED');
@@ -269,7 +270,7 @@ async function main() {
   await scenario('Nonzero command never becomes verified success', async () => {
     const cmd = 'exit 7';
     const r = await goalRun('Execute o comando `exit 7`',{policy:q=>q.scope==='goal.run_command'&&q.target===cmd});
-    if (/landlock|sandbox.*unavailable|sandbox.*not supported/i.test(JSON.stringify([r.goal,r.messages,r.sendError?.detail]))) throw new Blocked('TERMINAL_SANDBOX_UNAVAILABLE');
+    if (sandboxUnavailable(r)) throw new Blocked('TERMINAL_SANDBOX_UNAVAILABLE');
     check(!completed(r)&&!receipt(r,'command_exec',cmd),'NONZERO_GOAL_VERIFIED');
     check(r.goal?.id,'NONZERO_GOAL_NOT_FOUND');
     const snapshot=await rpc('sanctuary_summary',{roomId:room.id,goalId:r.goal.id});
